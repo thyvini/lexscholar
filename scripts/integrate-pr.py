@@ -62,7 +62,7 @@ def validate(snapshot, policy, now):
         if name == "gpt-review":
             summary = c["output"]["summary"]
             prefix = f"Review of {head[:7]} by "
-            match = re.fullmatch(re.escape(prefix) + r"([^\n]+) through Codex CLI\.\n\n([\s\S]+)", summary)
+            match = re.fullmatch(re.escape(prefix) + r"([^\n]+) through (?:Codex|Antigravity) CLI\.\n\n([\s\S]+)", summary)
             require(match is not None, "unrecognized review check")
             model, review = match.groups()
             body = f"[gpt-review · {model}] Review of {head[:7]} (check gpt-review: success)\n\n{review}"
