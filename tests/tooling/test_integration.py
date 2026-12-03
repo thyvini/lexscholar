@@ -26,6 +26,17 @@ class IntegrationTests(unittest.TestCase):
     def test_ready(self):
         self.assertEqual(self.validate()["card"], "$16c")
 
+    def test_review_accepts_antigravity_cli(self):
+        self.snapshot["checks"][1]["output"]["summary"] = (
+            "Review of aaaaaaa by gemini-4-hydrogen-medium through Antigravity CLI.\n\n"
+            "VERDICT: approve\nCOVERAGE: complete\nNo findings."
+        )
+        self.snapshot["comments"][0]["body"] = (
+            "[gpt-review · gemini-4-hydrogen-medium] Review of aaaaaaa (check gpt-review: success)\n\n"
+            "VERDICT: approve\nCOVERAGE: complete\nNo findings.\n"
+        )
+        self.assertEqual(self.validate()["card"], "$16c")
+
     def test_review_must_belong_unambiguously_to_this_pr(self):
         mutations = [
             lambda s: s.update(head_prs=[180, 181]),
