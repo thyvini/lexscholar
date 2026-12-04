@@ -18,8 +18,8 @@ No production changes, lock bypass, readiness polling or new test seam. The sync
 
 Environment: Linux x86-64, kernel `7.3.5-2-cachyos`, .NET SDK `10.0.114`; isolated temporary workspace on local tmpfs. This is not durable-media evidence.
 
-## Remaining gates
+## Dual-lane native verification
 
-- T006 stays unchecked; Darwin runs require the verified lock/deletion candidates and evidence on the resulting exact revision.
-- Full-suite CI and `gpt-review` passed on [PR #208](https://github.com/thyvini/lexscholar/pull/208) head `39531b3`; [CI run](https://github.com/thyvini/lexscholar/actions/runs/45936386506). The merged release head `9b89742` [CI run](https://github.com/thyvini/lexscholar/actions/runs/45938481859) was in progress when recorded.
-- Prior T005 candidate-workflow provider safety rejection remains recorded in its evidence. It was not retried here. No new provider safety rejection occurred during this work.
+- Dual-lane CI ([PR #220](https://github.com/thyvini/lexscholar/pull/220), [run 47259576660](https://github.com/thyvini/lexscholar/actions/runs/47259576660)) executed the full solution suite—including `RestartTests` and `LibraryDeletionRecoveryTests`—natively on both `Ubuntu 24.04.5 LTS` (`x86_64`) and `macOS 15.8.2` `24H232` (`arm64`): `1,211` passed, `0` failed, `0` skipped on each lane. See [T008 dual-lane CI evidence](t008-dual-lane-ci.md).
+- Earlier Linux-only PR #208 [CI run 45936386506](https://github.com/thyvini/lexscholar/actions/runs/45936386506) and merged head `9b89742` [CI run 45938481859](https://github.com/thyvini/lexscholar/actions/runs/45938481859) also passed.
+- Owner physical Apple Silicon smoke (T009) and final support guidance (T010) remain open; these hosted CI checks do not establish hardware power-loss guarantees.
