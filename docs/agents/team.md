@@ -54,9 +54,9 @@ watchdog ([PR #181](https://github.com/thyvini/lexscholar/pull/181)) have landed
 on `release/0.5.3`. They are separate release tooling, documented in
 [`integration.md`](integration.md) and [`operations.md`](operations.md).
 The integration script is `scripts/integrate-pr.py`, not `scripts/integrate-pr.sh`.
-No `scripts/team-branch.sh` is supplied; use operator-prepared worktrees.
+No `scripts/team-branch.sh` is supplied; Conductor prepares persistent worktrees.
 Conductor can run the documented watchdog commands and one-shot automation.
-Bridge can run the documented trusted-copy command after that copy is prepared
+Bridge prepares and runs the documented persistent trusted-copy command
 and verified as described in `integration.md`. Do not substitute candidate-PR
 tooling.
 
@@ -64,21 +64,49 @@ These permissions are **not unattended enforcement**: `automation_create`
 accepts arbitrary actions, the shell rules match text rather than Python
 arguments or script content, and a writable script can change after inspection.
 Use only the documented one-shot watchdog action or the intended trusted Bridge
-invocation, with its scope and gates. Other shell commands remain denied for
-these roles. If a trusted copy is unavailable, report the workflow blocked.
+invocation, with its scope and gates. Conductor's shell allowlist also permits
+repository inspection, worktree preparation and private checkpoint setup; it
+does not assign application implementation to itself. If a trusted copy is
+unavailable, report the workflow blocked.
 
 Routine developer tests, inspection and ordinary branch pushes are permitted by
 the project rules within an approved feature. Shell patterns are not an argument
 parser or a security boundary: their push deny patterns do not cover every
 spelling or indirect invocation. Never use force, delete remote refs, push
-directly to release or main, or bypass the review and CI gates. Shell and
-external-directory access are allowed by default for ordinary roles, so agents
-must not use destructive or bypass commands. Broader user, managed or harness
-policy can still prompt or deny any action.
+directly to release or main, or bypass the review and CI gates. Unmatched shell
+commands and external directories ask for approval; `/tmp/opencode/*` is
+allowed for worktrees and trusted Bridge tooling. Sentinel's role still denies
+external access. These patterns match command text, not parsed arguments: even
+an allowed Git command or script can have side effects, and shell directory
+inference is best effort. They are not filesystem or network isolation. Saved
+approvals and higher-priority configuration can change effective behavior;
+broader managed or harness policy can also prompt or deny actions.
 
 See
 [team acceptance evidence](team-acceptance-16f.md) for observed limitations;
 merged tooling does not itself prove end-to-end team operation.
+
+### Writer handoff
+
+The delegation tool returns a child session ID only after starting the child.
+Before starting one, Conductor records a private reservation naming the card,
+task, branch, persistent worktree, ownership and fencing decision; this reserves
+the writer slot and is **not** a watchdog assignment or a fabricated session.
+Start the child with a read-only readiness brief: it must not edit, run mutating
+commands, launch writers or begin implementation, and must stop and report
+ready. Record the returned actual session ID and create the complete watchdog
+assignment using the current revision. Only after that write succeeds may
+Conductor follow up in the **same** child session with the implementation brief.
+If the child does not stop ready, its ID is unavailable, the checkpoint fails,
+or follow-up to that session is unsupported, do not authorize any writer.
+Retain the reservation until the child is fenced under `operations.md`;
+an unknown child is not permission to start a replacement.
+
+For separate tool calls, create the private state directory and set mode 700
+before writing files; create reservation/assignment JSON there with the file
+tool and set mode 600. A standalone `umask` call does not affect later calls.
+Likewise, shell variables do not persist across calls: pass the full state path
+to every watchdog command, even where an older operations example uses `STATE`.
 
 ### Local verification (2026-11-26)
 
@@ -106,7 +134,28 @@ non-mutating probes, not for operation. No automation was created, no
 integration or notification executed, and interactive approval behavior and
 complete workflows were not tested.
 
+### Persistent-operation repair probe
+
+On OpenCode v2.4.2, isolated archived sessions without `--auto` exercised the
+candidate configuration: Conductor created a private assignment, wrote a
+separate watchdog state at revision 1, and delegated a read-only title check to
+Sentinel, which returned the result. Lambda ran `dotnet build --help` and
+committed a staged disposable repository. Lambda's attempted force-push to
+`main` was denied; Sentinel had neither shell nor edit tools. The separate
+probe assignment was subsequently marked done. These checks do not establish
+that every command is allowed or that text patterns isolate the filesystem.
+
+The persistent Bridge copy and manifest lifecycle still require a live Bridge
+validation after this configuration is bootstrapped onto the trusted release.
+The candidate checkout is not a trusted release checkout, and the existing
+release role does not permit the new persistent invocation. A developer
+session's attempted invocation from the clean release checkout was denied.
+Do not describe this as a verified integration or bypass the trusted bootstrap.
+
 ### Routine-default probe
+
+This historical probe predates the narrower project defaults above; its Lambda
+observations no longer describe the current policy.
 
 On OpenCode v2.4.2, isolated archived sessions without `--auto` ran Lambda's
 `python3 --version` and external `/etc/hostname` read, Conductor's watchdog
@@ -115,3 +164,13 @@ trusted-copy help were denied; Sentinel had no shell tool. These harmless probes
 do not exercise a real push, integration, scheduled action, or every command
 spelling. Automation permissions cannot restrict the payload: Conductor must use
 only the documented one-shot action, never an arbitrary or recurring action.
+
+For the narrowed defaults, `python3 tests/test_opencode_permissions.py` checks
+representative project rule matches, not OpenCode's shell scanner. On v2.4.2,
+`opencode debug agents` showed the later role rules: Sentinel denies shell,
+edit and external access, Conductor denies an unrelated shell command and
+allows its watchdog pattern, and Bridge allows its review pattern but denies
+PR merge. Lambda's unmatched shell and `/etc/*` external rules resolve to ask,
+while its status command and `/tmp/opencode/bridge/*` resolve to allow.
+This inspection does not test saved approvals, actual tool execution, scanner
+coverage or every deployment's configuration.

@@ -6,9 +6,15 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
-archive="$(realpath -m "$1")"
+case "$1" in
+  /*) archive="$1" ;;
+  *) archive="$PWD/$1" ;;
+esac
 mkdir -p "$(dirname "$archive")"
-build="$(mktemp -d "${TMPDIR:-/tmp}/lexscholar-publish.XXXXXX")"
+archive="$(cd "$(dirname "$archive")" && pwd -P)/$(basename "$archive")"
+# Give MSBuild the physical path even when TMPDIR is a symlink (e.g. /var on macOS).
+temp_parent="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+build="$(mktemp -d "$temp_parent/lexscholar-publish.XXXXXX")"
 trap 'rm -rf "$build"' EXIT
 mkdir -p "$build/source" "$build/publish"
 # Keep the candidate independent of checkout outputs and of other running tests.

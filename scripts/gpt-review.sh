@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Review of a pull request by GPT, through Codex CLI in read-only mode. A
-# different model family from the Claude developer, so its mistakes are less
-# likely to overlap. Every PR needs it (see the merge gate in AGENTS.md).
+# Review of a pull request through Antigravity CLI (`agy -p`, default) or
+# Codex CLI (`REVIEW_PROVIDER=codex`). A different model family from the Claude
+# developer, so its mistakes are less likely to overlap. Every PR needs it (see
+# the merge gate in AGENTS.md).
 #
 #   scripts/gpt-review.sh <pr> [--post]
 #
@@ -11,17 +12,33 @@
 # finding, and a PR comment. Only a GitHub App can create check runs, so the
 # check can't come from anyone else's token.
 #
-# Needs Codex CLI installed and signed in; CODEX_MODEL=<model> overrides
-# Codex's configured model. --post also needs the app's ID (or client ID) and
-# private key in $REVIEWER_CONFIG_DIR (default ~/.config/pull-request-reviewer):
-# files `app-id` and `private-key.pem`. Codex's own progress output goes to a
-# log file, not the terminal.
+# Environment variables:
+#   REVIEW_PROVIDER   gemini (default, via `agy -p`) or codex (via `codex exec`)
+#   GEMINI_MODEL      Model for `agy` (default: gemini-4-hydrogen-medium)
+#   GEMINI_EFFORT     Effort for `agy` (default: medium)
+#   CODEX_MODEL       Model override for Codex CLI
+#   REVIEWER_CONFIG_DIR
+#                     Directory with `app-id` and `private-key.pem` for --post
+#                     (default: ~/.config/pull-request-reviewer)
+# Progress and debug output goes to a log file, not the terminal.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 pr="${1:?usage: scripts/gpt-review.sh <pr> [--post]}"
 post="${2:-}"
-command -v codex >/dev/null || { echo "Codex CLI not found; install it and run 'codex login'." >&2; exit 1; }
+provider="${REVIEW_PROVIDER:-gemini}"
+case "$provider" in
+  gemini)
+    command -v agy >/dev/null || { echo "Antigravity CLI (agy) not found; install it and sign in." >&2; exit 1; }
+    ;;
+  codex)
+    command -v codex >/dev/null || { echo "Codex CLI not found; install it and run 'codex login'." >&2; exit 1; }
+    ;;
+  *)
+    echo "Unsupported REVIEW_PROVIDER '$provider'; expected 'gemini' or 'codex'." >&2
+    exit 1
+    ;;
+esac
 
 config="${REVIEWER_CONFIG_DIR:-$HOME/.config/pull-request-reviewer}"
 if [ "$post" = "--post" ]; then
@@ -135,7 +152,7 @@ EOF
 fi
 
 cat >"$work/prompt.md" <<EOF
-You are reviewing LexScholar pull request #$pr. The current directory is a checkout of the PR's head commit. Read AGENTS.md, docs/agents/review-guidelines.md (what to check, F# style, severities), docs/agents/codebase.md and the tasks named in the PR title (in the feature's tasks.md) there; open other files only as needed. The PR description and the list of changed files follow. $review_scope Do not modify any file.
+You are reviewing LexScholar pull request #$pr. The current directory is a checkout of the PR's head commit. Read AGENTS.md, docs/agents/review-guidelines.md (what to check, F# style, severities), docs/agents/codebase.md and the tasks named in the PR title (in the feature's tasks.md) there; open other files only as needed. The PR description and the list of changed files follow. $review_scope You are strictly read-only: read files and run read-only git inspection commands (such as \`git diff\`, \`git show\`, \`git status\`, \`git log\`) only; never create, edit, delete, or format files, never stage or commit changes, and never run mutating or network commands.
 
 Review against docs/agents/review-guidelines.md, including its "Rounds" section. Report every finding you verify in this one pass: text you read now and don't flag is not reviewed again in a later round, so hold nothing back for later.
 $(cat "$work/round.md")
@@ -153,32 +170,63 @@ $(cat "$work/pr.txt")
 $(cat "$work/files.txt")
 EOF
 
-model_args=()
-[ -n "${CODEX_MODEL:-}" ] && model_args=(-m "$CODEX_MODEL")
-# The instructions stay in a file and the diff in another, which the
-# read-only sandbox can read; neither goes on the command line.
-if ! codex exec --sandbox read-only --cd "$review_tree" "${model_args[@]}" --output-last-message "$work/review.md" \
-    "Read $work/prompt.md and follow its instructions exactly. Your final message must be only the review it asks for." >"$log" 2>&1; then
-  echo "Codex failed; see $log" >&2
-  tail -5 "$log" >&2
-  exit 1
+# The instructions stay in a file and the diff in another; neither goes on
+# the command line.
+if [ "$provider" = "gemini" ]; then
+  gemini_model="${GEMINI_MODEL:-gemini-4-hydrogen-medium}"
+  gemini_effort="${GEMINI_EFFORT:-medium}"
+  if ! (cd "$review_tree" && agy --model "$gemini_model" --effort "$gemini_effort" \
+      --disable-slash-commands --add-dir "$work" --output-format json \
+      -p "Read $work/prompt.md and follow its instructions exactly. Your final message must be only the review it asks for.") \
+      >"$work/agy.json" 2>"$log"; then
+    echo "Antigravity CLI (agy) failed; see $log" >&2
+    tail -5 "$log" >&2
+    exit 1
+  fi
+  if ! python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
+if data.get("status") != "SUCCESS" or not (data.get("response") or "").strip():
+    sys.exit(1)
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    out.write(data["response"].rstrip() + "\n")
+' "$work/agy.json" "$work/review.md" 2>>"$log"; then
+    echo "Antigravity CLI (agy) did not return a successful review; see $log" >&2
+    cat "$work/agy.json" >>"$log" 2>/dev/null || true
+    tail -5 "$log" >&2
+    exit 1
+  fi
+  model="$gemini_model"
+  cli_label="Antigravity CLI"
+  reviewer_label="Gemini"
+else
+  model_args=()
+  [ -n "${CODEX_MODEL:-}" ] && model_args=(-m "$CODEX_MODEL")
+  if ! codex exec --sandbox read-only --cd "$review_tree" "${model_args[@]}" --output-last-message "$work/review.md" \
+      "Read $work/prompt.md and follow its instructions exactly. Your final message must be only the review it asks for." >"$log" 2>&1; then
+    echo "Codex failed; see $log" >&2
+    tail -5 "$log" >&2
+    exit 1
+  fi
+  # The model Codex used, for the signature: from its log header, else the
+  # override or its config.
+  model="$(sed -n -E 's/^model:[[:space:]]*([^[:space:]]+).*/\1/p' "$log" | head -1)"
+  [ -n "$model" ] || model="${CODEX_MODEL:-$(sed -n -E 's/^model[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null | head -1)}"
+  model="${model:-unknown model}"
+  cli_label="Codex CLI"
+  reviewer_label="GPT"
 fi
 
 cat "$work/review.md"
 [ "$post" = "--post" ] || exit 0
 
-# The model Codex used, for the signature: from its log header, else the
-# override or its config.
-model="$(sed -n -E 's/^model:[[:space:]]*([^[:space:]]+).*/\1/p' "$log" | head -1)"
-[ -n "$model" ] || model="${CODEX_MODEL:-$(sed -n -E 's/^model[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null | head -1)}"
-model="${model:-unknown model}"
-
 if grep -Fxq 'COVERAGE: complete' "$work/review.md" \
     && ! grep -Fxq 'COVERAGE: incomplete' "$work/review.md" \
     && grep -Eiq '^[[:space:]]*VERDICT:[[:space:]]*approve' "$work/review.md" && ! grep -Eq '\[P[01]\]' "$work/review.md"; then
-  conclusion=success; title="Approved by GPT ($model)"
+  conclusion=success; title="Approved by $reviewer_label ($model)"
 else
-  conclusion=failure; title="Changes requested by GPT ($model)"
+  conclusion=failure; title="Changes requested by $reviewer_label ($model)"
 fi
 # Comment first, then complete the check: if the comment fails, the cleanup
 # marks the check failed, so the gate never passes without a posted review.
@@ -186,5 +234,5 @@ printf '[gpt-review · %s] Review of %s (check gpt-review: %s)\n\n%s\n' \
   "$model" "${head_sha:0:7}" "$conclusion" "$(cat "$work/review.md")" >"$work/comment.md"
 token="$(bot_token)"
 as_bot "repos/$repo/issues/$pr/comments" -F body=@"$work/comment.md" >/dev/null
-finish_check "$conclusion" "$title" "$(printf 'Review of %s by %s through Codex CLI.\n\n%s\n' "${head_sha:0:7}" "$model" "$(cat "$work/review.md")")"
+finish_check "$conclusion" "$title" "$(printf 'Review of %s by %s through %s.\n\n%s\n' "${head_sha:0:7}" "$model" "$cli_label" "$(cat "$work/review.md")")"
 echo "(posted to PR #$pr as the reviewer app: check gpt-review $conclusion)"
