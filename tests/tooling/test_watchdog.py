@@ -13,6 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import watchdog
 import notify
+import quota_mail
 
 
 def task(**changes):
@@ -43,6 +44,172 @@ class ClassificationTests(unittest.TestCase):
 
 
 class NotifyTests(unittest.TestCase):
+    def test_quota_email_requires_owner_confirmed_private_config(self):
+        with tempfile.TemporaryDirectory(prefix="quota-email-") as directory:
+            path = pathlib.Path(directory) / "mail.json"
+            config = dict(host="smtp.example.org", port=465, username="sender",
+                          password="secret", sender="sender@example.org",
+                          recipient="owner@example.org", recipient_confirmed=True)
+            path.write_text(json.dumps(config))
+            os.chmod(path, 0o600)
+            self.assertEqual(config, quota_mail.configuration(path))
+            config["recipient_confirmed"] = False
+            path.write_text(json.dumps(config))
+            with self.assertRaises(ValueError):
+                quota_mail.configuration(path)
+            config["recipient_confirmed"] = True
+            path.write_text(json.dumps(config))
+            os.chmod(path, 0o644)
+            with self.assertRaises(ValueError):
+                quota_mail.configuration(path)
+
+    def test_smtp_transport_sends_formatted_alert_to_one_recipient(self):
+        config = dict(host="smtp.example.org", port=465, username="sender", password="secret",
+                      sender="sender@example.org", recipient="owner@example.org")
+        text = quota_mail.format_alert("Five Hour Limit Remaining", 4.5, "2026-12-04T06:23:57Z", 5.0)
+        with patch.object(quota_mail.smtplib, "SMTP_SSL") as smtp:
+            connection = smtp.return_value.__enter__.return_value
+            connection.send_message.return_value = {}
+            quota_mail.send(config, text)
+            connection.login.assert_called_once_with("sender", "secret")
+            _, kwargs = connection.send_message.call_args
+            self.assertEqual(["owner@example.org"], kwargs["to_addrs"])
+            message = connection.send_message.call_args.args[0]
+            self.assertEqual(quota_mail.SUBJECT, message["Subject"])
+            self.assertEqual(text, message.get_content())
+            self.assertNotIn("secret", message.as_string())
+
+    def test_parse_gemini_usage_extracts_only_gemini_group_and_fails_closed(self):
+        payload = {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                                 "remaining_fraction": 0.86, "reset_time": "2026-12-10T20:23:57Z"},
+                                {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                                 "remaining_fraction": 0.04, "reset_time": "2026-12-04T06:23:57Z"},
+                            ],
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                                 "remaining_fraction": 0.0, "reset_time": "1970-01-01T00:00:00Z"},
+                            ],
+                        },
+                    ],
+                },
+            },
+        }
+        buckets = watchdog.parse_gemini_usage(payload)
+        self.assertEqual(["gemini-weekly", "gemini-5h"], [b["id"] for b in buckets])
+        self.assertAlmostEqual(0.04, buckets[1]["remaining_fraction"])
+        for bad in [
+            {"status": "ERROR"},
+            {"status": "SUCCESS", "command": {"name": "other", "data": {"groups": []}}},
+            {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": []}}},
+            {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"name": "Gemini Models", "buckets": []}]}}},
+            {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"name": "Gemini Models", "buckets": [
+                {"id": "gemini-5h", "name": "Five Hour", "window": "5h", "remaining_fraction": 1.5, "reset_time": "2026-12-04T06:23:57Z"}]}]}}},
+            {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"name": "Gemini Models", "buckets": [
+                {"id": "gemini-5h", "name": "Five Hour", "window": "5h", "remaining_fraction": 0.5, "reset_time": "invalid"}]}]}}},
+        ]:
+            with self.assertRaises(ValueError):
+                watchdog.parse_gemini_usage(bad)
+
+    def test_quota_check_fails_closed_if_agy_usage_unavailable(self):
+        state = dict(tasks={}, observations={}, alerts={})
+        def unavailable():
+            raise TimeoutError()
+        with patch.object(quota_mail, "deliver") as send:
+            self.assertEqual({"status": "unavailable"}, watchdog.quota_check(
+                state, lambda: None, "config", threshold=5.0, usage=unavailable))
+            send.assert_not_called()
+
+    def test_quota_email_dedup_records_uncertain_before_fake_transport(self):
+        alerts, sent, saved = {}, [], []
+        text = quota_mail.format_alert("Five Hour Limit Remaining", 4.0, "2026-12-04T06:23:57Z", 5.0)
+        def sender(config, message):
+            self.assertEqual("send_uncertain", saved[-1]["gemini-quota:0:gemini-5h:2026-12-04T06:23:57Z"])
+            sent.append(message)
+            raise TimeoutError()
+        with patch.object(quota_mail, "configuration", return_value={}):
+            for _ in range(2):
+                self.assertEqual("send_uncertain", quota_mail.deliver(
+                    "config", "gemini-quota:0:gemini-5h:2026-12-04T06:23:57Z", alerts,
+                    lambda: saved.append(alerts.copy()), text, sender))
+        self.assertEqual(1, len(sent))
+        self.assertIn("4.0%", sent[0])
+        self.assertIn("2026-12-04T06:23:57Z", sent[0])
+
+    def test_quota_check_alerts_below_threshold_dedups_per_reset_window_and_rearms_on_new_window(self):
+        state = dict(tasks={}, observations={}, alerts={})
+        sent = []
+        window_one = [
+            {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+             "remaining_fraction": 0.80, "reset_time": "2026-12-10T20:23:57Z"},
+            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+             "remaining_fraction": 0.04, "reset_time": "2026-12-04T06:23:57Z"},
+        ]
+        window_two = [
+            window_one[0],
+            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+             "remaining_fraction": 0.03, "reset_time": "2026-12-04T11:23:57Z"},
+        ]
+        with patch.object(quota_mail, "configuration", return_value={}):
+            first = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                         usage=lambda: window_one, transport=lambda c, m: sent.append(m))
+            second = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                          usage=lambda: window_one, transport=lambda c, m: sent.append(m))
+            third = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                         usage=lambda: window_two, transport=lambda c, m: sent.append(m))
+        self.assertEqual("ok", first["gemini-weekly"]["status"])
+        self.assertEqual("delivered", first["gemini-5h"]["status"])
+        self.assertEqual("delivered", second["gemini-5h"]["status"])
+        self.assertEqual("delivered", third["gemini-5h"]["status"])
+        self.assertEqual(2, len(sent))
+        self.assertIn("2026-12-04T06:23:57Z", sent[0])
+        self.assertIn("2026-12-04T11:23:57Z", sent[1])
+
+    def test_quota_reset_increments_epoch_and_preserves_alert_ledger(self):
+        state = dict(tasks={}, alerts={}, observations={})
+        low = [{"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                "remaining_fraction": 0.02, "reset_time": "2026-12-04T06:23:57Z"}]
+        sends = []
+        def fail_send(config, message):
+            sends.append(message)
+            raise TimeoutError()
+        with patch.object(quota_mail, "configuration", return_value={}):
+            for _ in range(2):
+                res = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                           usage=lambda: low, transport=fail_send)
+                self.assertEqual("send_uncertain", res["gemini-5h"]["status"])
+            watchdog.quota_reset(state, lambda: None)
+            res = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                       usage=lambda: low, transport=fail_send)
+            self.assertEqual("send_uncertain", res["gemini-5h"]["status"])
+        self.assertEqual(2, len(sends))
+        self.assertEqual({
+            "gemini-quota:0:gemini-5h:2026-12-04T06:23:57Z",
+            "gemini-quota:1:gemini-5h:2026-12-04T06:23:57Z",
+        }, set(state["alerts"]))
+
+    def test_quota_check_unconfigured_and_invalid_threshold(self):
+        state = dict(tasks={}, alerts={}, observations={})
+        low = [{"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                "remaining_fraction": 0.01, "reset_time": "2026-12-04T06:23:57Z"}]
+        res = watchdog.quota_check(state, lambda: None, None, threshold=5.0, usage=lambda: low)
+        self.assertEqual("unconfigured", res["gemini-5h"]["status"])
+        self.assertEqual({}, state["alerts"])
+        for bad_threshold in (-1.0, 101.0, float("nan")):
+            with self.assertRaises(ValueError):
+                watchdog.quota_check(state, lambda: None, None, threshold=bad_threshold, usage=lambda: low)
+
     def test_unconfigured_is_not_delivery(self):
         alerts = {}
         self.assertEqual("unconfigured", notify.deliver(None, {"id": "x"}, alerts, lambda: None))
