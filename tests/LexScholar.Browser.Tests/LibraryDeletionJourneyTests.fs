@@ -117,6 +117,7 @@ let ``cancel and changed shared impact require confirmation then delete shared a
                 Assert.Equal(untouched, (LibraryRepository.list host.Root).Head.Id)
                 do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
                 do! page.ReloadAsync() :> Task
+                do! Ui.enterWorkspace page
                 do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
                 do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
                 Assert.Empty(external)
@@ -157,6 +158,7 @@ let ``lost confirmation answer reconciles known results or retries the identical
             do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
         do! page.UnrouteAsync("**/api/library/deletions")
         do! page.ReloadAsync() :> Task
+        do! Ui.enterWorkspace page
         do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
         if admitted then
             do! Assertions.Expect(button page Texts.deletionAcknowledge).ToBeEnabledAsync()
@@ -264,6 +266,7 @@ let ``partial results remain visible across navigation and retry never claims ea
         do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
         do! Assertions.Expect(page.GetByText(Texts.deletionPartial, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
         do! page.ReloadAsync() :> Task
+        do! Ui.enterWorkspace page
         do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
         do! Assertions.Expect(button page Texts.deletionRetry).ToBeVisibleAsync()
         do! assertFailedMutation page "retry" Texts.deletionRetry "resultado após retry.pdf"
