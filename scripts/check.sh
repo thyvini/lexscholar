@@ -16,7 +16,8 @@ cd "$(dirname "$0")/.."
 log="${LOG:-$(mktemp "${TMPDIR:-/tmp}/lexscholar-check.XXXXXX")}"
 : >"$log"
 
-plain() { sed -E 's/\x1B\[[0-9;?]*[A-Za-z]//g' "$log"; }
+esc="$(printf '\033')"
+plain() { LC_ALL=C sed -E "s/${esc}\[[0-9;?]*[A-Za-z]//g" "$log"; }
 
 if ! dotnet build LexScholar.sln -c Release -warnaserror -nologo -v q -tl:off >>"$log" 2>&1; then
   echo "BUILD FAILED"
@@ -47,7 +48,11 @@ else
     echo "No tests are tagged with: ${unmatched[*]}"
     exit 1
   fi
-  mapfile -t projects < <(printf '%s\n' "${projects[@]}" | sort -u)
+  unique_projects=()
+  while IFS= read -r project; do
+    [ -n "$project" ] && unique_projects+=("$project")
+  done < <(printf '%s\n' "${projects[@]}" | sort -u)
+  projects=("${unique_projects[@]}")
   for project in "${projects[@]}"; do
     dotnet test --project "$project" -c Release "${filters[@]}" >>"$log" 2>&1 || status=1
   done
