@@ -63,147 +63,152 @@ class NotifyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 quota_mail.configuration(path)
 
-    def test_smtp_transport_sends_only_fixed_text_to_one_recipient(self):
+    def test_smtp_transport_sends_formatted_alert_to_one_recipient(self):
         config = dict(host="smtp.example.org", port=465, username="sender", password="secret",
                       sender="sender@example.org", recipient="owner@example.org")
+        text = quota_mail.format_alert("Five Hour Limit Remaining", 4.5, "2026-12-04T06:23:57Z", 5.0)
         with patch.object(quota_mail.smtplib, "SMTP_SSL") as smtp:
             connection = smtp.return_value.__enter__.return_value
             connection.send_message.return_value = {}
-            quota_mail.send(config, quota_mail.TEXT)
+            quota_mail.send(config, text)
             connection.login.assert_called_once_with("sender", "secret")
             _, kwargs = connection.send_message.call_args
             self.assertEqual(["owner@example.org"], kwargs["to_addrs"])
             message = connection.send_message.call_args.args[0]
-            self.assertEqual(quota_mail.TEXT, message.get_content())
+            self.assertEqual(quota_mail.SUBJECT, message["Subject"])
+            self.assertEqual(text, message.get_content())
             self.assertNotIn("secret", message.as_string())
 
-    def test_quota_check_fails_closed_if_activity_unavailable(self):
-        state = dict(tasks={"$16e": task()}, observations={}, alerts={},
-                     quota={"epoch": 1, "baseline": {}})
+    def test_parse_gemini_usage_extracts_only_gemini_group_and_fails_closed(self):
+        payload = {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                                 "remaining_fraction": 0.86, "reset_time": "2026-12-10T20:23:57Z"},
+                                {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                                 "remaining_fraction": 0.04, "reset_time": "2026-12-04T06:23:57Z"},
+                            ],
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                                 "remaining_fraction": 0.0, "reset_time": "1970-01-01T00:00:00Z"},
+                            ],
+                        },
+                    ],
+                },
+            },
+        }
+        buckets = watchdog.parse_gemini_usage(payload)
+        self.assertEqual(["gemini-weekly", "gemini-5h"], [b["id"] for b in buckets])
+        self.assertAlmostEqual(0.04, buckets[1]["remaining_fraction"])
+        for bad in [
+            {"status": "ERROR"},
+            {"status": "SUCCESS", "command": {"name": "other", "data": {"groups": []}}},
+            {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": []}}},
+            {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"name": "Gemini Models", "buckets": []}]}}},
+            {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"name": "Gemini Models", "buckets": [
+                {"id": "gemini-5h", "name": "Five Hour", "window": "5h", "remaining_fraction": 1.5, "reset_time": "2026-12-04T06:23:57Z"}]}]}}},
+            {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{"name": "Gemini Models", "buckets": [
+                {"id": "gemini-5h", "name": "Five Hour", "window": "5h", "remaining_fraction": 0.5, "reset_time": "invalid"}]}]}}},
+        ]:
+            with self.assertRaises(ValueError):
+                watchdog.parse_gemini_usage(bad)
+
+    def test_quota_check_fails_closed_if_agy_usage_unavailable(self):
+        state = dict(tasks={}, observations={}, alerts={})
         def unavailable():
             raise TimeoutError()
         with patch.object(quota_mail, "deliver") as send:
-            self.assertEqual({"$16e": "unavailable"}, watchdog.quota_check(
-                state, lambda: None, "config", latest=lambda _: ("msg_new", True),
-                active=unavailable))
+            self.assertEqual({"status": "unavailable"}, watchdog.quota_check(
+                state, lambda: None, "config", threshold=5.0, usage=unavailable))
             send.assert_not_called()
 
     def test_quota_email_dedup_records_uncertain_before_fake_transport(self):
         alerts, sent, saved = {}, [], []
+        text = quota_mail.format_alert("Five Hour Limit Remaining", 4.0, "2026-12-04T06:23:57Z", 5.0)
         def sender(config, message):
-            self.assertEqual("send_uncertain", saved[-1]["quota:1"])
+            self.assertEqual("send_uncertain", saved[-1]["gemini-quota:0:gemini-5h:2026-12-04T06:23:57Z"])
             sent.append(message)
             raise TimeoutError()
         with patch.object(quota_mail, "configuration", return_value={}):
             for _ in range(2):
                 self.assertEqual("send_uncertain", quota_mail.deliver(
-                    "config", "quota:1", alerts, lambda: saved.append(alerts.copy()), sender))
+                    "config", "gemini-quota:0:gemini-5h:2026-12-04T06:23:57Z", alerts,
+                    lambda: saved.append(alerts.copy()), text, sender))
         self.assertEqual(1, len(sent))
-        self.assertNotIn("5%", sent[0])
+        self.assertIn("4.0%", sent[0])
+        self.assertIn("2026-12-04T06:23:57Z", sent[0])
 
-    def test_quota_check_does_not_notify_until_session_stops(self):
-        state = dict(tasks={"$16e": task()}, observations={}, alerts={},
-                     quota={"epoch": 1, "baseline": {}})
-        with patch.object(quota_mail, "deliver", return_value="delivered") as send:
-            result = watchdog.quota_check(state, lambda: None, "config",
-                        latest=lambda _: ("msg_new", True), active=lambda: {"ses_test": {}})
-            self.assertEqual({"$16e": "running"}, result)
-            send.assert_not_called()
-            result = watchdog.quota_check(state, lambda: None, "config",
-                        latest=lambda _: ("msg_new", True), active=lambda: {})
-            self.assertEqual({"$16e": "delivered"}, result)
-            send.assert_called_once()
-
-    def test_quota_signal_recognizes_only_exact_structured_openai_code(self):
-        message = {"type": "assistant", "model": {"providerID": "openai"},
-                   "error": {"status": 200, "response": {"body": json.dumps({"error": {
-                       "code": "subscription_sharing_usage_limit_exceeded"}})}}}
-        self.assertTrue(watchdog.quota_limit(message))
-        for changed in [
-            dict(message, model={"providerID": "other"}),
-            dict(message, error={"status": 429}),
-            dict(message, error={"response": {"body": '{"error":{"code":"rate_limit_exceeded"}}'}}),
-            dict(message, error={"response": {"body": "not json"}}),
-        ]:
-            self.assertFalse(watchdog.quota_limit(changed))
-
-    def test_quota_incident_deduplicates_across_sessions_and_uncertain_send(self):
-        state = dict(tasks={"$16e": task()}, observations={}, alerts={})
-        sends = []
+    def test_quota_check_alerts_below_threshold_dedups_per_reset_window_and_rearms_on_new_window(self):
+        state = dict(tasks={}, observations={}, alerts={})
+        sent = []
+        window_one = [
+            {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+             "remaining_fraction": 0.80, "reset_time": "2026-12-10T20:23:57Z"},
+            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+             "remaining_fraction": 0.04, "reset_time": "2026-12-04T06:23:57Z"},
+        ]
+        window_two = [
+            window_one[0],
+            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+             "remaining_fraction": 0.03, "reset_time": "2026-12-04T11:23:57Z"},
+        ]
         with patch.object(quota_mail, "configuration", return_value={}):
-            for session in ("ses_one", "ses_two"):
-                result = watchdog.quota_notify(state, lambda: None, "config", "$16e",
-                                                session, "msg_" + session, lambda c, m: sends.append(m))
-                self.assertEqual("delivered", result)
-        self.assertEqual(1, len(sends))
-        self.assertNotIn("ses_one", sends[0])
-        self.assertNotIn("5%", sends[0])
+            first = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                         usage=lambda: window_one, transport=lambda c, m: sent.append(m))
+            second = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                          usage=lambda: window_one, transport=lambda c, m: sent.append(m))
+            third = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                         usage=lambda: window_two, transport=lambda c, m: sent.append(m))
+        self.assertEqual("ok", first["gemini-weekly"]["status"])
+        self.assertEqual("delivered", first["gemini-5h"]["status"])
+        self.assertEqual("delivered", second["gemini-5h"]["status"])
+        self.assertEqual("delivered", third["gemini-5h"]["status"])
+        self.assertEqual(2, len(sent))
+        self.assertIn("2026-12-04T06:23:57Z", sent[0])
+        self.assertIn("2026-12-04T11:23:57Z", sent[1])
 
-    def test_quota_reset_baselines_old_error_and_preserves_uncertain_ledger(self):
-        state = dict(tasks={"$16e": task()}, alerts={}, observations={})
+    def test_quota_reset_increments_epoch_and_preserves_alert_ledger(self):
+        state = dict(tasks={}, alerts={}, observations={})
+        low = [{"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                "remaining_fraction": 0.02, "reset_time": "2026-12-04T06:23:57Z"}]
         sends = []
-        def send(config, message):
+        def fail_send(config, message):
             sends.append(message)
             raise TimeoutError()
         with patch.object(quota_mail, "configuration", return_value={}):
             for _ in range(2):
-                self.assertEqual("send_uncertain", watchdog.quota_notify(state, lambda: None,
-                                 "config", "$16e", "ses_test", "msg_old", send))
-            watchdog.quota_reset(state, lambda: None, latest=lambda _: ("msg_old", True), active=lambda: {})
-            self.assertEqual("baseline", watchdog.quota_notify(state, lambda: None,
-                             "config", "$16e", "ses_test", "msg_old", send))
-            self.assertEqual("send_uncertain", watchdog.quota_notify(state, lambda: None,
-                             "config", "$16e", "ses_test", "msg_new", send))
+                res = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                           usage=lambda: low, transport=fail_send)
+                self.assertEqual("send_uncertain", res["gemini-5h"]["status"])
+            watchdog.quota_reset(state, lambda: None)
+            res = watchdog.quota_check(state, lambda: None, "config", threshold=5.0,
+                                       usage=lambda: low, transport=fail_send)
+            self.assertEqual("send_uncertain", res["gemini-5h"]["status"])
         self.assertEqual(2, len(sends))
-        self.assertEqual({"quota:0", "quota:1"}, set(state["alerts"]))
+        self.assertEqual({
+            "gemini-quota:0:gemini-5h:2026-12-04T06:23:57Z",
+            "gemini-quota:1:gemini-5h:2026-12-04T06:23:57Z",
+        }, set(state["alerts"]))
 
-    def test_quota_projection_never_returns_body_and_rejects_bad_pages(self):
-        routes = []
-        def request(path):
-            routes.append(path)
-            return [{"id": "msg_abc", "type": "assistant", "model": {"providerID": "openai"},
-                     "error": {"response": {"body": '{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"secret"}}'}}}]
-        self.assertEqual(("msg_abc", True), watchdog.quota_latest("ses_test", request))
-        self.assertEqual(["/api/session/ses_test/message?type=assistant&order=desc&limit=1"], routes)
-        with self.assertRaises(ValueError):
-            watchdog.quota_latest("ses_test", lambda _: [{}, {}])
-
-    def test_quota_reset_is_atomic_if_observation_fails(self):
-        state = dict(tasks={"$16e": task()}, alerts={}, observations={})
-        def failed(_):
-            raise TimeoutError()
-        with self.assertRaises(TimeoutError):
-            watchdog.quota_reset(state, lambda: self.fail("must not persist"), latest=failed, active=lambda: {})
-        self.assertNotIn("quota", state)
-
-    def test_quota_check_requires_baseline_and_only_uses_projection(self):
-        state = dict(tasks={"$16e": task()}, alerts={}, observations={})
-        self.assertEqual({"quota": "reset_required"}, watchdog.quota_check(state, lambda: None, None))
-        watchdog.quota_reset(state, lambda: None, latest=lambda _: ("msg_old", True), active=lambda: {})
-        self.assertEqual({"$16e": "baseline"}, watchdog.quota_check(
-            state, lambda: None, None, latest=lambda _: ("msg_old", True), active=lambda: {}))
-        self.assertEqual({"$16e": "unconfigured"}, watchdog.quota_check(
-            state, lambda: None, None, latest=lambda _: ("msg_new", True), active=lambda: {}))
+    def test_quota_check_unconfigured_and_invalid_threshold(self):
+        state = dict(tasks={}, alerts={}, observations={})
+        low = [{"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                "remaining_fraction": 0.01, "reset_time": "2026-12-04T06:23:57Z"}]
+        res = watchdog.quota_check(state, lambda: None, None, threshold=5.0, usage=lambda: low)
+        self.assertEqual("unconfigured", res["gemini-5h"]["status"])
         self.assertEqual({}, state["alerts"])
-
-    def test_reset_does_not_baseline_nonerror_message_that_later_fails(self):
-        state = dict(tasks={"$16e": task()}, observations={}, alerts={})
-        watchdog.quota_reset(state, lambda: None, latest=lambda _: ("msg_same", False), active=lambda: {})
-        self.assertEqual({}, state["quota"]["baseline"])
-        self.assertEqual({"$16e": "unconfigured"}, watchdog.quota_check(
-            state, lambda: None, None, latest=lambda _: ("msg_same", True), active=lambda: {}))
-
-    def test_reset_rejects_running_and_failed_activity_read(self):
-        state = dict(tasks={"$16e": task()}, observations={}, alerts={})
-        with self.assertRaises(ValueError):
-            watchdog.quota_reset(state, lambda: self.fail("must not persist"),
-                                 latest=lambda _: ("msg_same", False), active=lambda: {"ses_test": {}})
-        def unavailable():
-            raise TimeoutError()
-        with self.assertRaises(TimeoutError):
-            watchdog.quota_reset(state, lambda: self.fail("must not persist"),
-                                 latest=lambda _: ("msg_same", False), active=unavailable)
-        self.assertNotIn("quota", state)
+        for bad_threshold in (-1.0, 101.0, float("nan")):
+            with self.assertRaises(ValueError):
+                watchdog.quota_check(state, lambda: None, None, threshold=bad_threshold, usage=lambda: low)
 
     def test_unconfigured_is_not_delivery(self):
         alerts = {}

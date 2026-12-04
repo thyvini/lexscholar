@@ -194,21 +194,14 @@ records the decision and increments `alert_epoch` via `put`; this may duplicate
 an earlier uncertain send and must be an explicit choice. Do not delete the
 alerts ledger. Invalid config reports `configuration_error`, never delivered.
 
-## ChatGPT usage-limit fallback
+## Gemini plan quota alerting
 
-This is not a 5% warning. OpenCode's usage-limits endpoint returned `data:
-null` on the installed service. Two owner-identified prior failure sessions
-contained the exact structured Responses error code
-`subscription_sharing_usage_limit_exceeded`. [OpenAI's recovery guidance](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
-identifies this as a usage limit which can be app-specific; it does not prove
-the whole plan is empty, identify a remaining percentage, or provide a reset.
-
-The opt-in one-shot check reads **only the latest assistant message** of each
-non-done assigned session and projects its OpenAI provider and exact JSON error
-code; it does not save or send the message, response body, or provider prose.
-Other errors, including a generic 429, are not usage-limit signals. A later
-assistant message can hide an earlier failure before a check runs; unassigned
-and done sessions are not monitored. No scheduler is installed by these steps.
+`scripts/watchdog.py quota-check` queries Antigravity CLI (`agy usage --json`)
+and inspects the `Gemini Models` quota buckets (`gemini-5h` and `gemini-weekly`),
+using the exact `remaining_fraction` and `reset_time` reported by `agy`. If
+`agy usage --json` fails or returns an unrecognized schema, the check fails
+closed with `{"status": "unavailable"}` and sends nothing. No scheduler is
+installed by these steps.
 
 1. Choose an owner-approved SMTP-over-TLS service and explicitly confirm exactly
    one recipient. Create a send-only SMTP credential, if the provider supports
@@ -231,49 +224,33 @@ and done sessions are not monitored. No scheduler is installed by these steps.
    arguments, or the repository. The recipient flag is the owner's explicit
    confirmation, not a default. TLS is implicit from connection start with
    certificate validation; there is no plaintext or STARTTLS fallback.
-2. With assignments already in the private state and all assigned sessions
-   stopped, establish a baseline:
+2. Run a one-shot Gemini quota check manually, or invoke it from a local timer
+   / cron job (default `--threshold 5.0` alerts when a bucket drops to `<= 5%`):
+
+   ```sh
+   python3 -B scripts/watchdog.py --state "$STATE" quota-check --threshold 5 --email-config /absolute/private/mail.json
+   ```
+
+   Each bucket reports `ok`, `unconfigured` (no `--email-config`),
+   `configuration_error`, `send_uncertain`, or `delivered`, alongside its
+   `remaining_percent` and `reset_time`. The private alert ledger deduplicates
+   by `(epoch, bucket_id, reset_time)`: an uncertain send is recorded before
+   network I/O and is never automatically retried within that reset window. Once
+   `agy usage` advances `reset_time` to a new window, future low-quota events
+   alert normally. SMTP acceptance is not proof of inbox delivery or reading;
+   SMTP errors and credentials are never logged.
+3. To deliberately re-arm alerting within the same reset window after inspecting
+   an uncertain delivery, run:
 
    ```sh
    python3 -B scripts/watchdog.py --state "$STATE" quota-reset
    ```
 
-   This baselines only current recognized errors and sends nothing. It rejects
-   active assigned sessions; if a read fails, the baseline is not changed. A
-   non-error message is never baselined, even if it subsequently gains an error
-   with the same ID. Run this again after adding an assignment if
-   historical failures in that session must not be treated as new; doing so
-   explicitly starts a new incident for all assigned sessions.
-3. Arrange the existing one-shot deterministic automation to invoke the
-   following after the monitored GPT execution stops, or run it manually:
+   This increments the incident epoch without deleting the alert ledger.
 
-   ```sh
-   python3 -B scripts/watchdog.py --state "$STATE" quota-check --email-config /absolute/private/mail.json
-   ```
-
-   `reset_required` means no baseline was established. `unconfigured` means no
-   send and no dedup marker. `unavailable` means the read or configuration failed,
-   not that usage is healthy. `running` means the shared OpenCode service still
-   reports the affected session active, so no send was attempted; schedule
-   another one-shot check after it stops. The activity read is a snapshot, not
-   a process lease, and cannot establish the status of detached processes.
-   A recognized newer error on a session not reported active emits a fixed
-   email. The private alert ledger deduplicates globally across
-   assigned sessions: an uncertain send is recorded before network I/O and is
-   never automatically retried. SMTP acceptance is not proof of inbox delivery
-   or reading. SMTP errors and response details are never logged.
-4. After inspecting the incident and deciding a new incident is appropriate,
-   explicitly run `quota-reset` again. It increments the incident epoch and
-   baselines current messages, without deleting the ledger. There is no automatic
-   reset or inferred window. Resetting can permit a duplicate after an uncertain
-   earlier delivery; make that decision deliberately.
-
-No automation is installed by this change; if no independent one-shot runner is
-arranged, notifications are not automatic and may never be sent after a GPT
-failure. Owner configuration and a confirmed recipient are still required. Offline
-tests use fake SMTP; no actual email or end-to-end delivery is claimed. Automatic
-post-stop triggering remains [follow-up #205](https://github.com/thyvini/lexscholar/issues/205);
-the one-shot command and activity check do not themselves subscribe to completion.
+No automation or background daemon is installed by this change; automatic
+scheduling remains [follow-up #205](https://github.com/thyvini/lexscholar/issues/205).
+Offline tests use fake SMTP; no actual email delivery is claimed.
 
 ## Verification ($16e)
 

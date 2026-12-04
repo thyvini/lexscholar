@@ -16,78 +16,83 @@ import quota_mail
 FIELDS = set("card task role session worktree branch pr dependencies decisions state progress checkpoint blockers attempts wait alert_epoch".split())
 
 
-def quota_limit(message):
+ISO_RESET_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$")
+
+
+def parse_gemini_usage(payload):
+    if not isinstance(payload, dict) or payload.get("status") != "SUCCESS":
+        raise ValueError("agy usage did not succeed")
+    command = payload.get("command")
+    if not isinstance(command, dict) or command.get("name") != "usage":
+        raise ValueError("unexpected agy command payload")
+    data = command.get("data")
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        raise ValueError("missing quota groups")
+    gemini = next((g for g in groups if isinstance(g, dict) and g.get("name") == "Gemini Models"), None)
+    if not isinstance(gemini, dict) or not isinstance(gemini.get("buckets"), list) or not gemini["buckets"]:
+        raise ValueError("missing Gemini Models quota buckets")
+    buckets = []
+    for bucket in gemini["buckets"]:
+        if not isinstance(bucket, dict):
+            raise ValueError("invalid quota bucket")
+        bucket_id = bucket.get("id")
+        name = bucket.get("name")
+        window = bucket.get("window")
+        fraction = bucket.get("remaining_fraction")
+        reset_time = bucket.get("reset_time")
+        if not all(isinstance(v, str) and v.strip() for v in (bucket_id, name, window, reset_time)):
+            raise ValueError("missing quota bucket metadata")
+        if not ISO_RESET_RE.fullmatch(reset_time):
+            raise ValueError("invalid quota reset timestamp")
+        if type(fraction) not in (int, float) or not math.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
+            raise ValueError("invalid remaining fraction")
+        buckets.append({
+            "id": bucket_id,
+            "name": name,
+            "window": window,
+            "remaining_fraction": float(fraction),
+            "reset_time": reset_time,
+        })
+    return buckets
+
+
+def gemini_usage():
+    result = subprocess.run(["agy", "usage", "--json"], capture_output=True, text=True, timeout=30, check=True)
+    return parse_gemini_usage(json.loads(result.stdout))
+
+
+def quota_check(state, persist, config, threshold=5.0, usage=gemini_usage, transport=None):
+    if type(threshold) not in (int, float) or not math.isfinite(threshold) or not 0.0 <= threshold <= 100.0:
+        raise ValueError("threshold must be between 0 and 100")
     try:
-        if message["type"] != "assistant" or message["model"]["providerID"] != "openai":
-            return False
-        body = json.loads(message["error"]["response"]["body"])
-        return isinstance(body, dict) and isinstance(body.get("error"), dict) and body["error"].get("code") == "subscription_sharing_usage_limit_exceeded"
-    except (KeyError, TypeError, ValueError):
-        return False
-
-
-def quota_notify(state, persist, config, card, session, message_id, transport=None):
-    quota = state.get("quota", {"epoch": 0, "baseline": {}})
-    if quota["baseline"].get(session) == message_id:
-        return "baseline"
-    return quota_mail.deliver(config, f'quota:{quota["epoch"]}', state["alerts"], persist, transport)
-
-
-def quota_latest(session, request=None):
-    # Assigned sessions only. Do not persist or return content or response bodies.
-    request = request or api
-    messages = request("/api/session/" + session + "/message?type=assistant&order=desc&limit=1")
-    if not isinstance(messages, list) or len(messages) > 1:
-        raise ValueError("invalid message page")
-    if not messages:
-        return None, False
-    message = messages[0]
-    if not isinstance(message, dict) or not isinstance(message.get("id"), str) or not re.fullmatch(r"msg_[A-Za-z0-9]+", message["id"]):
-        raise ValueError("invalid message identity")
-    return message["id"], quota_limit(message)
-
-
-def active_sessions():
-    active = api("/api/session/active")
-    if not isinstance(active, dict):
-        raise ValueError("invalid active sessions")
-    return active
-
-
-def quota_check(state, persist, config, latest=quota_latest, active=active_sessions):
-    if "quota" not in state:
-        return {"quota": "reset_required"}
+        buckets = usage()
+    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
+        return {"status": "unavailable"}
+    epoch = state.get("quota", {"epoch": 0}).get("epoch", 0)
     results = {}
-    for card, task in state["tasks"].items():
-        if task["state"] == "done":
-            continue
-        try:
-            message_id, limited = latest(task["session"])
-            if not limited:
-                results[card] = "no_signal"
-            elif task["session"] in active():
-                results[card] = "running"
-            else:
-                results[card] = quota_notify(state, persist, config, card, task["session"], message_id)
-        except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
-            results[card] = "unavailable"
+    for bucket in buckets:
+        remaining_pct = round(bucket["remaining_fraction"] * 100.0, 1)
+        if bucket["remaining_fraction"] * 100.0 > threshold:
+            status = "ok"
+        else:
+            incident = f'gemini-quota:{epoch}:{bucket["id"]}:{bucket["reset_time"]}'
+            text = quota_mail.format_alert(bucket["name"], remaining_pct, bucket["reset_time"], float(threshold))
+            try:
+                status = quota_mail.deliver(config, incident, state["alerts"], persist, text, transport)
+            except (ValueError, OSError, KeyError, TypeError):
+                status = "configuration_error"
+        results[bucket["id"]] = {
+            "status": status,
+            "remaining_percent": remaining_pct,
+            "reset_time": bucket["reset_time"],
+        }
     return results
 
 
-def quota_reset(state, persist, latest=quota_latest, active=active_sessions):
-    baseline = {}
-    running = active()
-    for task in state["tasks"].values():
-        if task["state"] != "done":
-            if task["session"] in running:
-                raise ValueError("cannot reset while an assigned session is running")
-            message_id, limited = latest(task["session"])
-            if message_id and limited:
-                baseline[task["session"]] = message_id
-    if any(t["session"] in active() for t in state["tasks"].values() if t["state"] != "done"):
-        raise ValueError("cannot reset while an assigned session is running")
+def quota_reset(state, persist):
     current = state.get("quota", {"epoch": 0})
-    state["quota"] = {"epoch": current["epoch"] + 1, "baseline": baseline}
+    state["quota"] = {"epoch": current.get("epoch", 0) + 1}
     persist()
 
 
@@ -249,9 +254,10 @@ def main():
     sub.add_parser("show")
     run = sub.add_parser("check")
     run.add_argument("--notify-config")
-    quota = sub.add_parser("quota-check", help="check latest assigned assistant errors for the known usage-limit code")
+    quota = sub.add_parser("quota-check", help="check Gemini plan quota via `agy usage --json` and alert below threshold")
     quota.add_argument("--email-config")
-    sub.add_parser("quota-reset", help="explicitly start a new quota incident after recording current message baselines")
+    quota.add_argument("--threshold", type=float, default=5.0, help="remaining percentage threshold (0-100, default: 5.0)")
+    sub.add_parser("quota-reset", help="explicitly increment the Gemini quota alert epoch without deleting the alert ledger")
     args = parser.parse_args()
     with locked(args.state) as (state, persist):
         if args.command == "put":
@@ -269,7 +275,7 @@ def main():
         elif args.command == "check":
             print(json.dumps(check(state, persist, args.notify_config), sort_keys=True))
         elif args.command == "quota-check":
-            print(json.dumps(quota_check(state, persist, args.email_config), sort_keys=True))
+            print(json.dumps(quota_check(state, persist, args.email_config, threshold=args.threshold), sort_keys=True))
         elif args.command == "quota-reset":
             quota_reset(state, persist)
             print(json.dumps({"quota": "reset"}))

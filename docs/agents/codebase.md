@@ -171,14 +171,13 @@ Import (`ImportDocument.create`, `POST /api/documents`): stage at most MaxBytes 
 
 ## Recipes
 
-**Usage-limit notification fallback.** `scripts/watchdog.py` offers opt-in
-`quota-reset` and `quota-check`, projecting only the newest assigned assistant's
-OpenAI structured usage-limit error into `scripts/quota_mail.py`, an opt-in,
-send-only SMTP sender with owner-confirmed recipient. It checks the session is
-not reported active before sending. The private ledger deduplicates one
-explicit incident across sessions; a reset baselines recognized error IDs
-rather than inventing a provider reset window.
-See `docs/agents/operations.md` for limitations and private setup.
+**Gemini plan quota alerting.** `scripts/watchdog.py` offers opt-in
+`quota-check` (with `--threshold`, default `5.0%`) and `quota-reset`, reading
+`Gemini Models` buckets from `agy usage --json` and delivering low-quota alerts
+through `scripts/quota_mail.py`, an opt-in send-only SMTP sender with an
+owner-confirmed recipient. The private alert ledger deduplicates per
+`(epoch, bucket_id, reset_time)` window and persists `send_uncertain` before
+network I/O. See `docs/agents/operations.md` for private setup and limitations.
 
 **Conductor watchdog ($16e).** `scripts/watchdog.py` is a one-shot, read-only
 OpenCode session observer with private durable assignment state; `scripts/notify.py`

@@ -1,4 +1,4 @@
-"""Private, send-only SMTP notification for a recognized usage limit."""
+"""Private, send-only SMTP notification for low Gemini plan quota."""
 from email.message import EmailMessage
 import json
 import os
@@ -8,9 +8,17 @@ import smtplib
 import ssl
 import stat
 
-TEXT = ("A ChatGPT plan or app-specific usage limit blocked a request.\n"
-        "Check ChatGPT Settings > Usage before retrying plan requests.\n"
-        "The remaining percentage and reset time are unknown.\n")
+SUBJECT = "Gemini plan quota alert"
+
+
+def format_alert(bucket_name, remaining_percent, reset_time, threshold_percent):
+    return (
+        f"Gemini plan quota alert: {bucket_name} is at {remaining_percent:.1f}% "
+        f"(threshold: {threshold_percent:.1f}%).\n"
+        f"Window resets at: {reset_time}\n"
+        "Run `agy usage` to inspect current Gemini plan limits.\n"
+    )
+
 
 def configuration(path):
     path = Path(path).absolute()
@@ -41,7 +49,7 @@ def send(config, text):
     message = EmailMessage()
     message["From"] = config["sender"]
     message["To"] = config["recipient"]
-    message["Subject"] = "ChatGPT usage limit reached"
+    message["Subject"] = SUBJECT
     message.set_content(text)
     with smtplib.SMTP_SSL(config["host"], config["port"], timeout=10, context=ssl.create_default_context()) as smtp:
         smtp.login(config["username"], config["password"])
@@ -49,7 +57,7 @@ def send(config, text):
             raise ValueError("recipient not accepted")
 
 
-def deliver(config_path, incident, alerts, persist, transport=None):
+def deliver(config_path, incident, alerts, persist, text, transport=None):
     if not config_path:
         return "unconfigured"
     config = configuration(config_path)
@@ -58,7 +66,7 @@ def deliver(config_path, incident, alerts, persist, transport=None):
     alerts[incident] = "send_uncertain"
     persist()
     try:
-        (transport or send)(config, TEXT)
+        (transport or send)(config, text)
     except Exception:
         return "send_uncertain"
     alerts[incident] = "delivered"
