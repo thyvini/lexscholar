@@ -194,6 +194,64 @@ records the decision and increments `alert_epoch` via `put`; this may duplicate
 an earlier uncertain send and must be an explicit choice. Do not delete the
 alerts ledger. Invalid config reports `configuration_error`, never delivered.
 
+## Gemini plan quota alerting
+
+`scripts/watchdog.py quota-check` queries Antigravity CLI (`agy usage --json`)
+and inspects the `Gemini Models` quota buckets (`gemini-5h` and `gemini-weekly`),
+using the exact `remaining_fraction` and `reset_time` reported by `agy`. If
+`agy usage --json` fails or returns an unrecognized schema, the check fails
+closed with `{"status": "unavailable"}` and sends nothing. No scheduler is
+installed by these steps.
+
+1. Choose an owner-approved SMTP-over-TLS service and explicitly confirm exactly
+   one recipient. Create a send-only SMTP credential, if the provider supports
+   that restriction; no mailbox read access is needed. Outside all Git checkouts,
+   create a private 0700 directory and an owner-only 0600 `mail.json` containing:
+
+   ```json
+   {
+     "host": "smtp.example.org",
+     "port": 465,
+     "username": "FILL_LOCALLY",
+     "password": "FILL_LOCALLY",
+     "sender": "sender@example.org",
+     "recipient": "OWNER_CONFIRMED@example.org",
+     "recipient_confirmed": true
+   }
+   ```
+
+   Replace all placeholders locally. Never place credentials in chat, shell
+   arguments, or the repository. The recipient flag is the owner's explicit
+   confirmation, not a default. TLS is implicit from connection start with
+   certificate validation; there is no plaintext or STARTTLS fallback.
+2. Run a one-shot Gemini quota check manually, or invoke it from a local timer
+   / cron job (default `--threshold 5.0` alerts when a bucket drops to `<= 5%`):
+
+   ```sh
+   python3 -B scripts/watchdog.py --state "$STATE" quota-check --threshold 5 --email-config /absolute/private/mail.json
+   ```
+
+   Each bucket reports `ok`, `unconfigured` (no `--email-config`),
+   `configuration_error`, `send_uncertain`, or `delivered`, alongside its
+   `remaining_percent` and `reset_time`. The private alert ledger deduplicates
+   by `(epoch, bucket_id, reset_time)`: an uncertain send is recorded before
+   network I/O and is never automatically retried within that reset window. Once
+   `agy usage` advances `reset_time` to a new window, future low-quota events
+   alert normally. SMTP acceptance is not proof of inbox delivery or reading;
+   SMTP errors and credentials are never logged.
+3. To deliberately re-arm alerting within the same reset window after inspecting
+   an uncertain delivery, run:
+
+   ```sh
+   python3 -B scripts/watchdog.py --state "$STATE" quota-reset
+   ```
+
+   This increments the incident epoch without deleting the alert ledger.
+
+No automation or background daemon is installed by this change; automatic
+scheduling remains [follow-up #205](https://github.com/thyvini/lexscholar/issues/205).
+Offline tests use fake SMTP; no actual email delivery is claimed.
+
 ## Verification ($16e)
 
 - RED: `python3 -B -m unittest discover -s tests/tooling -v`: 5 tests,
