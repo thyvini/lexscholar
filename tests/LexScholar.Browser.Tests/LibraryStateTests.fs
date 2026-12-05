@@ -93,8 +93,9 @@ let ``opened document closes on project change and association removal`` () =
     assertState (Some paper.Id) model.Opened
     let changed, _ = step (ActiveProjectChanged (Some beta)) model
     assertState None changed.Opened
-    let loading, effect = step ReloadProject model
-    let removed, _ = projectLoaded effect (Ok []) loading
+    let loading, effect = step Refresh model
+    let projectReq = match effect with Some (FetchAll (_, Some (_, req))) -> req | other -> failwithf "Expected FetchAll, got %A" other
+    let removed, _ = step (ProjectLoaded (alpha, projectReq, Ok [])) loading
     assertState None removed.Opened
     let removing, _ = step (Remove paper.Id) model
     let removed, _ = step (Removed (alpha, paper.Id, Ok ())) removing
@@ -377,16 +378,3 @@ let ``refresh reloads the library and the active project's documents after a fai
     match effect with
     | Some (FetchAll (_, None)) -> ()
     | other -> failwithf "Expected only the library to be fetched, got %A." other
-
-[<Fact; Trait("Task", "T039")>]
-let ``reloading the project refetches only the active project's documents`` () =
-    let model = showing alpha [ { Document = paper; Role = FocusedSource } ] [ paper ]
-    let model, effect = step ReloadProject model
-    let projectId, request = projectRequest effect
-    assertState alpha projectId
-    Assert.True(model.LoadingProject)
-    let updated = [ { Document = paper; Role = ReferenceSource } ]
-    let model, _ = step (ProjectLoaded (alpha, request, Ok updated)) model
-    assertState updated model.Associations
-    let _, effect = step ReloadProject initial
-    assertState None effect

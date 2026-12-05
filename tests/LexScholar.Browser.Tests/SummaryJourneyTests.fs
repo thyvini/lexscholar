@@ -37,8 +37,6 @@ let private click (control: ILocator) = task {
     do! Assertions.Expect(control).ToBeVisibleAsync()
     do! control.ClickAsync() }
 
-let private settings = [ "LexScholar:Summary:Endpoint", "http://127.0.0.1:9/v1"; "LexScholar:Summary:Model", "test-model" ]
-
 let private answer = """{"points":[{"text":"<b>Main</b> idea","pages":[1,2]},{"text":"Second idea","pages":[3]}]}"""
 
 /// Opens article-en.pdf as a project document of an active project.
@@ -64,10 +62,11 @@ let private panel (page: IPage) = page.Locator("section.summary")
 [<Theory; InlineData("chromium", false); InlineData("chromium", true); InlineData("firefox", false); InlineData("firefox", true); Trait("Task", "T024"); Trait("Category", "Browser")>]
 let ``replacement aware client keeps durable summary without destructive stop or close`` (browserName: string, fail: bool) =
     withBrowser browserName (fun browser -> task {
-        use fake = new FakeChatService(if fail then Status 500 else WaitUntilCancelled)
-        use harness = TestHarness.Start(serveClient = true, settings = settings, summaryHandler = fake)
+        use fake = new FakeOpenAi(if fail then ResponsesScript.UnstructuredStatus 500 else ResponsesScript.WaitUntilCancelled)
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         let! page = openApp browser harness
         do! arrange page
+        do! Ui.signInWithChatGpt page harness fake
         use! projects = harness.Client.GetAsync("/api/projects")
         let! projectBody = projects.Content.ReadAsStringAsync()
         use projectJson = System.Text.Json.JsonDocument.Parse(projectBody)
@@ -145,7 +144,7 @@ let ``historical configured service summary retains its recorded provenance`` (b
 let ``a requested summary is labelled as generated, shows its context and plain-text points, and can be dismissed`` (browserName: string) =
     withBrowser browserName (fun browser -> task {
         use fake = new FakeOpenAi(ResponsesScript.Completed answer)
-        use harness = TestHarness.Start(serveClient = true, settings = settings, summaryHandler = fake)
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         let! page = openApp browser harness
         do! arrange page
         do! Ui.signInWithChatGpt page harness fake
@@ -174,9 +173,9 @@ let ``a requested summary is labelled as generated, shows its context and plain-
         do! Assertions.Expect(page.GetByTestId("main").GetByRole(AriaRole.Heading, LocatorGetByRoleOptions(Name = "article-en.pdf"))).ToBeVisibleAsync() })
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T004"); Trait("Task", "T007"); Trait("Category", "Browser")>]
-let ``signed out even with a configured service the researcher is offered only ChatGPT sign-in`` (browserName: string) =
+let ``signed out the researcher is offered ChatGPT sign-in`` (browserName: string) =
     withBrowser browserName (fun browser -> task {
-        use harness = TestHarness.Start(serveClient = true, settings = settings)
+        use harness = TestHarness.Start(serveClient = true)
         let! page = openApp browser harness
         do! arrange page
         do! Assertions.Expect(page.Locator("button[data-oai-siwc-button]").First).ToContainTextAsync(LexScholar.Client.Texts.signIn)
@@ -187,7 +186,7 @@ let ``signed out even with a configured service the researcher is offered only C
 let ``citations are page references that leave the reader and summary unchanged`` (browserName: string) =
     withBrowser browserName (fun browser -> task {
         use fake = new FakeOpenAi(ResponsesScript.Completed answer)
-        use harness = TestHarness.Start(serveClient = true, settings = settings, summaryHandler = fake)
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         let! page = openApp browser harness
         do! arrange page
         do! Ui.signInWithChatGpt page harness fake
@@ -201,11 +200,10 @@ let ``citations are page references that leave the reader and summary unchanged`
         do! Assertions.Expect(panel page).ToContainTextAsync(Texts.summaryReady) })
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T007"); Trait("Category", "Browser")>]
-let ``with a configured service the plan alone is offered and confirmation can be cancelled`` (browserName: string) =
+let ``the plan is offered and confirmation can be cancelled`` (browserName: string) =
     withBrowser browserName (fun browser -> task {
         use fake = new FakeOpenAi(ResponsesScript.Completed answer)
-        let elsewhere = [ "LexScholar:Summary:Endpoint", "http://summary.example.test:8080/v1"; "LexScholar:Summary:Model", "test-model" ]
-        use harness = TestHarness.Start(serveClient = true, settings = elsewhere, summaryHandler = fake)
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         let! page = openApp browser harness
         do! arrange page
         do! Ui.signInWithChatGpt page harness fake
@@ -232,7 +230,7 @@ let ``with a configured service the plan alone is offered and confirmation can b
 let ``a rejected request shows its explanation and Try again asks the service again`` (browserName: string) =
     withBrowser browserName (fun browser -> task {
         use fake = new FakeOpenAi(fun call -> if call = 1 then ResponsesScript.UnstructuredStatus 400 else ResponsesScript.Completed answer)
-        use harness = TestHarness.Start(serveClient = true, settings = settings, summaryHandler = fake)
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         let! page = openApp browser harness
         do! arrange page
         do! Ui.signInWithChatGpt page harness fake

@@ -15,9 +15,7 @@ open LexScholar.Infrastructure
 open LexScholar.Server
 open Xunit
 
-let private start () =
-    TestHarness.Start(configure = fun app ->
-        LibraryControlEndpoints.mapForTests app app.Configuration["LexScholar:DataDirectory"] (app.Services.GetRequiredService<LibraryCoordination>()))
+let private start () = TestHarness.Start()
 
 let private seed root =
     let id = Guid.NewGuid()

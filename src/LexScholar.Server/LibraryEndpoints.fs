@@ -90,10 +90,6 @@ let associationRequest (request: HttpRequest) = task {
 
 let map (app: WebApplication) (configuration: WorkspaceConfiguration) (jobs: SummaryJobs) (coordination: LibraryCoordination) =
     let directory = configuration.DataDirectory
-    let validate =
-        match app.Services.GetService(typeof<ValidatePdf>) with
-        | :? ValidatePdf as custom -> custom
-        | _ -> PdfValidator.validate
     let store : Library.Store =
         { ListDocuments = fun () -> LibraryRepository.list directory
           ListForProject = LibraryRepository.listForProject directory
@@ -105,7 +101,7 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) (jobs: Sum
     let import =
         ImportDocument.createCoordinated coordination
             { Limits = configuration.ImportLimits
-              Validate = validate
+              Validate = PdfValidator.validate
               OpenStagedWrite = DocumentStore.openStagedWrite directory
               OpenStagedRead = DocumentStore.openStagedRead directory
               Promote = DocumentStore.promote directory

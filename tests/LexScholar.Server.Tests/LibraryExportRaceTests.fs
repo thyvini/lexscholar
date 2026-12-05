@@ -187,9 +187,7 @@ let ``export protects originals while import unlink and metadata mutations race`
 
 [<Fact; Trait("Task", "T007")>]
 let ``export waits through promotion and insertion without blocking registry progress`` () = task {
-    use host = TestHarness.Start(configure = fun app ->
-        LibraryControlEndpoints.mapForTests app app.Configuration["LexScholar:DataDirectory"]
-            (app.Services.GetRequiredService<LibraryCoordination>()))
+    use host = TestHarness.Start()
     let document, project, _, _, _ = seed host.Root
     let coordination = host.App.Services.GetRequiredService<LibraryCoordination>()
     let promoted, release, queued = signal (), signal (), signal ()

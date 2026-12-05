@@ -44,7 +44,15 @@ let ``deleting a summary exists and needs the antiforgery token`` () =
     // Live since T006: dismissing where nothing is kept is idempotent.
     Assert.Equal(HttpStatusCode.NoContent, answered.StatusCode)
 
-let private settings = [ "LexScholar:Summary:Endpoint", "http://127.0.0.1:9/v1"; "LexScholar:Summary:Model", "m" ]
+let private responses (fake: FakeOpenAi) = fake.RequestsTo("api.openai.com", "/v1/responses")
+
+let private startSignedIn (handler: HttpMessageHandler) (workspace: TemporaryWorkspace option) =
+    let harness =
+        match workspace with
+        | Some w -> TestHarness.Start(summaryHandler = handler, workspace = w)
+        | None -> TestHarness.Start(summaryHandler = handler)
+    SummaryJobsAccess.seedSignedIn harness.Root
+    harness
 
 let private seedProject directory =
     use db = WorkspaceDb.create directory
@@ -87,9 +95,9 @@ let private ask (client: HttpClient) project document =
 let private answer = """{"points":[{"text":"Main idea","pages":[1,2]}]}"""
 
 [<Fact; Trait("Task", "T002")>]
-let ``a configured-service summary answers 202 while the service is still working`` () =
-    let fake = new FakeChatService(Hold answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+let ``a plan summary answers 202 while the service is still working`` () =
+    let fake = new FakeOpenAi(ResponsesScript.Hold answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     let status, text = ask harness.Client project document
@@ -105,8 +113,8 @@ let ``a configured-service summary answers 202 while the service is still workin
 
 [<Fact; Trait("Task", "T002")>]
 let ``closing the POST's connection does not stop the job and the finished summary is found afterwards`` () =
-    let fake = new FakeChatService(Hold answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Hold answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     // The request is abandoned as soon as the headers arrive, as when the researcher leaves the document.
@@ -133,12 +141,12 @@ let ``closing the POST's connection does not stop the job and the finished summa
     let point = summary.GetProperty("points").[0]
     Assert.Equal("Main idea", point.GetProperty("text").GetString())
     Assert.Equal<int list>([ 1; 2 ], [ for p in point.GetProperty("pages").EnumerateArray() -> p.GetInt32() ])
-    Assert.Equal(1, fake.Requests.Length)
+    Assert.Equal(1, (responses fake).Length)
 
 [<Fact; Trait("Task", "T002")>]
 let ``a pair with no summary has no state`` () =
-    let fake = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     let status, text = sendWith harness.Client HttpMethod.Get (path project document) None
@@ -147,12 +155,12 @@ let ``a pair with no summary has no state`` () =
     Assert.Equal("no_summary", json.RootElement.GetProperty("code").GetString())
 
 /// The first call answers, the rest are held: the job has reported one finished chunk and is still running.
-let private heldAfterFirst n = if n = 1 then Reply """{"points":[{"text":"Main idea","pages":[1]}]}""" else Hold """{"points":[{"text":"Main idea","pages":[1]}]}"""
+let private heldAfterFirst n = if n = 1 then ResponsesScript.Completed """{"points":[{"text":"Main idea","pages":[1]}]}""" else ResponsesScript.Hold """{"points":[{"text":"Main idea","pages":[1]}]}"""
 
 [<Fact; Trait("Task", "T004")>]
 let ``the state of a running multi-chunk summary reports the pages processed, then the summary`` () =
-    let fake = new FakeChatService(heldAfterFirst)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(heldAfterFirst)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "long-40.pdf"
     let status, _ = ask harness.Client project document
@@ -190,8 +198,8 @@ let private getJson (harness: TestHarness) project document =
 
 [<Fact; Trait("Task", "T005")>]
 let ``a service error is kept as a failed state with F003's code and detail`` () =
-    let fake = new FakeChatService(Status 500)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.UnstructuredStatus 500)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     let status, _ = ask harness.Client project document
@@ -209,8 +217,8 @@ let ``a service error is kept as a failed state with F003's code and detail`` ()
 
 [<Fact; Trait("Task", "T005")>]
 let ``a reply without a valid citation is kept as not_enough_text with the omitted count`` () =
-    let fake = new FakeChatService(Reply """{"points":[{"text":"Nowhere","pages":[999]}]}""")
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[{"text":"Nowhere","pages":[999]}]}""")
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     ask harness.Client project document |> ignore
@@ -222,8 +230,8 @@ let ``a reply without a valid citation is kept as not_enough_text with the omitt
 
 [<Fact; Trait("Task", "T005")>]
 let ``asking again after a failure starts a new job that replaces it`` () =
-    let fake = new FakeChatService(fun n -> if n = 1 then Status 500 else Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(fun n -> if n = 1 then ResponsesScript.UnstructuredStatus 500 else ResponsesScript.Completed answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     ask harness.Client project document |> ignore
@@ -233,7 +241,7 @@ let ``asking again after a failure starts a new job that replaces it`` () =
     Assert.Equal(HttpStatusCode.Accepted, status)
     settleJob harness project document
     Assert.Equal("finished", (getJson harness project document).GetProperty("status").GetString())
-    Assert.Equal(2, fake.Requests.Length)
+    Assert.Equal(2, (responses fake).Length)
 
 
 // F004 T006: a finished summary is stored, found after a restart, and dismissing deletes it.
@@ -248,9 +256,9 @@ let private storedRows (harness: TestHarness) =
     command.ExecuteScalar() :?> int64
 
 /// Asks on a fresh host over `workspace`, waits for the job and shuts the host down; returns the ids.
-let private finishThenStop (workspace: TemporaryWorkspace) (script: ChatScript) =
-    let fake = new FakeChatService(script)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake, workspace = workspace)
+let private finishThenStop (workspace: TemporaryWorkspace) (script: ResponsesScript) =
+    let fake = new FakeOpenAi(script)
+    use harness = startSignedIn fake (Some workspace)
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     ask harness.Client project document |> ignore
@@ -260,16 +268,16 @@ let private finishThenStop (workspace: TemporaryWorkspace) (script: ChatScript) 
 [<Fact; Trait("Task", "T006"); Trait("Task", "T016")>]
 let ``a finished summary is found after the host restarts, with its time, host and model`` () =
     use workspace = TemporaryWorkspace.Create()
-    let project, document = finishThenStop workspace (Reply answer)
-    let fake = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake, workspace = workspace)
+    let project, document = finishThenStop workspace (ResponsesScript.Completed answer)
+    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = TestHarness.Start(summaryHandler = fake, workspace = workspace)
     let state = getJson harness project document
     Assert.Equal("finished", state.GetProperty("status").GetString())
     let summary = state.GetProperty("summary")
     Assert.Equal(document, summary.GetProperty("documentId").GetGuid())
     Assert.Equal("Main idea", summary.GetProperty("points").[0].GetProperty("text").GetString())
-    Assert.Equal("127.0.0.1:9", summary.GetProperty("serviceHost").GetString())
-    Assert.Equal("m", summary.GetProperty("model").GetString())
+    Assert.Equal("ChatGPT plan", summary.GetProperty("serviceHost").GetString())
+    Assert.Equal("gpt-test", summary.GetProperty("model").GetString())
     Assert.True(summary.GetProperty("generatedAt").GetDateTimeOffset() > DateTimeOffset.UtcNow.AddMinutes -10.)
     Assert.Empty(fake.Requests)
     // Asking again does not start a second job: the stored summary is returned.
@@ -281,8 +289,8 @@ let ``a finished summary is found after the host restarts, with its time, host a
 let ``dismissing a finished summary deletes it for good and she can ask again`` () =
     use workspace = TemporaryWorkspace.Create()
     let project, document =
-        let fake = new FakeChatService(Reply answer)
-        use harness = TestHarness.Start(settings = settings, summaryHandler = fake, workspace = workspace)
+        let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+        use harness = startSignedIn fake (Some workspace)
         let project = seedProject harness.Root
         let document = addDocument harness.Client project "article-en.pdf"
         ask harness.Client project document |> ignore
@@ -296,19 +304,19 @@ let ``dismissing a finished summary deletes it for good and she can ask again`` 
         // Idempotent.
         Assert.Equal(HttpStatusCode.NoContent, fst (delete harness project document))
         project, document
-    let fake = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake, workspace = workspace)
+    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = TestHarness.Start(summaryHandler = fake, workspace = workspace)
     let status, _ = sendWith harness.Client HttpMethod.Get (path project document) None
     Assert.Equal(HttpStatusCode.NotFound, status)
     let status, _ = ask harness.Client project document
     Assert.Equal(HttpStatusCode.Accepted, status)
     settleJob harness project document
-    Assert.Equal(1, fake.Requests.Length)
+    Assert.Equal(1, (responses fake).Length)
 
 [<Fact; Trait("Task", "T006")>]
 let ``dismissing a failed summary clears it and nothing was stored`` () =
-    let fake = new FakeChatService(Status 500)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.UnstructuredStatus 500)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     ask harness.Client project document |> ignore
@@ -321,16 +329,16 @@ let ``dismissing a failed summary clears it and nothing was stored`` () =
 [<Fact; Trait("Task", "T006")>]
 let ``a summary still running when the host shuts down stores nothing`` () =
     use workspace = TemporaryWorkspace.Create()
-    let fake = new FakeChatService(Hold answer)
+    let fake = new FakeOpenAi(ResponsesScript.Hold answer)
     let project, document =
-        use harness = TestHarness.Start(settings = settings, summaryHandler = fake, workspace = workspace)
+        use harness = startSignedIn fake (Some workspace)
         let project = seedProject harness.Root
         let document = addDocument harness.Client project "article-en.pdf"
         ask harness.Client project document |> ignore
         fake.Waiting.WaitAsync(TimeSpan.FromSeconds 30.).GetAwaiter().GetResult()
         project, document
-    let restarted = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = restarted, workspace = workspace)
+    let restarted = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = TestHarness.Start(summaryHandler = restarted, workspace = workspace)
     Assert.Equal(0L, storedRows harness)
     let status, _ = sendWith harness.Client HttpMethod.Get (path project document) None
     Assert.Equal(HttpStatusCode.NotFound, status)
@@ -343,8 +351,8 @@ let private statusOf (text: string) = (use json = JsonDocument.Parse text in jso
 
 [<Fact; Trait("Task", "T007")>]
 let ``a repeat POST while running answers 200 running, sends nothing new and the first job continues`` () =
-    let fake = new FakeChatService(Hold answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Hold answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     Assert.Equal(HttpStatusCode.Accepted, fst (ask harness.Client project document))
@@ -352,36 +360,16 @@ let ``a repeat POST while running answers 200 running, sends nothing new and the
     let status, text = ask harness.Client project document
     Assert.Equal(HttpStatusCode.OK, status)
     Assert.Equal("running", statusOf text)
-    Assert.Equal(1, fake.Requests.Length)
+    Assert.Equal(1, (responses fake).Length)
     fake.Release()
     settleJob harness project document
     Assert.Equal("finished", (getJson harness project document).GetProperty("status").GetString())
-    Assert.Equal(1, fake.Requests.Length)
-
-[<Fact; Trait("Task", "T007")>]
-let ``a running summary answers a repeat POST with 200 without the confirmation a service elsewhere needs`` () =
-    let fake = new FakeChatService(Hold answer)
-    let elsewhere = [ "LexScholar:Summary:Endpoint", "https://summary.example.test/v1"; "LexScholar:Summary:Model", "m" ]
-    use harness = TestHarness.Start(settings = elsewhere, summaryHandler = fake)
-    let project = seedProject harness.Root
-    let document = addDocument harness.Client project "article-en.pdf"
-    let confirmed = """{"confirmSend":true,"confirmedHost":"summary.example.test","confirmedModel":"m"}"""
-    let post body = sendWith harness.Client HttpMethod.Post (path project document) (Some (new StringContent(body, Encoding.UTF8, "application/json")))
-    Assert.Equal(HttpStatusCode.Accepted, fst (post confirmed))
-    waitFor fake.Waiting
-    // No confirmation, and even a destination that would be refused: the pair already has its summary.
-    for body in [ """{"confirmSend":false}"""; """{"destination":"nowhere"}""" ] do
-        let status, text = post body
-        Assert.Equal(HttpStatusCode.OK, status)
-        Assert.Equal("running", statusOf text)
-    Assert.Equal(1, fake.Requests.Length)
-    fake.Release()
-    settleJob harness project document
+    Assert.Equal(1, (responses fake).Length)
 
 [<Fact; Trait("Task", "T007")>]
 let ``a repeat POST after finishing answers 200 with the summary and calls the service no more`` () =
-    let fake = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     ask harness.Client project document |> ignore
@@ -389,12 +377,12 @@ let ``a repeat POST after finishing answers 200 with the summary and calls the s
     let status, text = ask harness.Client project document
     Assert.Equal(HttpStatusCode.OK, status)
     Assert.Equal("finished", statusOf text)
-    Assert.Equal(1, fake.Requests.Length)
+    Assert.Equal(1, (responses fake).Length)
 
 [<Fact; Trait("Task", "T007")>]
 let ``two POSTs racing for one document start one job`` () =
-    let fake = new FakeChatService(Hold answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Hold answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     let results =
@@ -405,23 +393,24 @@ let ``two POSTs racing for one document start one job`` () =
     waitFor fake.Waiting
     fake.Release()
     settleJob harness project document
-    Assert.Equal(1, fake.Requests.Length)
+    Assert.Equal(1, (responses fake).Length)
 
-/// Completes `Arrived` when `expected` requests have reached this handler (a handshake: all of them are in flight together).
+/// Completes `Arrived` when `expected` Responses requests have reached this handler (a handshake: all of them are in flight together).
 type private ArrivalCounter(inner: Net.Http.HttpMessageHandler, expected: int) =
     inherit DelegatingHandler(inner)
     let mutable count = 0
     let arrived = Threading.Tasks.TaskCompletionSource()
     member _.Arrived : Threading.Tasks.Task = arrived.Task
     override _.SendAsync(request, cancellation) =
-        if Threading.Interlocked.Increment(&count) = expected then arrived.TrySetResult() |> ignore
+        if request.RequestUri.AbsolutePath = "/v1/responses" && Threading.Interlocked.Increment(&count) = expected then
+            arrived.TrySetResult() |> ignore
         base.SendAsync(request, cancellation)
 
 [<Fact; Trait("Task", "T007")>]
 let ``three documents summarize at once and all finish`` () =
-    let fake = new FakeChatService(Hold """{"points":[{"text":"Main idea","pages":[1]}]}""")
+    let fake = new FakeOpenAi(ResponsesScript.Hold """{"points":[{"text":"Main idea","pages":[1]}]}""")
     let counter = new ArrivalCounter(fake, 3)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = counter)
+    use harness = startSignedIn counter None
     let project = seedProject harness.Root
     let documents = [ "article-en.pdf"; "article-pt.pdf"; "partial.pdf" ] |> List.map (addDocument harness.Client project)
     for document in documents do
@@ -432,12 +421,12 @@ let ``three documents summarize at once and all finish`` () =
     for document in documents do
         settleJob harness project document
         Assert.Equal("finished", (getJson harness project document).GetProperty("status").GetString())
-    Assert.Equal(3, fake.Requests.Length)
+    Assert.Equal(3, (responses fake).Length)
 
 [<Fact; Trait("Task", "T007")>]
 let ``the same document in two projects has two independent summaries`` () =
-    let fake = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = startSignedIn fake None
     let first = seedProject harness.Root
     let second = seedProject harness.Root
     let document = addDocument harness.Client first "article-en.pdf"
@@ -449,7 +438,7 @@ let ``the same document in two projects has two independent summaries`` () =
     Assert.Equal(HttpStatusCode.NotFound, fst (sendWith harness.Client HttpMethod.Get (path second document) None))
     Assert.Equal(HttpStatusCode.Accepted, fst (ask harness.Client second document))
     settleJob harness second document
-    Assert.Equal(2, fake.Requests.Length)
+    Assert.Equal(2, (responses fake).Length)
     // Dismissing one leaves the other.
     Assert.Equal(HttpStatusCode.NoContent, fst (delete harness first document))
     Assert.Equal(HttpStatusCode.NotFound, fst (sendWith harness.Client HttpMethod.Get (path first document) None))
@@ -459,19 +448,19 @@ let ``the same document in two projects has two independent summaries`` () =
 
 [<Fact; Trait("Task", "T008")>]
 let ``stopping a running multi-chunk summary cancels the held call, sends nothing later and keeps nothing`` () =
-    let fake = new FakeChatService(heldAfterFirst)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(heldAfterFirst)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "long-40.pdf"
     Assert.Equal(HttpStatusCode.Accepted, fst (ask harness.Client project document))
     waitFor fake.Waiting
-    let sent = fake.Requests.Length
+    let sent = (responses fake).Length
     Assert.Equal(HttpStatusCode.NoContent, fst (delete harness project document))
     waitFor fake.Cancelled
     settleJob harness project document
     // Releasing what was held changes nothing: the job is gone.
     fake.Release()
-    Assert.Equal(sent, fake.Requests.Length)
+    Assert.Equal(sent, (responses fake).Length)
     Assert.Equal(HttpStatusCode.NotFound, fst (sendWith harness.Client HttpMethod.Get (path project document) None))
     Assert.Equal(0L, storedRows harness)
     // She can ask again.
@@ -480,8 +469,8 @@ let ``stopping a running multi-chunk summary cancels the held call, sends nothin
 
 [<Fact; Trait("Task", "T008")>]
 let ``stopping while the last call is released leaves no summary and no row either way`` () =
-    let fake = new FakeChatService(Hold answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Hold answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     Assert.Equal(HttpStatusCode.Accepted, fst (ask harness.Client project document))
@@ -492,12 +481,12 @@ let ``stopping while the last call is released leaves no summary and no row eith
     settleJob harness project document
     Assert.Equal(HttpStatusCode.NotFound, fst (sendWith harness.Client HttpMethod.Get (path project document) None))
     Assert.Equal(0L, storedRows harness)
-    Assert.Equal(1, fake.Requests.Length)
+    Assert.Equal(1, (responses fake).Length)
 
 [<Fact; Trait("Task", "T008")>]
 let ``stopping the same document's summary in one project leaves the other running`` () =
-    let fake = new FakeChatService(Hold answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Hold answer)
+    use harness = startSignedIn fake None
     let first = seedProject harness.Root
     let second = seedProject harness.Root
     let document = addDocument harness.Client first "article-en.pdf"
@@ -520,28 +509,28 @@ let private removeFromProject (harness: TestHarness) (project: Guid) (document: 
 
 [<Fact; Trait("Task", "T009")>]
 let ``removing a document while its summary runs cancels the held call, sends nothing more and keeps nothing`` () =
-    let fake = new FakeChatService(heldAfterFirst)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(heldAfterFirst)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "long-40.pdf"
     Assert.Equal(HttpStatusCode.Accepted, fst (ask harness.Client project document))
     waitFor fake.Waiting
-    let sent = fake.Requests.Length
+    let sent = (responses fake).Length
     Assert.Equal(HttpStatusCode.NoContent, fst (removeFromProject harness project document))
     waitFor fake.Cancelled
     settleJob harness project document
     fake.Release()
-    Assert.Equal(sent, fake.Requests.Length)
+    Assert.Equal(sent, (responses fake).Length)
     Assert.Equal(HttpStatusCode.NotFound, fst (sendWith harness.Client HttpMethod.Get (path project document) None))
     Assert.Equal(0L, storedRows harness)
     // The pair is no longer in the project: asking is refused and starts no job.
     Assert.Equal(HttpStatusCode.NotFound, fst (ask harness.Client project document))
-    Assert.Equal(sent, fake.Requests.Length)
+    Assert.Equal(sent, (responses fake).Length)
 
 [<Fact; Trait("Task", "T009")>]
 let ``removing a document after its summary finished deletes the stored row`` () =
-    let fake = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     Assert.Equal(HttpStatusCode.Accepted, fst (ask harness.Client project document))
@@ -553,8 +542,8 @@ let ``removing a document after its summary finished deletes the stored row`` ()
 
 [<Fact; Trait("Task", "T009")>]
 let ``removing the document from one project leaves the same document's summary in another project`` () =
-    let fake = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = startSignedIn fake None
     let first = seedProject harness.Root
     let second = seedProject harness.Root
     let document = addDocument harness.Client first "article-en.pdf"
@@ -571,8 +560,8 @@ let ``removing the document from one project leaves the same document's summary 
 
 [<Fact; Trait("Task", "T009")>]
 let ``removing a document that is not in the project is still not_found and touches nothing`` () =
-    let fake = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     Assert.Equal(HttpStatusCode.NotFound, fst (removeFromProject harness project (Guid.NewGuid())))
@@ -588,8 +577,8 @@ let private statuses (harness: TestHarness) : (Guid * Guid * string) list =
 
 [<Fact; Trait("Task", "T010")>]
 let ``the status list has one entry for a running summary, then one for the finished stored one`` () =
-    let fake = new FakeChatService(Hold answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Hold answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     Assert.Empty(statuses harness)
@@ -602,8 +591,8 @@ let ``the status list has one entry for a running summary, then one for the fini
 
 [<Fact; Trait("Task", "T010")>]
 let ``dismissing a finished summary removes it from the status list`` () =
-    let fake = new FakeChatService(Reply answer)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     Assert.Equal(HttpStatusCode.Accepted, fst (ask harness.Client project document))
@@ -615,8 +604,8 @@ let ``dismissing a finished summary removes it from the status list`` () =
 
 [<Fact; Trait("Task", "T010")>]
 let ``a failed summary is listed as failed`` () =
-    let fake = new FakeChatService(fun _ -> Status 400)
-    use harness = TestHarness.Start(settings = settings, summaryHandler = fake)
+    let fake = new FakeOpenAi(fun _ -> ResponsesScript.UnstructuredStatus 400)
+    use harness = startSignedIn fake None
     let project = seedProject harness.Root
     let document = addDocument harness.Client project "article-en.pdf"
     Assert.Equal(HttpStatusCode.Accepted, fst (ask harness.Client project document))

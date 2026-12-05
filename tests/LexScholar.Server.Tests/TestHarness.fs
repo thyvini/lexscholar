@@ -35,7 +35,6 @@ module HostSetup =
         builder.Configuration.Sources.Clear()
         let settings = Dictionary<string, string>()
         settings.Add("LexScholar:DataDirectory", root)
-        settings.Add("LexScholar:DatabasePath", Path.Combine(root, "workspace.sqlite"))
         settings.Add("LexScholar:Port", "0")
         for key, value in overrides do
             settings.[key] <- value
@@ -51,7 +50,7 @@ type TestHarness private (workspace: TemporaryWorkspace, ownsWorkspace: bool, ap
     member _.App = app
     member _.Client = client
 
-    static member Start(?settings: (string * string) list, ?serveClient: bool, ?configure: WebApplication -> unit, ?environment: string, ?workspace: TemporaryWorkspace, ?summaryHandler: HttpMessageHandler, ?summaryExtraction: SummaryEndpoints.PageExtraction, ?pdfValidation: ValidatePdf, ?deletionRecovery: LexScholar.Infrastructure.LibraryDeletionRecovery.StartupForTests) =
+    static member Start(?settings: (string * string) list, ?serveClient: bool, ?configure: WebApplication -> unit, ?environment: string, ?workspace: TemporaryWorkspace, ?summaryHandler: HttpMessageHandler, ?summaryExtraction: SummaryEndpoints.PageExtraction, ?deletionRecovery: LexScholar.Infrastructure.LibraryDeletionRecovery.StartupForTests) =
         let ownsWorkspace = Option.isNone workspace
         let workspace = match workspace with Some shared -> shared | None -> TemporaryWorkspace.Create()
         let mutable app: WebApplication option = None
@@ -61,7 +60,6 @@ type TestHarness private (workspace: TemporaryWorkspace, ownsWorkspace: bool, ap
             // The host takes the outgoing summary handler from DI when one is registered (research §7).
             summaryHandler |> Option.iter (fun handler -> builder.Services.AddSingleton<HttpMessageHandler>(handler) |> ignore)
             summaryExtraction |> Option.iter (fun extraction -> builder.Services.AddSingleton<SummaryEndpoints.PageExtraction>(extraction) |> ignore)
-            pdfValidation |> Option.iter (fun validation -> builder.Services.AddSingleton<ValidatePdf>(validation) |> ignore)
             environment |> Option.iter (fun name -> builder.Environment.EnvironmentName <- name)
             if defaultArg serveClient false then
                 builder.WebHost.UseStaticWebAssets() |> ignore
@@ -93,3 +91,27 @@ type TestHarness private (workspace: TemporaryWorkspace, ownsWorkspace: bool, ap
             finally
                 try app.DisposeAsync().AsTask().GetAwaiter().GetResult()
                 finally if ownsWorkspace then (workspace :> IDisposable).Dispose()
+
+/// Reaches the host's job registry from a test (the host publishes it in the application's properties).
+module SummaryJobsAccess =
+    /// Completes when the job of the pair has ended; the handshake tests use instead of polling.
+    let settled (app: WebApplication) (project: Guid) (document: Guid) : System.Threading.Tasks.Task =
+        let jobs = (app :> IApplicationBuilder).Properties["LexScholar.SummaryJobs"] :?> SummaryJobs
+        jobs.Settled({ Project = project; Document = document } : LexScholar.Domain.SummaryKey)
+
+    /// Seeds a confirmed, non-expired ChatGPT sign-in record for tests that exercise summary behavior rather than OAuth.
+    let seedSignedIn (root: string) =
+        let now = DateTimeOffset.UtcNow
+        let credentials : LexScholar.Domain.Credentials =
+            { ClientId = "test-client"
+              HostId = Guid.NewGuid().ToString("N")
+              Subject = "test-subject"
+              Account = "researcher@example.org"
+              AccessToken = "test-access-token"
+              RefreshToken = "test-refresh-token"
+              IdToken = "test-id-token"
+              ExpiresAt = now.AddHours(1.0)
+              Scopes = [ "openid"; "profile"; "email"; "offline_access" ]
+              SignedInAt = now
+              ConfirmedAt = Some now }
+        LexScholar.Infrastructure.ChatGptCredentials.save root credentials

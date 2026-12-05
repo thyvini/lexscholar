@@ -33,8 +33,5 @@ module LibraryControlEndpoints =
     let mapWithBuildForTests app coordination build =
         mapWithBuild -1 app coordination build
 
-    let mapForTests app directory coordination =
-        mapWithBuildForTests app coordination (LibraryExport.build directory)
-
     let map app directory coordination =
         mapWithBuild 0 app coordination (LibraryExport.build directory)

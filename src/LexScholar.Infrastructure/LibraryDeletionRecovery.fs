@@ -30,5 +30,3 @@ let runWith (remove: Guid -> Guid -> Result<string, MetadataError>)
 let run coordination directory =
     runWith (LibraryDeletionRepository.removeMetadata coordination directory)
         (LibraryDeletionRepository.finishOriginal coordination directory) directory
-
-let runForTests coordination directory = run coordination directory

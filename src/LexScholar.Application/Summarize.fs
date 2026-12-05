@@ -52,15 +52,15 @@ let failureDetail (error: ServiceError) : string =
     | ServiceError.ErrorStatus (status, Some message) ->
         $"The summary service refused the request (status {status}): {message} Try again."
     | ServiceError.ErrorStatus (400, None) ->
-        "The summary service rejected the request. Check the Model setting, and the optional Temperature and MaxOutputTokens settings. Try again."
+        "The summary service rejected the request. Try again."
     | ServiceError.ErrorStatus (_, None) -> "The summary service answered with an error. Try again."
-    | ServiceError.Unreachable -> "The summary service could not be reached. Check that it is running and the Endpoint setting. Try again."
+    | ServiceError.Unreachable -> "The summary service could not be reached. Try again."
     | ServiceError.TimedOut -> "The summary service took too long to answer. Try again."
-    | ServiceError.Redirected -> "The summary service redirected the request, which LexScholar does not follow. Check the Endpoint setting. Try again."
+    | ServiceError.Redirected -> "The summary service redirected the request, which LexScholar does not follow. Try again."
     | ServiceError.UnusableOutput -> "The summary service did not give a usable answer. Try again."
     | ServiceError.UsageLimitReached -> "Your ChatGPT plan's usage limit was reached. Review your plan or this app's limit in ChatGPT settings, then try again."
     | ServiceError.SignedOut -> "You are signed out of ChatGPT. Sign in again to continue."
-    | ServiceError.NoPlanAccess -> "Your ChatGPT account cannot use its plan in this app. Sign in with another account or use a configured service."
+    | ServiceError.NoPlanAccess -> "Your ChatGPT account cannot use its plan in this app. Sign in with another account."
 
 let private jsonForm = "{\"points\": [{\"text\": \"...\", \"pages\": [3, 4]}]}"
 
