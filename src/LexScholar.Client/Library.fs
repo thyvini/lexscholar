@@ -198,8 +198,6 @@ type Message =
     | ProjectLoaded of projectId: Guid * request: int * Result<Association list, Failure>
     /// Reloads the library and the active project's documents, for example to retry after a failure.
     | Refresh
-    /// Reloads only the active project's documents, for example after a role change.
-    | ReloadProject
     | OpenDocument of Guid
     | RevealOptions of Guid
     | HideOptions
@@ -355,9 +353,6 @@ let update (message: Message) (model: Model) : Model * Effect option =
         | Some projectId ->
             let model, project = nextProject model
             model, Some (FetchAll (library, Some (projectId, project)))
-    | ReloadProject when model.Project.IsSome ->
-        let model, request = nextProject model
-        model, Some (FetchProject (model.Project.Value, request))
     | OpenDocument id when model.Project.IsSome && (model.Associations |> List.exists (fun item -> item.Document.Id = id)) ->
         { model with Opened = Some id; Options = None; RoleError = None }, None
     | RevealOptions id when model.Opened = Some id && (model.Associations |> List.exists (fun item -> item.Document.Id = id)) ->

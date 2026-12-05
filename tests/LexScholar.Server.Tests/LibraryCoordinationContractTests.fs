@@ -112,10 +112,9 @@ let ``host registry progresses while a real PDF is open for extraction`` () = ta
                 stream.Position <- 0L
                 entered.TrySetResult() |> ignore
                 do! release.Task }) root document cancellation }
-    use fake = new FakeChatService(Reply """{"points":[{"text":"Main idea","pages":[1]}]}""")
-    use host = TestHarness.Start(summaryHandler = fake, summaryExtraction = extraction, settings = [
-        "LexScholar:Summary:Endpoint", "http://127.0.0.1:9/v1"
-        "LexScholar:Summary:Model", "m" ])
+    use fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[{"text":"Main idea","pages":[1]}]}""")
+    use host = TestHarness.Start(summaryHandler = fake, summaryExtraction = extraction)
+    SummaryJobsAccess.seedSignedIn host.Root
     root <- host.Root
     let workspace, project, other = Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()
     let now = DateTimeOffset.UtcNow
@@ -151,7 +150,7 @@ let ``host registry progresses while a real PDF is open for extraction`` () = ta
     use! exportLease = coordination.FileLease(CancellationToken.None)
     let deleting = coordination.FileLease(CancellationToken.None)
     use summaryRequest = request HttpMethod.Post $"/api/projects/{project}/documents/{document}/summary"
-    summaryRequest.Content <- new StringContent("""{"destination":"configured"}""", Encoding.UTF8, "application/json")
+    summaryRequest.Content <- new StringContent("""{"confirmSend":true}""", Encoding.UTF8, "application/json")
     let pending = host.Client.SendAsync(summaryRequest)
     try
         let! first = Task.WhenAny(entered.Task, pending :> Task).WaitAsync(TimeSpan.FromSeconds 30.)

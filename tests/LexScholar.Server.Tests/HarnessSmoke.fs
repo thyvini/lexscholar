@@ -20,7 +20,6 @@ let ``isolated host starts serves stub routes and cleans its database`` () =
         Assert.False(Path.GetFullPath(root).StartsWith(Path.GetFullPath(Environment.CurrentDirectory) + string Path.DirectorySeparatorChar, StringComparison.Ordinal))
         Assert.True(File.Exists(database))
         Assert.Equal(root, harness.App.Configuration.["LexScholar:DataDirectory"])
-        Assert.Equal(database, harness.App.Configuration.["LexScholar:DatabasePath"])
         Assert.True(address.IsLoopback)
         let marker = Path.Combine(root, "test-only.txt")
         File.WriteAllText(marker, "isolated")

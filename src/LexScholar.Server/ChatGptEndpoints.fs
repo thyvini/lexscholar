@@ -41,20 +41,13 @@ let authClient (http: HttpClient) (clock: unit -> DateTimeOffset) : AuthClient =
       Revoke = OpenAiAuth.revoke http }
 
 let private destinations (configuration: WorkspaceConfiguration) (vault: Vault) : Task<IResult> = task {
-    let configured : obj =
-        match configuration.Summary with
-        | None -> null
-        | Some summary ->
-            box {| serviceHost = summary.Endpoint.Authority
-                   model = summary.Model
-                   local = (ServiceLocation.classify summary.Endpoint.Host = Local) |}
     let! credentials = vault.Read()
     let chatgpt : obj =
         match credentials with
         | None -> box {| signedIn = false |}
         | Some record -> box {| signedIn = true; account = record.Account; confirmed = record.ConfirmedAt.IsSome |}
     let welcomePending = credentials.IsSome && not (ChatGptCredentials.isShown configuration.DataDirectory)
-    return json {| chatgpt = chatgpt; configured = configured; welcomePending = welcomePending |} }
+    return json {| chatgpt = chatgpt; welcomePending = welcomePending |} }
 
 let private outcomeName = function
     | SignedIn -> "signed_in"

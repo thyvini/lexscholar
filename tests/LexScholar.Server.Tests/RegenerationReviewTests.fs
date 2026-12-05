@@ -27,11 +27,8 @@ let private status text =
     use json = JsonDocument.Parse(text: string)
     json.RootElement.GetProperty("status").GetString()
 
-[<Theory; Trait("Task", "T024")>]
-[<InlineData("local")>]
-[<InlineData("remote")>]
-[<InlineData("chatgpt")>]
-let ``unconfirmed replacement waiting in extraction adopts a concurrently admitted running job`` destination =
+[<Fact; Trait("Task", "T024")>]
+let ``unconfirmed replacement waiting in extraction adopts a concurrently admitted running job`` () =
     let entered = TaskCompletionSource()
     let release = TaskCompletionSource()
     let mutable extractions = 0
@@ -41,83 +38,30 @@ let ``unconfirmed replacement waiting in extraction adopts a concurrently admitt
                 entered.SetResult()
                 do! release.Task
             return Ok [{ Number = 1; Text = String.replicate 100 "Readable source text. " }] } }
-    use configured = new FakeChatService(WaitUntilCancelled)
     use plan = new FakeOpenAi(ResponsesScript.WaitUntilCancelled)
-    let handler : System.Net.Http.HttpMessageHandler = if destination = "chatgpt" then plan else configured
-    let endpoint = if destination = "remote" then "https://summary.example.test/v1" else "http://127.0.0.1:9/v1"
-    use harness = TestHarness.Start(summaryHandler = handler, summaryExtraction = extraction, settings = [
-        "LexScholar:Summary:Endpoint", endpoint; "LexScholar:Summary:Model", "m" ])
+    use harness = TestHarness.Start(summaryHandler = plan, summaryExtraction = extraction)
     let path = documentPath harness
     let key, saved = seedSaved harness path
-    if destination = "chatgpt" then signInThrough harness plan "" |> ignore
-    let unconfirmed =
-        if destination = "chatgpt" then """{"destination":"chatgpt"}"""
-        else """{"destination":"configured"}"""
-    let confirmed =
-        if destination = "chatgpt" then """{"destination":"chatgpt","confirmSend":true}"""
-        elif destination = "remote" then """{"destination":"configured","confirmSend":true,"confirmedHost":"summary.example.test","confirmedModel":"m"}"""
-        else """{"destination":"configured","confirmSend":true}"""
-    let pending = Task.Run(fun () -> sendJson harness (path + "/regenerate") unconfirmed)
+    signInThrough harness plan "" |> ignore
+    let pending = Task.Run(fun () -> sendJson harness (path + "/regenerate") "{}")
     try
         wait entered.Task
-        let admitted, _ = sendJson harness (path + "/regenerate") confirmed
+        let admitted, _ = sendJson harness (path + "/regenerate") """{"confirmSend":true}"""
         Assert.Equal(HttpStatusCode.Accepted, admitted)
-        wait (if destination = "chatgpt" then plan.Waiting else configured.Waiting)
+        wait plan.Waiting
     finally release.TrySetResult() |> ignore
     let response, content = pending.WaitAsync(TimeSpan.FromSeconds 30.).GetAwaiter().GetResult()
     Assert.Equal(HttpStatusCode.OK, response)
     Assert.Equal("running", status content)
-    if destination = "chatgpt" then
-        Assert.Single(plan.RequestsTo("api.openai.com", "/v1/responses")) |> ignore
-        Assert.Single(plan.RequestsTo("api.openai.com", "/v1/models")) |> ignore
-    else Assert.Single(configured.Requests) |> ignore
+    Assert.Single(plan.RequestsTo("api.openai.com", "/v1/responses")) |> ignore
+    Assert.Single(plan.RequestsTo("api.openai.com", "/v1/models")) |> ignore
     Assert.Equal(saved, SummaryRepository.find harness.Root key)
-    let ordinary, durable = sendJson harness path """{"destination":"chatgpt"}"""
+    let ordinary, durable = sendJson harness path "{}"
     Assert.Equal(HttpStatusCode.OK, ordinary)
     Assert.Equal("finished", status durable)
     Assert.Contains("Original", durable)
     sendJson harness (path + "/cancel") "{}" |> ignore
     Assert.Equal(saved, SummaryRepository.find harness.Root key)
-
-[<Theory; Trait("Task", "T024")>]
-[<InlineData(false)>]
-[<InlineData(true)>]
-let ``every configured replacement requires a fresh boolean confirmation but ordinary local sends do not`` remote =
-    let endpoint = if remote then "https://summary.example.test/v1" else "http://127.0.0.1:9/v1"
-    let host = if remote then "summary.example.test" else "127.0.0.1:9"
-    use fake = new FakeChatService(WaitUntilCancelled)
-    use harness = TestHarness.Start(summaryHandler = fake, settings = [
-        "LexScholar:Summary:Endpoint", endpoint; "LexScholar:Summary:Model", "m" ])
-    let path = documentPath harness
-    let key, saved = seedSaved harness path
-    for flag in [ ""; ",\"confirmSend\":false"; ",\"confirmSend\":\"true\""; ",\"confirmSend\":1" ] do
-        let response, content = sendJson harness (path + "/regenerate") ("{\"destination\":\"configured\"" + flag + "}")
-        Assert.Equal(HttpStatusCode.Conflict, response)
-        Assert.Contains("confirmation_required", content)
-        Assert.Contains(host, content)
-        Assert.Empty(fake.Requests)
-        Assert.Equal(saved, SummaryRepository.find harness.Root key)
-    if remote then
-        let response, _ = sendJson harness (path + "/regenerate") """{"confirmSend":true,"confirmedHost":"wrong","confirmedModel":"m"}"""
-        Assert.Equal(HttpStatusCode.Conflict, response)
-        Assert.Empty(fake.Requests)
-    let confirmed =
-        if remote then """{"confirmSend":true,"confirmedHost":"summary.example.test","confirmedModel":"m"}"""
-        else """{"confirmSend":true}"""
-    let started, _ = sendJson harness (path + "/regenerate") confirmed
-    Assert.Equal(HttpStatusCode.Accepted, started)
-    wait fake.Waiting
-    let repeated, content = sendJson harness (path + "/regenerate") "{}"
-    Assert.Equal(HttpStatusCode.OK, repeated)
-    Assert.Equal("running", status content)
-    Assert.Single(fake.Requests) |> ignore
-    Assert.Equal(saved, SummaryRepository.find harness.Root key)
-    sendJson harness (path + "/cancel") "{}" |> ignore
-    if not remote then
-        // A separate unsaved pair still follows the ordinary, no-consent local path.
-        SummaryRepository.delete harness.Root key
-        let ordinary, _ = sendJson harness path "{}"
-        Assert.Equal(HttpStatusCode.Accepted, ordinary)
 
 [<Fact; Trait("Task", "T024")>]
 let ``unconfirmed replacement with expiring confirmed credentials performs no provider requests`` () =
@@ -218,9 +162,9 @@ let ``ordinary Started response cannot expose a replacement registered before re
 [<InlineData(false)>]
 [<InlineData(true)>]
 let ``legacy GET list and ordinary POST never expose replacement stop or close states`` fail =
-    use fake = new FakeChatService(if fail then Status 500 else WaitUntilCancelled)
-    use harness = TestHarness.Start(summaryHandler = fake, settings = [
-        "LexScholar:Summary:Endpoint", "http://127.0.0.1:9/v1"; "LexScholar:Summary:Model", "m" ])
+    use fake = new FakeOpenAi(if fail then ResponsesScript.UnstructuredStatus 500 else ResponsesScript.WaitUntilCancelled)
+    use harness = TestHarness.Start(summaryHandler = fake)
+    SummaryJobsAccess.seedSignedIn harness.Root
     let path = documentPath harness
     let key, saved = seedSaved harness path
     let started, _ = sendJson harness (path + "/regenerate") """{"confirmSend":true}"""
@@ -230,8 +174,7 @@ let ``legacy GET list and ordinary POST never expose replacement stop or close s
     Assert.Equal("finished", status get)
     let replacement = harness.Client.GetStringAsync(path + "/regenerate").GetAwaiter().GetResult()
     Assert.Equal((if fail then "failed" else "running"), status replacement)
-    // Explicitly name unavailable ChatGPT: a stored summary must bypass destination/auth checks.
-    let ordinaryStatus, ordinary = sendJson harness path """{"destination":"chatgpt"}"""
+    let ordinaryStatus, ordinary = sendJson harness path "{}"
     Assert.Equal(HttpStatusCode.OK, ordinaryStatus)
     Assert.Equal("finished", status ordinary)
     let list = harness.Client.GetStringAsync("/api/summaries").GetAwaiter().GetResult()
@@ -239,28 +182,22 @@ let ``legacy GET list and ordinary POST never expose replacement stop or close s
     Assert.Equal("finished", json.RootElement.[0].GetProperty("status").GetString())
     Assert.Equal(saved, SummaryRepository.find harness.Root key)
 
-[<Theory; Trait("Task", "T024")>]
-[<InlineData(false)>]
-[<InlineData(true)>]
-let ``ordinary POST after failed replacement bypasses signed-out or remote-consent checks`` remote =
-    let endpoint = if remote then "https://summary.example.test/v1" else "http://127.0.0.1:9/v1"
-    use fake = new FakeChatService(Status 500)
-    use harness = TestHarness.Start(summaryHandler = fake, settings = [
-        "LexScholar:Summary:Endpoint", endpoint; "LexScholar:Summary:Model", "m" ])
+[<Fact; Trait("Task", "T024")>]
+let ``ordinary POST after failed replacement bypasses signed-out checks`` () =
+    use fake = new FakeOpenAi(ResponsesScript.UnstructuredStatus 500)
+    use harness = TestHarness.Start(summaryHandler = fake)
+    SummaryJobsAccess.seedSignedIn harness.Root
     let path = documentPath harness
     let key, saved = seedSaved harness path
-    let confirmation =
-        if remote then """{"confirmSend":true,"confirmedHost":"summary.example.test","confirmedModel":"m"}"""
-        else """{"confirmSend":true}"""
-    let started, _ = sendJson harness (path + "/regenerate") confirmation
+    let started, _ = sendJson harness (path + "/regenerate") """{"confirmSend":true}"""
     Assert.Equal(HttpStatusCode.Accepted, started)
     wait (SummaryJobsAccess.settled harness.App key.Project key.Document)
-    let body = if remote then "{}" else """{"destination":"chatgpt"}"""
-    let response, content = sendJson harness path body
+    ChatGptCredentials.delete harness.Root
+    let response, content = sendJson harness path "{}"
     Assert.Equal(HttpStatusCode.OK, response)
     Assert.Equal("finished", status content)
     Assert.Contains("Original", content)
-    Assert.Equal(1, fake.Requests.Length)
+    Assert.Single(fake.RequestsTo("api.openai.com", "/v1/responses")) |> ignore
     Assert.Equal(saved, SummaryRepository.find harness.Root key)
 
 [<Fact; Trait("Task", "T024")>]
@@ -272,9 +209,9 @@ let ``cancel while extracting invalidates admission even when extraction ignores
             entered.SetResult()
             do! release.Task
             return Ok [{ Number = 1; Text = String.replicate 100 "Readable text for summary. " }] } }
-    use fake = new FakeChatService(Reply """{"points":[{"text":"Replacement","pages":[1]}]}""")
-    use harness = TestHarness.Start(summaryHandler = fake, summaryExtraction = extraction, settings = [
-        "LexScholar:Summary:Endpoint", "http://127.0.0.1:9/v1"; "LexScholar:Summary:Model", "m" ])
+    use fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[{"text":"Replacement","pages":[1]}]}""")
+    use harness = TestHarness.Start(summaryHandler = fake, summaryExtraction = extraction)
+    SummaryJobsAccess.seedSignedIn harness.Root
     let path = documentPath harness
     let key, saved = seedSaved harness path
     let pending = Task.Run(fun () -> sendJson harness (path + "/regenerate") """{"confirmSend":true}""")
@@ -285,7 +222,7 @@ let ``cancel while extracting invalidates admission even when extraction ignores
     let response, _ = pending.WaitAsync(TimeSpan.FromSeconds 30.).GetAwaiter().GetResult()
     Assert.Equal(HttpStatusCode.Conflict, response)
     wait (SummaryJobsAccess.settled harness.App key.Project key.Document)
-    Assert.Empty(fake.Requests)
+    Assert.Empty(fake.RequestsTo("api.openai.com", "/v1/responses"))
     Assert.Equal(saved, SummaryRepository.find harness.Root key)
 
 [<Fact; Trait("Task", "T024")>]
@@ -308,32 +245,25 @@ let ``cancel during held plan refresh invalidates pending replacement before it 
     Assert.Equal(saved, SummaryRepository.find harness.Root key)
 
 [<Theory; Trait("Task", "T024")>]
-[<InlineData("configured", false)>]
-[<InlineData("configured", true)>]
-[<InlineData("chatgpt", false)>]
-[<InlineData("chatgpt", true)>]
-let ``replacement forwards the instruction without retaining its raw input or service error echoes`` destination fail =
+[<InlineData(false)>]
+[<InlineData(true)>]
+let ``replacement forwards the instruction without retaining its raw input or service error echoes`` fail =
     let secret = "PRIVATE-REPLACEMENT-INSTRUCTION-T024"
     let reply = """{"points":[{"text":"Replacement","pages":[1]}]}"""
-    use configured = new FakeChatService(if fail then StatusWithBody(400, JsonSerializer.Serialize({| error = {| message = secret |} |})) else Reply reply)
     use plan = new FakeOpenAi(if fail then ResponsesScript.Status(400, "unknown_error") else ResponsesScript.Completed reply)
     plan.SummaryErrorMessage <- secret
-    let handler : System.Net.Http.HttpMessageHandler = if destination = "configured" then configured else plan
     let lines = new CapturingProvider()
     use harness = TestHarness.Start(
-        summaryHandler = handler,
-        settings = [ "LexScholar:Summary:Endpoint", "http://127.0.0.1:9/v1"; "LexScholar:Summary:Model", "m" ],
+        summaryHandler = plan,
         configure = fun host -> host.Services.GetRequiredService<ILoggerFactory>().AddProvider lines)
     let path = documentPath harness
     let key, original = seedSaved harness path
-    if destination = "chatgpt" then signInThrough harness plan "" |> ignore
-    let started, response = sendJson harness (path + "/regenerate") (JsonSerializer.Serialize({| destination = destination; confirmSend = true; instruction = secret |}))
+    signInThrough harness plan "" |> ignore
+    let started, response = sendJson harness (path + "/regenerate") (JsonSerializer.Serialize({| confirmSend = true; instruction = secret |}))
     Assert.Equal(HttpStatusCode.Accepted, started)
     Assert.DoesNotContain(secret, response)
     wait (SummaryJobsAccess.settled harness.App key.Project key.Document)
-    let outgoing =
-        if destination = "configured" then Assert.Single(configured.Requests).Body
-        else Assert.Single(plan.RequestsTo("api.openai.com", "/v1/responses")).Body
+    let outgoing = Assert.Single(plan.RequestsTo("api.openai.com", "/v1/responses")).Body
     Assert.Contains(secret, outgoing)
     let replacement = harness.Client.GetStringAsync(path + "/regenerate").GetAwaiter().GetResult()
     Assert.Equal((if fail then "failed" else "finished"), status replacement)
@@ -353,9 +283,9 @@ let ``replacement forwards the instruction without retaining its raw input or se
 
 [<Fact; Trait("Task", "T024")>]
 let ``invalid replacement instruction is rejected without changing the saved version`` () =
-    use fake = new FakeChatService(Status 500)
-    use harness = TestHarness.Start(summaryHandler = fake, settings = [
-        "LexScholar:Summary:Endpoint", "http://127.0.0.1:9/v1"; "LexScholar:Summary:Model", "m" ])
+    use fake = new FakeOpenAi(ResponsesScript.UnstructuredStatus 500)
+    use harness = TestHarness.Start(summaryHandler = fake)
+    SummaryJobsAccess.seedSignedIn harness.Root
     let path = documentPath harness
     let key, original = seedSaved harness path
     let response, content = sendJson harness (path + "/regenerate") (JsonSerializer.Serialize({| instruction = String('x', 2001) |}))
