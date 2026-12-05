@@ -21,8 +21,10 @@ let private answer = """{"points":[{"text":"<b>Main</b> idea","pages":[1,2]},{"t
 
 /// Opens article-en.pdf as a project document of an active project.
 let arrange (page: IPage) = task {
-    do! page.GetByLabel(LexScholar.Client.Texts.projectName).FillAsync("Alpha")
-    do! page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = LexScholar.Client.Texts.createProject)).ClickAsync()
+    let projectInput = page.GetByLabel(LexScholar.Client.Texts.projectName)
+    do! projectInput.FillAsync("Alpha")
+    do! Assertions.Expect(projectInput).ToHaveValueAsync("Alpha")
+    do! click (button (page.Locator("body")) LexScholar.Client.Texts.createProject)
     let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Alpha"))
     do! click (button row LexScholar.Client.Texts.select)
     do! Assertions.Expect(row).ToHaveClassAsync("selected")

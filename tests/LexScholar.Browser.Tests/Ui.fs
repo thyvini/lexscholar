@@ -13,9 +13,12 @@ open LexScholar.Client
 /// Shares one IPlaywright and at most one headless IBrowser per engine across
 /// the test assembly, and sets Playwright's default expectation timeout once
 /// (WebAssembly boot can exceed the 5-second default, especially in Firefox).
+/// Per-engine semaphores allow Chromium and Firefox journeys to run in parallel
+/// without two contexts competing for focus or events in the same browser process.
 type SharedBrowsers() as this =
     static let mutable current: SharedBrowsers option = None
     let gate = new SemaphoreSlim(1, 1)
+    let engineGates = Dictionary<string, SemaphoreSlim>(StringComparer.Ordinal)
     let mutable playwright: IPlaywright option = None
     let browsers = Dictionary<string, IBrowser>(StringComparer.Ordinal)
     let mutable disposed = false
@@ -37,6 +40,21 @@ type SharedBrowsers() as this =
         }
         browsers.[name] <- browser
         return browser
+    }
+
+    let getEngineGate (name: string) : Task<SemaphoreSlim> = task {
+        do! gate.WaitAsync()
+        try
+            if disposed then
+                raise (ObjectDisposedException(nameof SharedBrowsers))
+            match engineGates.TryGetValue(name) with
+            | true, existing -> return existing
+            | false, _ ->
+                let created = new SemaphoreSlim(1, 1)
+                engineGates.[name] <- created
+                return created
+        finally
+            gate.Release() |> ignore
     }
 
     do
@@ -66,6 +84,16 @@ type SharedBrowsers() as this =
             gate.Release() |> ignore
     }
 
+    member this.RunWithBrowser(name: string, journey: IBrowser -> Task) : Task = task {
+        let! engineGate = getEngineGate name
+        do! engineGate.WaitAsync()
+        try
+            let! browser = this.GetBrowser(name)
+            do! journey browser
+        finally
+            engineGate.Release() |> ignore
+    }
+
     interface IAsyncDisposable with
         member _.DisposeAsync() =
             ValueTask(task {
@@ -79,6 +107,9 @@ type SharedBrowsers() as this =
                         browsers.Clear()
                         playwright |> Option.iter (fun pw -> pw.Dispose())
                         playwright <- None
+                        for engineGate in engineGates.Values do
+                            engineGate.Dispose()
+                        engineGates.Clear()
                 finally
                     gate.Release() |> ignore
                 gate.Dispose()
@@ -87,10 +118,8 @@ type SharedBrowsers() as this =
 [<assembly: AssemblyFixture(typeof<SharedBrowsers>)>]
 do ()
 
-let withBrowser (name: string) (journey: IBrowser -> Task) : Task = task {
-    let! browser = SharedBrowsers.Current.GetBrowser(name)
-    do! journey browser
-}
+let withBrowser (name: string) (journey: IBrowser -> Task) : Task =
+    SharedBrowsers.Current.RunWithBrowser(name, journey)
 
 let withContextOptions (browser: IBrowser) (options: BrowserNewContextOptions) (action: IBrowserContext -> Task) : Task = task {
     let! context = browser.NewContextAsync(options)
