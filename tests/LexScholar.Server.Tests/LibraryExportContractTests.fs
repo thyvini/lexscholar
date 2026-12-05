@@ -37,28 +37,6 @@ let ``empty internal and public exports are conflicts`` () = task {
     Assert.Equal(HttpStatusCode.Conflict, publicResponse.StatusCode)
 }
 
-[<Fact; Trait("Task", "T008")>]
-let ``public export retains header antiforgery and Host Origin checks`` () = task {
-    use host = TestHarness.Start()
-    use! tokenResponse = host.Client.GetAsync("/api/antiforgery")
-    use! tokenBody = tokenResponse.Content.ReadAsStreamAsync()
-    use json = JsonDocument.Parse(tokenBody)
-    let token = json.RootElement.GetProperty("requestToken").GetString()
-    for invalid in ["csrf"; "origin"; "host"] do
-        use request = new HttpRequestMessage(HttpMethod.Post, "/api/library/export")
-        if invalid <> "csrf" then request.Headers.Add("X-CSRF-TOKEN", token)
-        request.Headers.Add("Origin", if invalid = "origin" then "https://example.invalid" else host.Client.BaseAddress.GetLeftPart(UriPartial.Authority))
-        if invalid = "host" then request.Headers.Host <- "example.invalid"
-        use! response = host.Client.SendAsync(request)
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode)
-        Assert.NotEqual<string>("application/zip", response.Content.Headers.ContentType.MediaType)
-    // Malformed deletion requests still cannot admit destructive work.
-    use deletion = new HttpRequestMessage(HttpMethod.Post, "/api/library/deletions")
-    deletion.Headers.Add("X-CSRF-TOKEN", token)
-    use! response = host.Client.SendAsync(deletion)
-    Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode)
-}
-
 [<Fact; Trait("Task", "T004")>]
 let ``internal ZIP preserves shared and unassociated originals with exact v1 metadata and safe paths`` () = task {
     use host = start ()

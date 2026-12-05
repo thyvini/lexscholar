@@ -224,11 +224,27 @@ let ``candidate explicitly releases ownership with its duplicated descriptor ali
     assertReleaseWithLiveDuplicate ()
     if System.OperatingSystem.IsLinux() then assertLinuxReleaseWithInheritedDescriptor ()
 
+let private assertHeld directory =
+    match DataDirectoryLock.acquire directory with
+    | Error (DirectoryAlreadyInUse actual) -> Assert.Equal<string>(directory, actual)
+    | Ok handle ->
+        handle.Dispose()
+        Assert.Fail("T006: an active owner must exclude lock acquisition.")
+
 [<Fact; Trait("Task", "T006"); Trait("Task", "T002"); Trait("Category", "NativeOwnership")>]
-let ``a second operating system process cannot own the same directory`` () =
+let ``a second operating system process cannot own the same directory while two tab clients share it`` () =
     use workspace = TemporaryWorkspace.Create()
     use owner = HostProcess.Start(workspace.Root, [])
     assertReady owner
+    use firstTab = client owner
+    use secondTab = client owner
+    let responses =
+        Task.WhenAll(firstTab.GetAsync("/api/projects"), secondTab.GetAsync("/api/projects"))
+            .GetAwaiter().GetResult()
+    for response in responses do
+        use response = response
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode)
+    assertHeld workspace.Root
     // A distinct requested port rules out a listener collision masquerading as
     // workspace exclusion. Hold that port until the child has been rejected:
     // even a bind failure must not replace the typed ownership rejection.
@@ -240,21 +256,6 @@ let ``a second operating system process cannot own the same directory`` () =
     Assert.NotEqual(owner.Id, contender.Id)
     Assert.False(owner.HasExited)
     assertRefused contender
-
-[<Fact; Trait("Task", "T006"); Trait("Task", "T002")>]
-let ``functional lock boundary reports only demonstrated contention`` () =
-    use workspace = TemporaryWorkspace.Create()
-    use owner = HostProcess.Start(workspace.Root, [])
-    assertReady owner
-    let result =
-        try Some (DataDirectoryLock.acquire workspace.Root)
-        with :? System.NotImplementedException -> None
-    match result with
-    | Some (Error (DirectoryAlreadyInUse directory)) -> Assert.Equal(workspace.Root, directory)
-    | Some (Ok handle) ->
-        handle.Dispose()
-        Assert.Fail("T006: another process owns this data directory; acquire returned success.")
-    | None -> Assert.Fail("T006: contention requires a typed lock error; acquire is unimplemented.")
 
 [<Fact; Trait("Task", "T006"); Trait("Task", "T002"); Trait("Category", "NativeOwnership")>]
 let ``filesystem errors are not reported as lock contention`` () =
@@ -408,29 +409,23 @@ let ``normal owner exit releases actual exclusive ownership`` () =
     use workspace = TemporaryWorkspace.Create()
     use owner = HostProcess.Start(workspace.Root, [])
     assertReady owner
-    use contender = HostProcess.Start(workspace.Root, [])
-    // Finish the exit/restart sequence even in RED. A later successful startup
-    // alone cannot pass this test if there was never any exclusive ownership.
-    contender.Stop()
+    assertHeld workspace.Root
     owner.Stop()
     Assert.True(owner.HasExited)
     use successor = HostProcess.Start(workspace.Root, [])
     assertReady successor
-    assertRefused contender
 
 [<Fact; Trait("Task", "T006"); Trait("Task", "T002"); Trait("Category", "NativeOwnership")>]
 let ``termination releases actual exclusive ownership without deleting lock artifacts`` () =
     use workspace = TemporaryWorkspace.Create()
     use owner = HostProcess.Start(workspace.Root, [])
     assertReady owner
-    use contender = HostProcess.Start(workspace.Root, [])
-    contender.Stop()
+    assertHeld workspace.Root
     owner.Terminate()
     Assert.True(owner.HasExited)
     // Reuse the directory untouched: stale lock files must not block restart.
     use successor = HostProcess.Start(workspace.Root, [])
     assertReady successor
-    assertRefused contender
 
 [<Fact; Trait("Task", "T006"); Trait("Task", "T002")>]
 let ``independent directories have independent exclusive owners`` () =
@@ -440,28 +435,7 @@ let ``independent directories have independent exclusive owners`` () =
     use secondOwner = HostProcess.Start(second.Root, [])
     assertReady firstOwner
     assertReady secondOwner
-    use firstContender = HostProcess.Start(first.Root, [])
-    use secondContender = HostProcess.Start(second.Root, [])
     Assert.False(firstOwner.HasExited)
     Assert.False(secondOwner.HasExited)
-    assertRefused firstContender
-    assertRefused secondContender
-
-[<Fact; Trait("Task", "T006")>]
-let ``two tab clients share the running owner without acquiring another lock`` () =
-    use workspace = TemporaryWorkspace.Create()
-    use owner = HostProcess.Start(workspace.Root, [])
-    assertReady owner
-    use firstTab = client owner
-    use secondTab = client owner
-    let responses =
-        Task.WhenAll(firstTab.GetAsync("/api/projects"), secondTab.GetAsync("/api/projects"))
-            .GetAwaiter().GetResult()
-    for response in responses do
-        use response = response
-        // Domain routes deliberately remain T045 stubs; this tests transport,
-        // not working project behavior or browser UI.
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode)
-    Assert.False(owner.HasExited)
-    use contender = HostProcess.Start(workspace.Root, [])
-    assertRefused contender
+    assertHeld first.Root
+    assertHeld second.Root

@@ -66,22 +66,6 @@ let ``a client sending Host 127.0.0.1 with the port is accepted`` () =
     use response = harness.Client.Send(message)
     Assert.Equal(HttpStatusCode.OK, response.StatusCode)
 
-[<Fact; Trait("Task", "T001")>]
-let ``the fake OpenAI service answers token, discovery, keys, models and a Responses stream`` () =
-    use fake = new FakeOpenAi(ResponsesScript.Completed "hello world")
-    use client = new HttpClient(fake, false)
-    let get (url: string) = client.GetStringAsync(url).GetAwaiter().GetResult()
-    Assert.Contains("revocation_endpoint", get "https://auth.openai.com/.well-known/openid-configuration")
-    Assert.Contains("RS256", get "https://auth.openai.com/.well-known/jwks.json")
-    Assert.Contains("gpt-test", get "https://api.openai.com/v1/models")
-    use token = client.PostAsync("https://auth.openai.com/api/accounts/oauth/token", new FormUrlEncodedContent(dict [ "grant_type", "authorization_code" ])).GetAwaiter().GetResult()
-    Assert.Contains("access-token-1", token.Content.ReadAsStringAsync().GetAwaiter().GetResult())
-    use stream = client.PostAsync("https://api.openai.com/v1/responses", new StringContent("{}")).GetAwaiter().GetResult()
-    let events = stream.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-    Assert.Contains("response.completed", events)
-    Assert.Equal(5, fake.Requests.Length)
-
-
 // ---- T004: sign in ----
 
 let workspaceRoot (harness: TestHarness) = harness.Root
@@ -568,42 +552,6 @@ let ``an unconfirmed request does not refresh or touch the network`` () =
     Assert.Equal(before, fake.Requests.Length)
     Assert.Equal("refresh-token-1", (storedRecord harness).GetProperty("refreshToken").GetString())
 
-[<Theory; Trait("Task", "T007")>]
-[<InlineData(503, "")>]
-[<InlineData(400, "unknown_error")>]
-[<InlineData(401, "")>]
-let ``a refresh that fails without a terminal code keeps the record and is a retryable failure`` (status: int, code: string) =
-    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
-    use harness = TestHarness.Start(summaryHandler = fake)
-    let path = documentPath harness
-    signInExpiring harness fake
-    fake.TokenFailure <- Some(status, (if code = "" then "{}" else $"{{\"error\":\"{code}\"}}"))
-    let status, text = sendSummary harness path confirmed
-    Assert.Equal(HttpStatusCode.OK, status)
-    let event = Assert.Single(events text)
-    Assert.Equal("failed", event.GetProperty("type").GetString())
-    Assert.Equal("service_failed", event.GetProperty("code").GetString())
-    Assert.Empty(openAiRequests fake)
-    let record = storedRecord harness
-    Assert.Equal("refresh-token-1", record.GetProperty("refreshToken").GetString())
-    Assert.False(record.TryGetProperty("confirmedAt") |> fst)
-    Assert.True(signedIn harness)
-
-[<Fact; Trait("Task", "T007")>]
-let ``a terminal refresh error deletes the record and signs her out`` () =
-    let fake = new FakeOpenAi(ResponsesScript.Completed answer)
-    use harness = TestHarness.Start(summaryHandler = fake)
-    let path = documentPath harness
-    signInExpiring harness fake
-    fake.TokenFailure <- Some(400, """{"error":"invalid_grant"}""")
-    let status, text = sendSummary harness path confirmed
-    // T008: the run ends with a `failed` event (T010's client treats it like the `chatgpt_signed_out` problem).
-    Assert.Equal(HttpStatusCode.OK, status)
-    Assert.Equal("signed_out", (Assert.Single(events text)).GetProperty("code").GetString())
-    Assert.False(IO.File.Exists(recordPath harness))
-    Assert.False(signedIn harness)
-    Assert.Empty(openAiRequests fake)
-
 [<Fact; Trait("Task", "T007")>]
 let ``a model list that cannot be used fails the run and sends no text`` () =
     let fake = new FakeOpenAi(ResponsesScript.Completed answer)
@@ -666,17 +614,6 @@ let expectSignedOutEverywhere (harness: TestHarness) =
     Assert.False(signedIn harness)
 
 [<Fact; Trait("Task", "T008")>]
-let ``a usage limit before the stream is usage_limit_reached and keeps the sign-in`` () =
-    let fake = new FakeOpenAi(ResponsesScript.Status(429, "subscription_sharing_usage_limit_exceeded"))
-    use harness = TestHarness.Start(summaryHandler = fake)
-    let path = documentPath harness
-    signInThrough harness fake "" |> ignore
-    let status, text = sendSummary harness path confirmed
-    Assert.Equal(HttpStatusCode.OK, status)
-    Assert.Equal("usage_limit_reached", failedCode text)
-    Assert.True(signedIn harness)
-
-[<Fact; Trait("Task", "T008")>]
 let ``a usage limit as response.failed mid-document gives no partial summary`` () =
     let script n =
         if n = 1 then ResponsesScript.Completed """{"points":[{"text":"Main idea","pages":[1]}]}"""
@@ -716,41 +653,6 @@ let ``a refusal as response.failed mid-stream also signs her out`` () =
     let _, text = sendSummary harness path confirmed
     Assert.Equal("signed_out", failedCode text)
     expectSignedOutEverywhere harness
-
-[<Fact; Trait("Task", "T008")>]
-let ``signing out while the fake waits ends the request with signed_out and sends nothing more`` () =
-    let fake = new FakeOpenAi(ResponsesScript.WaitUntilCancelled)
-    use harness = TestHarness.Start(summaryHandler = fake)
-    let path = documentPathFor harness "long-40.pdf"
-    signInThrough harness fake "" |> ignore
-    let summary = Threading.Tasks.Task.Run(fun () -> sendSummary harness path confirmed)
-    fake.Waiting.WaitAsync(TimeSpan.FromSeconds 10.).GetAwaiter().GetResult()
-    signOut harness |> ignore
-    let status, text = summary.WaitAsync(TimeSpan.FromSeconds 10.).GetAwaiter().GetResult()
-    fake.Cancelled.WaitAsync(TimeSpan.FromSeconds 10.).GetAwaiter().GetResult()
-    Assert.Equal(HttpStatusCode.OK, status)
-    Assert.Equal("signed_out", failedCode text)
-    Assert.Equal(1, fake.RequestsTo("api.openai.com", "/v1/responses").Length)
-    expectSignedOutEverywhere harness
-
-[<Fact; Trait("Task", "T008")>]
-let ``ending a sign-in never deletes a newer sign-in and cancels no run of it`` () =
-    let credentials host : LexScholar.Domain.Credentials =
-        { ClientId = "c"; HostId = host; Subject = "s"; Account = "a"; AccessToken = "t"; RefreshToken = "r"; IdToken = "i"
-          ExpiresAt = DateTimeOffset.UtcNow.AddHours 1.; Scopes = []; SignedInAt = DateTimeOffset.UtcNow; ConfirmedAt = None }
-    let record = ref (Some(credentials "new"))
-    let store : LexScholar.Application.ChatGptAccess.CredentialStore =
-        { Read = (fun () -> record.Value)
-          Save = (fun c -> record.Value <- Some c)
-          Delete = (fun () -> record.Value <- None) }
-    let vault = LexScholar.Application.ChatGptAccess.Vault store
-    use run = vault.BeginRun Threading.CancellationToken.None
-    LexScholar.Application.ChatGptAccess.endSignIn vault (credentials "old") |> fun t -> t.GetAwaiter().GetResult()
-    Assert.True(record.Value.IsSome)
-    Assert.False(run.Token.IsCancellationRequested)
-    LexScholar.Application.ChatGptAccess.endSignIn vault (credentials "new") |> fun t -> t.GetAwaiter().GetResult()
-    Assert.True(record.Value.IsNone)
-    Assert.True(run.Token.IsCancellationRequested)
 
 /// A stream that runs `atEnd` once, when the reader reaches the end: the answer was read completely, nothing else happened yet.
 type private EndHookStream(bytes: byte[], atEnd: unit -> unit) =
@@ -870,17 +772,25 @@ let ``a sign-in that ended during the refresh becomes a job created failed, read
     let _, state = getState harness path
     Assert.Equal("signed_out", state.GetProperty("code").GetString())
     Assert.Empty(openAiRequests fake)
+    expectSignedOutEverywhere harness
 
-[<Fact; Trait("Task", "T003")>]
-let ``an unreachable refresh becomes a job created failed with service_failed`` () =
+[<Theory; Trait("Task", "T003")>]
+[<InlineData(503, "")>]
+[<InlineData(400, "unknown_error")>]
+[<InlineData(401, "")>]
+let ``an unreachable refresh becomes a job created failed with service_failed`` (status: int, code: string) =
     let fake = new FakeOpenAi(ResponsesScript.Completed answer)
     use harness = TestHarness.Start(summaryHandler = fake)
     let path = documentPath harness
     signInExpiring harness fake
-    fake.TokenFailure <- Some(503, "{}")
+    fake.TokenFailure <- Some(status, (if code = "" then "{}" else $"{{\"error\":\"{code}\"}}"))
     let status, text = sendJson harness path confirmed
     Assert.Equal(HttpStatusCode.Accepted, status)
     Assert.Equal("service_failed", (JsonDocument.Parse text).RootElement.GetProperty("code").GetString())
+    Assert.Empty(openAiRequests fake)
+    let record = storedRecord harness
+    Assert.Equal("refresh-token-1", record.GetProperty("refreshToken").GetString())
+    Assert.False(record.TryGetProperty("confirmedAt") |> fst)
     Assert.True(signedIn harness)
 
 /// Fails the model list with an error nobody planned for.

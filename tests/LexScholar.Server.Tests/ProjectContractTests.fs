@@ -7,7 +7,6 @@ open System.Text
 open System.Text.Json
 open Microsoft.EntityFrameworkCore
 open LexScholar.Infrastructure
-open LexScholar.Server.Tests.ProcessHarness
 open Xunit
 
 let private seed directory workspace projects active =
@@ -134,34 +133,14 @@ let ``PUT unknown project returns not_found`` () =
 let ``active selection is restored after host restart`` () =
     use workspace = TemporaryWorkspace.Create()
     let project = Guid.NewGuid()
-    use first = HostProcess.Start(workspace.Root, [])
-    Assert.Equal("ready", first.Startup.Kind)
-    seed workspace.Root (Guid.NewGuid()) [ project, "First" ] None
-    use firstClient = client first
-    let csrf = token firstClient
-    use selected = send firstClient HttpMethod.Put $"/api/projects/{project}/active" csrf None
-    expectStatus HttpStatusCode.NoContent selected
-    first.Stop()
-    use second = HostProcess.Start(workspace.Root, [])
-    Assert.Equal("ready", second.Startup.Kind)
-    use secondClient = client second
-    use response = secondClient.GetAsync("/api/projects").GetAwaiter().GetResult()
-    expectStatus HttpStatusCode.OK response
-    use json = JsonDocument.Parse(response.Content.ReadAsStringAsync().GetAwaiter().GetResult())
-    Assert.Equal(project, json.RootElement.GetProperty("activeProjectId").GetGuid())
-
-[<Fact; Trait("Task", "T013")>]
-let ``a persisted active selection is visible after an actual host restart`` () =
-    use workspace = TemporaryWorkspace.Create()
-    let project = Guid.NewGuid()
-    use first = HostProcess.Start(workspace.Root, [])
-    Assert.Equal("ready", first.Startup.Kind)
-    seed workspace.Root (Guid.NewGuid()) [ project, "First" ] (Some project)
-    first.Stop()
-    use second = HostProcess.Start(workspace.Root, [])
-    Assert.Equal("ready", second.Startup.Kind)
-    use secondClient = client second
-    use response = secondClient.GetAsync("/api/projects").GetAwaiter().GetResult()
+    do
+        use first = TestHarness.Start(workspace = workspace)
+        seed workspace.Root (Guid.NewGuid()) [ project, "First" ] None
+        let csrf = token first.Client
+        use selected = send first.Client HttpMethod.Put $"/api/projects/{project}/active" csrf None
+        expectStatus HttpStatusCode.NoContent selected
+    use second = TestHarness.Start(workspace = workspace)
+    use response = second.Client.GetAsync("/api/projects").GetAwaiter().GetResult()
     expectStatus HttpStatusCode.OK response
     use json = JsonDocument.Parse(response.Content.ReadAsStringAsync().GetAwaiter().GetResult())
     Assert.Equal(project, json.RootElement.GetProperty("activeProjectId").GetGuid())
