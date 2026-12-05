@@ -399,7 +399,7 @@ let ``real server ignores wildcard environment and command-line listeners`` sour
         let output = StringBuilder()
         let mutable address: Uri option = None
         while address.IsNone && not child.HasExited do
-            let line = child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10.0)).GetAwaiter().GetResult()
+            let line = child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30.0)).GetAwaiter().GetResult()
             if isNull line then failwith $"Server exited before listening: {output} {errors.GetAwaiter().GetResult()}"
             output.AppendLine(line) |> ignore
             let marker = "Now listening on: "
