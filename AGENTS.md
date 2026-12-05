@@ -25,7 +25,7 @@ The published app serves the client from `wwwroot` under its content root, which
 
 Browser tests (`tests/LexScholar.Browser.Tests`, trait `Category=Browser`) use Playwright's own Chromium and Firefox builds. Install them once per machine (cached in `~/.cache/ms-playwright`) with `scripts/install-browsers.sh`. They **fail** (not skip) when the browsers are missing; to run everything else, use `--filter-not-trait 'Category=Browser'`.
 
-CI (`.github/workflows/ci.yml`) runs dual-lane native `linux-x64` (`ubuntu-24.04`) and `macos-arm64` (`macos-15`) restore, build, candidate archive packaging (`scripts/package-workspace.sh`), and the full suite (both Playwright browsers included) on every PR and push to `main` and `release/**`; `build-and-test` requires both native lanes to pass with zero skips.
+CI (`.github/workflows/ci.yml`) runs dual-lane native `linux-x64` (`ubuntu-24.04`) and `macos-arm64` (`macos-15`) restore, build, candidate archive packaging (`scripts/package-workspace.sh`), and the full suite (both Playwright browsers included) on every code/config/workflow PR and every push to `main` and `release/**`; `build-and-test` requires both native lanes to pass with zero skips (PRs touching only markdown under `docs/`, `specs/`, or the repo root fast-path through `changes` while keeping `build-and-test` required).
 
 ### Running builds and tests as an agent
 
@@ -76,4 +76,6 @@ Use `scripts/check.sh`, not the raw commands: it prints only build errors, faile
 - xUnit v3. Every test that touches storage uses an isolated temporary workspace (`TemporaryWorkspace` in `tests/LexScholar.Server.Tests/TestHarness.fs`), never the developer's data directory.
 - `TestHarness` runs an in-process host (`serveClient = true` also serves the WASM client). `ProcessHarness` runs a real child process for process-lock and startup tests.
 - No sleeps or polling for readiness: use handshakes, awaited lifecycles, or Playwright's auto-waiting assertions.
+- **Keep the test pyramid bottom-heavy:** test domain/workflow rules in `Domain.Tests` / `Application.Tests` and UI state/edge cases in fast Elmish `*StateTests.fs`. Add Playwright `*JourneyTests.fs` only for genuinely new end-to-end user flows or real browser/DOM/network behavior, reusing the shared browser helper in `Ui.fs` (never raw `LaunchAsync`).
+- Consolidate or remove superseded tests and intermediate-slice `*ForTests` seams once production routes replace them. Do not build synthetic multi-request race harnesses for single-user UI timings unless there is a concrete data-loss or security risk.
 - Fixtures live in `tests/Fixtures/`. Never commit real research PDFs or log their contents.
