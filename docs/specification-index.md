@@ -1,6 +1,6 @@
 # Specification index
 
-The feature specifications are a historical record, not six independent descriptions of the current interface. Read a feature's spec with its later, explicitly identified replacements below; do not silently rewrite the older requirements. Plans, contracts, task evidence and release history explain delivery and verification, but a checked task is not proof of behavior outside its recorded evidence.
+The feature specifications are a historical record, not independent descriptions of the current interface. Read a feature's spec with its later, explicitly identified replacements below; do not silently rewrite the older requirements. Plans, contracts, task evidence and release history explain delivery and verification, but a checked task is not proof of behavior outside its recorded evidence.
 
 | Feature | Specification | Delivery provenance |
 |---|---|---|
@@ -10,6 +10,7 @@ The feature specifications are a historical record, not six independent descript
 | F004 — Background summaries | [Spec](../specs/004-background-summaries/spec.md) · [Tasks](../specs/004-background-summaries/tasks.md) | v0.3.0; summary export and full library deletion delivered later in F002. |
 | F005 — ChatGPT sign-in | [Spec](../specs/005-chatgpt-sign-in/spec.md) · [Tasks](../specs/005-chatgpt-sign-in/tasks.md) | v0.2.0; new-request interface changed by F006. |
 | F006 — Summary first, in Portuguese | [Spec](../specs/006-summary-first-portuguese/spec.md) · [Tasks](../specs/006-summary-first-portuguese/tasks.md) | v0.4.0, including owner-directed T016 and T023–T025 extensions. |
+| F012 — Local workspace on Linux and Mac | [Spec](../specs/012-extend-platform-support/spec.md) · [Tasks](../specs/012-extend-platform-support/tasks.md) | Delivered on `release/0.5.3` (pending release); [T008 dual-lane CI](../specs/012-extend-platform-support/evidence/t008-dual-lane-ci.md) (Ubuntu 24.04.5 LTS x86-64 and macOS 15.8.2 ARM64) is recorded separately from [T009 owner physical Mac smoke](../specs/012-extend-platform-support/evidence/t009-owner-smoke.md) (macOS 26.6.2 ARM64). |
 
 The version references identify release history, not a claim that every historical scenario remains current. See each feature's tasks and linked evidence for the actual verification and limitations.
 

@@ -74,9 +74,29 @@ LexScholar retains a local deletion journal in `workspace.sqlite`, including ori
 
 Deleting a summary, library document, or the data directory does not remove original files you imported, downloads, exports, backups, other copies, or data already sent to external services. Deletion does not guarantee secure physical erasure. To back up, move or remove the entire local workspace, stop LexScholar and copy, move or delete its data directory yourself; protect any copies, especially sign-in credentials.
 
-## Supported platform and browsers
+## Supported platforms and browsers
 
-LexScholar supports Linux with Firefox and Chromium. PDFs are shown in the browser's own PDF viewer, so page navigation, zoom and page labels look and behave as they do in your browser.
+LexScholar supports **Linux (x86-64)** and **macOS (Apple Silicon / ARM64)** with **Firefox** and **Chromium**. PDFs are shown in the browser's own PDF viewer, so page navigation, zoom and page labels look and behave as they do in your browser.
+
+### Prerequisites and launching
+
+1. Install the native **ASP.NET Core 10 runtime** for your platform (`dotnet --list-runtimes` should list `Microsoft.AspNetCore.App 10.x`).
+2. Extract the release archive for your platform (`linux-x64` or `macos-arm64`) to a directory on your computer.
+3. From that extracted directory (or passing `--contentRoot <folder>`), start the local server and open `http://127.0.0.1:5000` in Firefox or Chromium:
+
+   ```sh
+   cd <extracted-folder>
+   dotnet LexScholar.Server.dll
+   ```
+
+The default data directory (`$XDG_DATA_HOME/lexscholar`, or `~/.local/share/lexscholar`) and `LexScholar:DataDirectory` / `LexScholar:Port` options work the same way on both Linux and macOS.
+
+### Verified environments
+
+The platforms above are backed by recorded candidate verification rather than a minimum-version promise for untested systems (Intel Macs and Windows are not supported):
+
+- **Automated dual-lane CI** ([run 47377674213](https://github.com/thyvini/lexscholar/actions/runs/47377674213), `release/0.5.3` @ `60d5f6f`): Ubuntu 24.04.5 LTS (`x86_64`) and macOS 15.8.2 (`arm64`) with ASP.NET Core `10.0.15` and Playwright Chromium (`1248`) and Firefox (`1555`). See [T008 evidence](../specs/012-extend-platform-support/evidence/t008-dual-lane-ci.md).
+- **Physical Apple Silicon Mac smoke** (owner-attested, distinct from CI): macOS 26.6.2 (`ARM64`) with `.NET 10` and current Firefox and Chromium browsers against the `60d5f6f` macOS candidate archive. See [T009 evidence](../specs/012-extend-platform-support/evidence/t009-owner-smoke.md).
 
 ## Import limits
 

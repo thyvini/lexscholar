@@ -1,6 +1,6 @@
 # LexScholar
 
-Local, single-researcher workspace for research projects and a shared PDF library. F# on .NET 10: ASP.NET Core host (`src/LexScholar.Server`) serving a Bolero/Elmish WebAssembly client (`src/LexScholar.Client`), SQLite via EF Core, PDF validation via PdfPig. Linux with Firefox and Chromium is the supported platform.
+Local, single-researcher workspace for research projects and a shared PDF library. F# on .NET 10: ASP.NET Core host (`src/LexScholar.Server`) serving a Bolero/Elmish WebAssembly client (`src/LexScholar.Client`), SQLite via EF Core, PDF validation via PdfPig. Linux (x86-64) and macOS (Apple Silicon / ARM64) with Firefox and Chromium are the supported platforms (see [`docs/local-workspace.md`](docs/local-workspace.md) for verified environments).
 
 These instructions apply to every agent and harness. `CLAUDE.md` imports this file and adds Claude Code specifics; OpenCode and Codex read this file directly.
 
@@ -25,7 +25,7 @@ The published app serves the client from `wwwroot` under its content root, which
 
 Browser tests (`tests/LexScholar.Browser.Tests`, trait `Category=Browser`) use Playwright's own Chromium and Firefox builds. Install them once per machine (cached in `~/.cache/ms-playwright`) with `scripts/install-browsers.sh`. They **fail** (not skip) when the browsers are missing; to run everything else, use `--filter-not-trait 'Category=Browser'`.
 
-CI (`.github/workflows/ci.yml`) runs restore, build and the full suite, browsers included, on every PR and push to `main` and `release/**`.
+CI (`.github/workflows/ci.yml`) runs dual-lane native `linux-x64` (`ubuntu-24.04`) and `macos-arm64` (`macos-15`) restore, build, candidate archive packaging (`scripts/package-workspace.sh`), and the full suite (both Playwright browsers included) on every PR and push to `main` and `release/**`; `build-and-test` requires both native lanes to pass with zero skips.
 
 ### Running builds and tests as an agent
 
