@@ -174,6 +174,67 @@ let ``invalid unknown or mismatched selections never journal`` () =
         counts h.Root 0 0
 
 [<Fact; Trait("Task", "T017")>]
+let ``production preview returns complete impact without paths summary text or mutation`` () =
+    use h = TestHarness.Start()
+    let now = DateTimeOffset.UtcNow
+    let workspace, first, second, shared, alone = Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()
+    do
+        use db = WorkspaceDb.create h.Root
+        db.Add(WorkspaceRow(Id = workspace, CreatedUtc = now)) |> ignore
+        for id, name in [first, "Projeto A"; second, "Projeto B"] do
+            db.Add(ResearchProjectRow(Id = id, WorkspaceId = workspace, Name = name, NormalizedName = name.ToUpperInvariant(), CreatedUtc = now)) |> ignore
+        Directory.CreateDirectory(Path.Combine(h.Root, "originals")) |> ignore
+        for id, name in [shared, "Compartilhado.pdf"; alone, "Avulso.pdf"] do
+            let key = $"{id:N}.pdf"
+            File.WriteAllText(Path.Combine(h.Root, "originals", key), "fixture-only")
+            db.Add(LibraryDocumentRow(Id = id, OriginalFileName = name, StorageKey = key, Sha256 = string id, ByteLength = 12L, PageCount = 1, ImportedUtc = now)) |> ignore
+        for id, role in [first, "FocusedSource"; second, "ReferenceSource"] do
+            db.Add(ProjectDocumentRow(ProjectId = id, DocumentId = shared, Role = role, AddedUtc = now)) |> ignore
+        db.Add(DocumentSummaryRow(ProjectId = first, DocumentId = shared, Content = """{"version":1,"text":"SECRET SUMMARY"}""", GeneratedAt = now)) |> ignore
+        db.SaveChanges() |> ignore
+    let before = File.ReadAllBytes(h.DatabasePath)
+    let files = Directory.GetFiles(Path.Combine(h.Root, "originals")) |> Array.map (fun path -> path, File.ReadAllBytes(path))
+    use response = post h "/api/library/deletions/preview" (JsonSerializer.Serialize({| documentIds = [shared; alone] |}))
+    Assert.Equal(HttpStatusCode.OK, response.StatusCode)
+    use result = JsonDocument.Parse(response.Content.ReadAsStringAsync().Result)
+    let documents = result.RootElement.GetProperty("documents").EnumerateArray() |> Seq.toList
+    Assert.Equal(2, documents.Length)
+    let item id = documents |> List.find (fun entry -> entry.GetProperty("id").GetGuid() = id)
+    Assert.Equal("Compartilhado.pdf", (item shared).GetProperty("name").GetString())
+    Assert.Equal("Avulso.pdf", (item alone).GetProperty("name").GetString())
+    Assert.Empty((item alone).GetProperty("projects").EnumerateArray())
+    let projects = (item shared).GetProperty("projects").EnumerateArray() |> Seq.toList
+    Assert.Equal(2, projects.Length)
+    for id, name, role, hasSummary in [first, "Projeto A", "FocusedSource", true; second, "Projeto B", "ReferenceSource", false] do
+        let project = projects |> List.find (fun p -> p.GetProperty("id").GetGuid() = id)
+        Assert.Equal(name, project.GetProperty("name").GetString())
+        Assert.Equal(role, project.GetProperty("role").GetString())
+        Assert.Equal(hasSummary, project.GetProperty("hasSummary").GetBoolean())
+    Assert.Equal<string>(result.RootElement.GetProperty("revision").GetString(), revision h [alone; shared])
+    let text = result.RootElement.GetRawText()
+    Assert.DoesNotContain("SECRET", text)
+    Assert.DoesNotContain(h.Root, text)
+    Assert.DoesNotContain("storageKey", text)
+    Assert.Equal<byte>(before, File.ReadAllBytes(h.DatabasePath))
+    for path, bytes in files do Assert.Equal<byte>(bytes, File.ReadAllBytes(path))
+    counts h.Root 0 0
+
+[<Fact; Trait("Task", "T017")>]
+let ``production preview rejects invalid duplicate and unknown selections`` () =
+    use h = TestHarness.Start()
+    let _, shared, _ = seed h.Root
+    for body in ["{}"; "null"; "{"; """{"documentIds":[]}"""; """{"documentIds":["bad"]}"""; """{"documentIds":["00000000-0000-0000-0000-000000000000"]}"""] do
+        use response = post h "/api/library/deletions/preview" body
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode)
+        code "invalid_selection" response
+    use duplicate = post h "/api/library/deletions/preview" (JsonSerializer.Serialize({| documentIds = [shared; shared] |}))
+    Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode)
+    code "invalid_selection" duplicate
+    use unknown = post h "/api/library/deletions/preview" (JsonSerializer.Serialize({| documentIds = [shared; Guid.NewGuid()] |}))
+    Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode)
+    code "document_not_found" unknown
+
+[<Fact; Trait("Task", "T017")>]
 let ``production stale confirmation and unknown retry cannot admit work`` () =
     use h = TestHarness.Start()
     let _, shared, _ = seed h.Root

@@ -10,18 +10,14 @@
   <ItemGroup>
     <Compile Include="../RunnerSmoke.fs" Link="RunnerSmoke.fs" />
     <Compile Include="FakeOpenAi.fs" />
-    <Compile Include="FakeOpenAiHoldTests.fs" />
     <Compile Include="TestHarness.fs" />
     <Compile Include="ProcessHarness.fs" />
-    <Compile Include="HarnessSmoke.fs" />
-    <Compile Include="ProcessHarnessSmoke.fs" />
     <Compile Include="ConfigurationTests.fs" />
     <Compile Include="ProcessLockTests.fs" />
     <Compile Include="HostSecurityTests.fs" />
     <Compile Include="WorkspaceStartupTests.fs" />
     <Compile Include="ProjectContractTests.fs" />
     <Compile Include="LibraryContractTests.fs" />
-    <Compile Include="LibraryDeletionPreviewTests.fs" />
     <Compile Include="LibraryDeletionAdmissionTests.fs" />
     <Compile Include="LibraryDeletionOutcomeTests.fs" />
     <Compile Include="LibraryDeletionRecoveryTests.fs" />

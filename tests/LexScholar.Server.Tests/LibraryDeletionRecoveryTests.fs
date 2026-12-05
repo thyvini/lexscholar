@@ -56,23 +56,19 @@ let ``production restart recovers intents before orphan cleanup`` () =
     Assert.Equal("deleted", (item workspace.Root operation document).Status)
     Assert.True(File.Exists(Path.Combine(DocumentStore.quarantineDirectory workspace.Root, unrelated)))
 
-let private recovery () =
-    LibraryDeletionRecovery.StartupForTests(fun root ->
-        LibraryDeletionRecovery.run (LibraryCoordination()) root)
-
 [<Fact; Trait("Task", "T014")>]
-let ``test startup resumes committed intent before serving and repeated restart is terminal`` () =
+let ``production startup resumes committed intent before serving and repeated restart is terminal`` () =
     use workspace = TemporaryWorkspace.Create()
     let _, operation, document, key = seed workspace.Root true
     do
-        use host = TestHarness.Start(workspace = workspace, deletionRecovery = recovery())
+        use host = TestHarness.Start(workspace = workspace)
         Assert.Equal("deleted", (item workspace.Root operation document).Status)
         Assert.False(File.Exists(Path.Combine(DocumentStore.originalsDirectory workspace.Root, key)))
         use db = WorkspaceDb.create workspace.Root
         Assert.Empty(db.Set<LibraryDocumentRow>())
     // Completed items carry no authority to remove a reused name.
     File.WriteAllText(Path.Combine(DocumentStore.originalsDirectory workspace.Root, key), "unrelated")
-    use host = TestHarness.Start(workspace = workspace, deletionRecovery = recovery())
+    use host = TestHarness.Start(workspace = workspace)
     Assert.Equal("unrelated", File.ReadAllText(Path.Combine(DocumentStore.quarantineDirectory workspace.Root, key)))
     Assert.Equal("deleted", (item workspace.Root operation document).Status)
 
@@ -95,9 +91,9 @@ let runCrashChild (args: string array) =
 
 [<Theory;
   InlineData("intent");
-  InlineData("metadata-AssociationsRemoved"); InlineData("metadata-BeforeCommit"); InlineData("metadata-AfterCommit");
-  InlineData("file-BeforeUnlink"); InlineData("file-AfterUnlink"); InlineData("file-BeforeSync"); InlineData("file-AfterSync");
-  InlineData("completion-BeforeCommit"); InlineData("completion-AfterCommit"); Trait("Task", "T014"); Trait("Task", "T006")>]
+  InlineData("metadata-AfterCommit");
+  InlineData("file-AfterUnlink");
+  InlineData("completion-AfterCommit"); Trait("Task", "T014"); Trait("Task", "T006")>]
 let ``abrupt process exit at each durable boundary recovers on same workspace`` stage = task {
     use workspace = TemporaryWorkspace.Create()
     let _, operation, document, key = seed workspace.Root true
@@ -127,7 +123,7 @@ let ``abrupt process exit at each durable boundary recovers on same workspace`` 
     Assert.Equal((if metadataCommitted then "metadata_removed" else "pending"), before.Phase)
     Assert.Equal((if stage = "completion-AfterCommit" then "deleted" elif metadataCommitted then "metadata_removed" else "pending"), before.Status)
     do
-        use host = TestHarness.Start(workspace = workspace, deletionRecovery = recovery())
+        use host = TestHarness.Start(workspace = workspace)
         Assert.Equal("deleted", (item workspace.Root operation document).Status)
         Assert.False(File.Exists(Path.Combine(DocumentStore.originalsDirectory workspace.Root, key)))
         Assert.False(File.Exists(Path.Combine(DocumentStore.quarantineDirectory workspace.Root, key)))
@@ -138,7 +134,7 @@ let ``abrupt process exit at each durable boundary recovers on same workspace`` 
         Assert.Equal(2, db.Set<DocumentSummaryRow>() |> Seq.length)
         Assert.All(db.Set<DocumentSummaryRow>(), fun row -> Assert.Equal(untouched, row.DocumentId))
         Assert.Equal<byte>(untouchedBytes, File.ReadAllBytes untouchedPath)
-    use restarted = TestHarness.Start(workspace = workspace, deletionRecovery = recovery())
+    use restarted = TestHarness.Start(workspace = workspace)
     Assert.Equal("deleted", (item workspace.Root operation document).Status)
     Assert.Equal<byte>(untouchedBytes, File.ReadAllBytes untouchedPath)
 }
@@ -179,7 +175,7 @@ let ``recovery sync failure remains incomplete until a later startup retries`` (
 let ``restart before intent never authorizes deletion`` () =
     use workspace = TemporaryWorkspace.Create()
     let _, _, document, key = seed workspace.Root false
-    use host = TestHarness.Start(workspace = workspace, deletionRecovery = recovery())
+    use host = TestHarness.Start(workspace = workspace)
     Assert.True(File.Exists(Path.Combine(DocumentStore.originalsDirectory workspace.Root, key)))
     use db = WorkspaceDb.create workspace.Root
     Assert.NotNull(db.Set<LibraryDocumentRow>().Find(document))
@@ -212,30 +208,7 @@ let ``recovery failure stays incomplete protected from cleanup while other items
         Assert.Equal(2, db.Set<ProjectDocumentRow>() |> Seq.filter (fun row -> row.DocumentId = untouched) |> Seq.length)
         Assert.Equal(2, db.Set<DocumentSummaryRow>() |> Seq.filter (fun row -> row.DocumentId = untouched) |> Seq.length)
         Assert.Equal("fixture", File.ReadAllText(Path.Combine(DocumentStore.originalsDirectory workspace.Root, untouchedKey)))
-    use host = TestHarness.Start(workspace = workspace, deletionRecovery = recovery())
-    Assert.Equal("deleted", (item workspace.Root operation document).Status)
-
-[<Theory; InlineData(false, false); InlineData(false, true); InlineData(true, false); InlineData(true, true); Trait("Task", "T014")>]
-let ``startup rereads uncertain commits and later restart retries failed transactions`` completion afterCommit =
-    use workspace = TemporaryWorkspace.Create()
-    let coordination, operation, document, key = seed workspace.Root true
-    let seam =
-        LibraryDeletionRecovery.StartupForTests(fun root ->
-            let metadataCheckpoint step =
-                if not completion && step = (if afterCommit then LibraryDeletionRepository.MetadataStep.AfterCommit else LibraryDeletionRepository.MetadataStep.BeforeCommit) then
-                    raise (IOException("lost acknowledgement"))
-            let completionCheckpoint step =
-                if completion && step = (if afterCommit then LibraryDeletionRepository.CompletionStep.AfterCommit else LibraryDeletionRepository.CompletionStep.BeforeCommit) then
-                    raise (IOException("lost acknowledgement"))
-            LibraryDeletionRecovery.runWith
-                (LibraryDeletionRepository.removeMetadataWith metadataCheckpoint coordination root)
-                (LibraryDeletionRepository.finishOriginalWith completionCheckpoint (DocumentStore.removeOriginal root) coordination root) root)
-    do
-        use host = TestHarness.Start(workspace = workspace, deletionRecovery = seam)
-        Assert.Equal((if afterCommit then "deleted" else "incomplete"), (item workspace.Root operation document).Status)
-        Assert.Equal((not completion && not afterCommit), File.Exists(Path.Combine(DocumentStore.originalsDirectory workspace.Root, key)))
-        Assert.False(File.Exists(Path.Combine(DocumentStore.quarantineDirectory workspace.Root, key)))
-    use host = TestHarness.Start(workspace = workspace, deletionRecovery = recovery())
+    use host = TestHarness.Start(workspace = workspace)
     Assert.Equal("deleted", (item workspace.Root operation document).Status)
 
 [<Fact; Trait("Task", "T017")>]

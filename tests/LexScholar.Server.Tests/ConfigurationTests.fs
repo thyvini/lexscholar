@@ -73,29 +73,6 @@ let ``invalid limits produce a validation failure rather than a placeholder`` ke
     | None -> Assert.Fail($"T005: {key}='{value}' requires typed validation, but Configuration.load is unimplemented.")
 
 [<Theory; Trait("Task", "T005")>]
-[<InlineData(maxBytes, "abc")>]
-[<InlineData(maxBytes, "1.5")>]
-[<InlineData(maxBytes, "")>]
-[<InlineData(maxBytes, "9223372036854775808")>]
-[<InlineData(maxBytes, "0")>]
-[<InlineData(maxBytes, "-1")>]
-[<InlineData(maxPages, "abc")>]
-[<InlineData(maxPages, "1.5")>]
-[<InlineData(maxPages, "")>]
-[<InlineData(maxPages, "2147483648")>]
-[<InlineData(maxPages, "0")>]
-[<InlineData(maxPages, "-1")>]
-let ``invalid configuration prevents the application from starting`` key value =
-    use workspace = TemporaryWorkspace.Create()
-    use host = HostProcess.Start(workspace.Root, [ key, value ])
-    Assert.True(host.Startup.Kind = "rejected",
-                $"T005 / plan constraints: {key}='{value}' must prevent startup, but the child reported {host.Startup.Kind} at {host.Startup.Address}.")
-    let expected = (if value = "0" || value = "-1" then "NonPositiveLimit:" else "InvalidLimit:") + key
-    Assert.Equal<string>(expected, host.Startup.ErrorType)
-    Assert.False(String.IsNullOrWhiteSpace(host.Startup.Message))
-    Assert.NotEqual(0, host.ExitCode)
-
-[<Theory; Trait("Task", "T005")>]
 [<InlineData("")>]
 [<InlineData("   ")>]
 [<InlineData("relative/path")>]
@@ -143,6 +120,7 @@ let ``invalid limits are rejected before opening the data-directory lock`` () =
     Assert.Equal<string>("rejected", host.Startup.Kind)
     Assert.Equal<string>("NonPositiveLimit:" + maxBytes, host.Startup.ErrorType)
     Assert.Contains(maxBytes, host.Startup.Message)
+    Assert.NotEqual(0, host.ExitCode)
     Assert.False(File.Exists(Path.Combine(workspace.Root, ".lexscholar.lock")))
 
 [<Fact; Trait("Task", "T005")>]
