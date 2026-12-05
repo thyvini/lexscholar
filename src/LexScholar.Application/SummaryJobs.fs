@@ -103,8 +103,6 @@ type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoo
                         if requests.Count = 0 then preparing.Remove key |> ignore
                         source.Dispose()) })
 
-    member this.PrepareReplacement(key: SummaryKey) = this.Prepare key
-
     /// After durable intent commits, fence every pair for the selected documents,
     /// including preparations not yet associated with a registered job. No saved
     /// summary is deleted here: metadata processing owns that transaction.

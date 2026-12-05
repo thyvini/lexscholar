@@ -58,8 +58,6 @@ Before the first summary send for a login, LexScholar asks you to confirm sendin
 
 An optional initial instruction or regeneration feedback is sent along with document text, including in multi-part summary requests. LexScholar does not separately save the instruction or feedback, but the generated summary may reflect it and is saved locally. Summaries are generated for your review and are not verified. How an external service uses or retains sent data is governed by that service and your account settings; local deletion cannot control it. See OpenAI's [data controls guidance](https://help.openai.com/en/articles/7730893-data-controls-in-chatgpt) for information about ChatGPT account settings.
 
-The server also supports a separately configured chat-completions service through its API. For a non-local configured service, the API requires confirmation identifying its host and model before sending text and optional instructions; the current app offers the ChatGPT plan rather than a service chooser. A locally configured service processes requests at that local destination.
-
 To sign out, use **Conta → Sair**. LexScholar removes the local sign-in record and asks OpenAI to revoke it. Revocation is best effort: if OpenAI does not confirm it, the app says so and you can also disconnect LexScholar in your ChatGPT settings. Signing out does not delete saved summaries or data already sent.
 
 The browser uses session storage for onboarding state and, when applicable, a pending library-deletion confirmation used for retry and reconciliation. These are separate from the workspace folder.

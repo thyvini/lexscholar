@@ -21,7 +21,7 @@ let private generated =
       ServiceHost = "127.0.0.1:9"
       Model = "m" }
 
-let private reading = update (ReaderChanged (Some project, Some document)) { initial with Available = { Plan = true; Configured = false } } |> fst
+let private reading = update (ReaderChanged (Some project, Some document)) { initial with Available = { Plan = true } } |> fst
 
 [<Fact; Trait("Task", "T025")>]
 let ``overlapping cancellation completes each pair independently even when the inactive answer arrives last`` () =
@@ -335,10 +335,10 @@ let ``a result for the current request is shown and an older one is dropped`` ()
     assertState (Shown generated) shown.State
 
 [<Fact; Trait("Task", "T004"); Trait("Task", "T007")>]
-let ``a failure is kept as the state, with not configured distinct`` () =
+let ``a failure is kept as the state and the researcher can ask again`` () =
     let generating, _ = update Summarize reading
-    let failed, _ = update (Responded (1, Error NotConfigured)) generating
-    assertState (Failed NotConfigured) failed.State
+    let failed, _ = update (Responded (1, Error SignedOut)) generating
+    assertState (Failed SignedOut) failed.State
     // After a failure the researcher can ask again.
     let again, effect = update Summarize failed
     assertState (Generating 2) again.State
@@ -436,12 +436,10 @@ let ``a second request for the same document is ignored while one runs, and dism
     assertState None confirmingDismiss
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
-let ``a service failure shows the server's explanation and offers another try that asks again`` () =
-    let detail = "The service rejected the request. Check Model."
+let ``a service failure is kept as the state and offers another try that asks again`` () =
+    let detail = "The service rejected the request."
     let failed, _ = update (Responded (1, Error (ServiceFailed (Some detail)))) generating
     assertState (Failed (ServiceFailed (Some detail))) failed.State
-    Assert.Contains(detail, failureText (ServiceFailed (Some detail)))
-    Assert.Contains("try again", (failureText (ServiceFailed None)).ToLowerInvariant())
     let again, effect = update Summarize failed
     assertState (Generating 2) again.State
     assertState (Some (Send (2, project, document, Some UsePlan, None))) effect
@@ -462,20 +460,13 @@ let ``abandoning a request is never shown as a failure, even when its fetch ends
 
 // ---- F005 T010: destinations, plan confirmation and the new failures ----
 
-let private planOnly = { Plan = true; Configured = false }
-let private configuredOnly = { Plan = false; Configured = true }
-let private both = { Plan = true; Configured = true }
+let private planOnly = { Plan = true }
+let private signedOut = { Plan = false }
 let private withAvailable available = update (DestinationsChanged available) reading |> fst
 
 [<Fact; Trait("Task", "T007")>]
-let ``both destinations send only to the plan`` () =
-    let model = withAvailable both
-    let _, effect = update Summarize model
-    assertState (Some (Send (1, project, document, Some UsePlan, None))) effect
-
-[<Fact; Trait("Task", "T007")>]
-let ``signed out with configured service sends nothing`` () =
-    let model = withAvailable configuredOnly
+let ``signed out sends nothing`` () =
+    let model = withAvailable signedOut
     let next, effect = update Summarize model
     assertState Idle next.State
     assertState None effect
@@ -501,25 +492,15 @@ let ``cancelling the plan confirmation sends nothing`` () =
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
 let ``each new failure is kept as the state and the researcher can ask again`` () =
     let generating, _ = update Summarize (withAvailable planOnly)
-    for failure in [ UsageLimitReached; SignedOut; NoPlanAccess; DestinationRequired ] do
+    for failure in [ UsageLimitReached; SignedOut; NoPlanAccess ] do
         let failed, _ = update (Responded (1, Error failure)) generating
         assertState (Failed failure) failed.State
-
-[<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
-let ``failure texts use the wording of the feature`` () =
-    Assert.Equal("Usage limit reached. Review your plan or this app's limit in ChatGPT settings.", failureText UsageLimitReached)
-    Assert.Equal("You are signed out of ChatGPT. Sign in again to summarize with your plan.", failureText SignedOut)
-    Assert.Equal("This ChatGPT account's plan can't be used by apps, so you are signed out.", failureText NoPlanAccess)
-    Assert.DoesNotContain("settings file", failureText NotConfigured)
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
 let ``a signed-out failure reloads the destinations and offers sign-in`` () =
     for failure in [ SignedOut; NoPlanAccess ] do
         Assert.True(reloadsDestinations failure)
         Assert.True(offersSignIn failure)
-    Assert.True(offersSignIn NotConfigured)
-    // With a stale signed-in label the server answers not configured: reload so the sign-in offer becomes usable.
-    Assert.True(reloadsDestinations NotConfigured)
     Assert.False(reloadsDestinations UsageLimitReached)
     Assert.False(offersSignIn UsageLimitReached)
 
@@ -531,27 +512,23 @@ let ``a job state and a problem map the new failures alike`` () =
     assertState (Some (RemoteFailed NoPlanAccess)) (state "no_plan_access")
     let body code = LexScholar.Client.SummaryStatus.failureOfBody $"""{{"code":"{code}"}}"""
     assertState SignedOut (body "chatgpt_signed_out")
-    assertState DestinationRequired (body "destination_required")
-    assertState NotConfigured (body "summary_service_not_configured")
     assertState (ConfirmationRequired (Plan "Ada"))
         (LexScholar.Client.SummaryStatus.failureOfBody """{"code":"confirmation_required","destination":"chatgpt","account":"Ada"}""")
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
 let ``the request body carries the destination and the confirmation`` () =
     let body destination confirmed =
-        use json = System.Text.Json.JsonDocument.Parse(LexScholar.Client.SummaryStatus.requestBody destination confirmed)
+        use json = System.Text.Json.JsonDocument.Parse(LexScholar.Client.SummaryStatus.requestBodyWithInstruction destination confirmed None)
         json.RootElement.GetRawText()
     assertState """{"destination":"chatgpt","confirmSend":false}""" (body (Some UsePlan) None)
-    assertState """{"destination":"configured","confirmSend":false}""" (body (Some UseConfigured) None)
     assertState """{"destination":"chatgpt","confirmSend":true}""" (body (Some UsePlan) (Some ConfirmedPlan))
     assertState """{"confirmSend":false}""" (body None None)
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
-let ``confirming sends to the destination the dialog named, even if the destinations changed`` () =
-    let generating, _ = update Summarize (withAvailable both |> update (Choose UsePlan) |> fst)
+let ``confirming sends to the plan even if availability changed`` () =
+    let generating, _ = update Summarize (withAvailable planOnly)
     let asked = update (Responded (1, Error (ConfirmationRequired (Plan "Ada")))) generating |> fst
-    // She signs out while the dialog is open: only the configured service remains.
-    let changed = update (DestinationsChanged configuredOnly) asked |> fst
+    let changed = update (DestinationsChanged signedOut) asked |> fst
     let _, effect = update ConfirmSend changed
     assertState (Some (Send (2, project, document, Some UsePlan, Some ConfirmedPlan))) effect
 
@@ -621,7 +598,7 @@ let ``a fetched state for a document she has left is dropped`` () =
 
 [<Fact; Trait("Task", "T002"); Trait("Task", "T007")>]
 let ``leaving while the POST of a plan summary is in flight does not abort it`` () =
-    let configured, _ = update (DestinationsChanged { Plan = true; Configured = true }) reading
+    let configured, _ = update (DestinationsChanged { Plan = true }) reading
     let asking, sent = update Summarize configured
     assertState (Some (Send (1, project, document, Some UsePlan, None))) sent
     let away, cancel = update (ReaderChanged (Some project, Some (Guid.NewGuid()))) asking
@@ -736,7 +713,6 @@ let ``a failure found on return is shown with its actions, and Summarize asks ag
     let failed, stop = update (Polled (watch, Some (RemoteFailed UsageLimitReached))) refreshed
     assertState (Failed UsageLimitReached) failed.State
     assertState None stop
-    assertState (failureText UsageLimitReached) "Usage limit reached. Review your plan or this app's limit in ChatGPT settings."
     let signedOut, _ = update (Polled (watch, Some (RemoteFailed SignedOut))) refreshed
     assertState true (offersSignIn SignedOut && reloadsDestinations SignedOut)
     assertState (Failed SignedOut) signedOut.State

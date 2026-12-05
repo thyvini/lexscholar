@@ -11,8 +11,7 @@ open System.Text.Json
 open System.Threading
 open System.Threading.Tasks
 
-/// What the fake Responses service answers with (research §8). Qualified access, because
-/// `Status` also names a case of F003's `ChatScript`.
+/// What the fake Responses service answers with (research §8).
 [<RequireQualifiedAccess>]
 type ResponsesScript =
     /// 200 with an SSE stream: text deltas, then `response.completed`.

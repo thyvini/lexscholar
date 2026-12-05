@@ -58,7 +58,7 @@ let ``production restart recovers intents before orphan cleanup`` () =
 
 let private recovery () =
     LibraryDeletionRecovery.StartupForTests(fun root ->
-        LibraryDeletionRecovery.runForTests (LibraryCoordination()) root)
+        LibraryDeletionRecovery.run (LibraryCoordination()) root)
 
 [<Fact; Trait("Task", "T014")>]
 let ``test startup resumes committed intent before serving and repeated restart is terminal`` () =

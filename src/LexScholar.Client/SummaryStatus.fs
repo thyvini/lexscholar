@@ -4,23 +4,6 @@ module LexScholar.Client.SummaryStatus
 
 open System.Text.Json
 
-type Point = { Text: string; Pages: int list }
-
-type Finished =
-    { Points: Point list
-      PagesCovered: int list
-      UnreadablePages: int list
-      OmittedPoints: int
-      GeneratedAt: System.DateTimeOffset
-      ServiceHost: string
-      Model: string }
-
-/// `SummaryState` of the contract.
-type SummaryState =
-    | Running of pagesProcessed: int option * totalPages: int option * combining: bool
-    | Finished of Finished
-    | Failed of code: string * detail: string option * omittedPoints: int option
-
 type Status = LexScholar.Domain.SummaryStatus
 
 /// One entry of `GET /api/summaries`.
@@ -95,7 +78,6 @@ let private intList (element: JsonElement) =
 
 let failureOfCode (code: string) : Summary.Failure =
     match code with
-    | "summary_service_not_configured" -> Summary.NotConfigured
     | "document_unavailable" -> Summary.Unavailable
     | "no_text" -> Summary.NoText
     | "not_enough_text" -> Summary.NotEnoughText
@@ -105,25 +87,17 @@ let failureOfCode (code: string) : Summary.Failure =
     // The problem and the event mean the same: the sign-in is gone.
     | "signed_out" | "chatgpt_signed_out" -> Summary.SignedOut
     | "no_plan_access" -> Summary.NoPlanAccess
-    | "destination_required" -> Summary.DestinationRequired
     | _ -> Summary.RequestFailed
 
-let private isPlan (root: JsonElement) =
-    match root.TryGetProperty "destination" with
-    | true, value -> value.ValueKind = JsonValueKind.String && value.GetString() = "chatgpt"
-    | _ -> false
-
-/// An error response's failure. A 409 `confirmation_required` carries the host and
-/// model to show; anything else maps by its `code`. An unreadable body is a plain failure.
+/// An error response's failure. A 409 `confirmation_required` carries the ChatGPT account
+/// to show; anything else maps by its `code`. An unreadable body is a plain failure.
 let failureOfBody (body: string) : Summary.Failure =
     try
         use json = JsonDocument.Parse(body)
         let root = json.RootElement
         match root.GetProperty("code").GetString() with
-        | "confirmation_required" when isPlan root ->
-            Summary.ConfirmationRequired (Summary.Plan (root.GetProperty("account").GetString()))
         | "confirmation_required" ->
-            Summary.ConfirmationRequired (Summary.Service (root.GetProperty("serviceHost").GetString(), root.GetProperty("model").GetString()))
+            Summary.ConfirmationRequired (Summary.Plan (root.GetProperty("account").GetString()))
         | code -> failureOfCode code
     with _ -> Summary.RequestFailed
 
@@ -140,26 +114,18 @@ let generated (element: JsonElement) : Summary.Generated =
       ServiceHost = element.GetProperty("serviceHost").GetString()
       Model = element.GetProperty("model").GetString() }
 
-/// `confirmSend` names the service the researcher confirmed, so the server can check it is still the configured one.
 let requestBodyWithInstruction (destination: Summary.Destination option) (confirmed: Summary.Confirmed option) (instruction: string option) : string =
     let destinationName =
         match destination with
         | Some Summary.UsePlan -> Some "chatgpt"
-        | Some Summary.UseConfigured -> Some "configured"
         | None -> None
     let fields =
         [ yield! instruction |> Option.bind LexScholar.Domain.SummaryInstruction.normalize |> Option.map (fun value -> "instruction", box value) |> Option.toList
           yield! destinationName |> Option.map (fun name -> "destination", box name) |> Option.toList
           match confirmed with
-          | Some (Summary.ConfirmedService (host, model)) ->
-              yield "confirmSend", box true
-              yield "confirmedHost", box host
-              yield "confirmedModel", box model
           | Some Summary.ConfirmedPlan -> yield "confirmSend", box true
           | None -> yield "confirmSend", box false ]
     JsonSerializer.Serialize(dict fields)
-
-let requestBody destination confirmed = requestBodyWithInstruction destination confirmed None
 
 /// The job state of `GET .../summary` or of an answered POST (`SummaryState` of the contract), as the open
 /// document's summary reads it; None for a body that is not one.

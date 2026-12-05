@@ -36,7 +36,6 @@ body { margin: 0; }
 .projects li.selected { outline: none; }
 .project-document-list h3 { margin-top: 1.5rem; }
 .document-column .project-documents li { flex-wrap: wrap; gap: .4rem; padding: .65rem; overflow-wrap: anywhere; }
-.document-column .project-documents li > span:first-child { flex-basis: 100%; font-weight: 600; }
 .document-column .project-documents .role { font-size: .75rem; }
 .document-column .project-documents button { font-size: .75rem; padding: .35rem; }
 .projects .item-open, .document-column .project-documents .item-open { display: block; width: 100%; text-align: left; font: inherit; font-weight: 600; color: inherit; background: transparent; border: 0; padding: .25rem; overflow-wrap: anywhere; }
@@ -45,7 +44,6 @@ body { margin: 0; }
 .summary-marker { color: var(--success); }
 @media (max-width: 900px) { .workspace { grid-template-columns: 180px 240px minmax(300px, 1fr); } .main-column { padding: 1rem; } }
 h1 { margin-bottom: .15rem; }
-.subtitle { color: #596778; margin-top: 0; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; padding: 1.25rem; margin: 1rem 0; }
 h2 { font-size: 1.2rem; margin-top: 0; }
 label { display: block; margin-bottom: .4rem; }
@@ -58,7 +56,6 @@ button:disabled { cursor: default; opacity: .55; }
 .projects { padding: 0; list-style: none; }
 .projects li { display: flex; flex-direction: column; align-items: stretch; gap: .5rem; padding: .65rem; overflow-wrap: anywhere; }
 .project-metadata { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.active { color: #175c42; }
 .documents, .project-documents { padding: 0; list-style: none; }
 .documents li, .project-documents li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid #e5e9ee; padding: .65rem 0; }
 .actions { display: flex; gap: .5rem; }
@@ -127,7 +124,7 @@ small { color: #596778; }
     margin-top: .5rem;
     padding: .75rem;
     resize: vertical;
-    border: 1px solid var(--border-control, #D5D5CF);
+    border: 1px solid var(--control-border, #D5D5CF);
     border-radius: .6rem;
     background: white;
     color: inherit;

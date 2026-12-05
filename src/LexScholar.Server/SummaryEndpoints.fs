@@ -1,6 +1,6 @@
-/// Summary of a document (F003, contracts/summary-api.yaml, F005 contracts/chatgpt-api.yaml).
-/// The destination is resolved first, then the local checks run in contract order, then the
-/// confirmation; only after that does text go to the configured service or to her ChatGPT plan.
+/// Summary of a document through the researcher's ChatGPT plan.
+/// Local checks run in contract order, then consent confirmation; only after that
+/// does text leave the local machine.
 module LexScholar.Server.SummaryEndpoints
 
 open System
@@ -38,12 +38,6 @@ let private signedOutDetail = Summarize.failureDetail Summarize.ServiceError.Sig
 
 let private summaryLogger (context: HttpContext) =
     context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger "LexScholar.Summary"
-
-/// The outgoing handler comes from DI when one is registered (tests), else a plain one.
-let private serviceClient (context: HttpContext) (summary: SummaryConfiguration) =
-    match context.RequestServices.GetService<HttpMessageHandler>() with
-    | null -> new HttpClient(ChatCompletions.createHandler summary.Endpoint, true)
-    | injected -> new HttpClient(injected, false)
 
 /// `SummaryState` of the contract for a job's state.
 let private stateJson (state: JobState) : obj =
@@ -129,49 +123,21 @@ let private readBoundedBody (context: HttpContext) (limit: int) : Task<ReadOnlyM
         if read = 0 then finished <- true else total <- total + read
     return if finished then Some (ReadOnlyMemory(buffer, 0, total)) else None }
 
-let private stringProperty (name: string) (root: JsonElement) =
-    match root.TryGetProperty name with
-    | true, value when value.ValueKind = JsonValueKind.String -> Some (value.GetString())
-    | _ -> None
-
-type private Destination =
-    | Chatgpt
-    | Configured
-
-/// What the request names as its destination.
-type private Requested =
-    | NotNamed
-    | Named of Destination
-    /// Present but not `chatgpt` or `configured` (or not a string).
-    | Unrecognized
-
 /// The request body as far as it is understood: anything missing, malformed, oversized or of
 /// another type cannot confirm anything. Invalid instructions and oversized bodies are rejected.
 type private Body =
-    { Destination: Requested
-      /// `"confirmSend": true`, the JSON boolean.
+    { /// `"confirmSend": true`, the JSON boolean.
       ConfirmSend: bool
-      /// The (host, model) a `configured` confirmation names.
-      ConfirmedService: (string * string) option
       Instruction: string option
       InvalidInstruction: bool }
 
-let private emptyBody = { Destination = NotNamed; ConfirmSend = false; ConfirmedService = None; Instruction = None; InvalidInstruction = false }
+let private emptyBody = { ConfirmSend = false; Instruction = None; InvalidInstruction = false }
 
 let private parseBody (root: JsonElement) : Body =
     let confirmSend =
         match root.TryGetProperty "confirmSend" with
         | true, flag -> flag.ValueKind = JsonValueKind.True
         | _ -> false
-    let destination =
-        match root.TryGetProperty "destination" with
-        | true, value when value.ValueKind = JsonValueKind.String ->
-            match value.GetString() with
-            | "chatgpt" -> Named Chatgpt
-            | "configured" -> Named Configured
-            | _ -> Unrecognized
-        | true, _ -> Unrecognized
-        | _ -> NotNamed
     let instruction, invalid =
         match root.TryGetProperty "instruction" with
         | false, _ -> None, false
@@ -180,13 +146,9 @@ let private parseBody (root: JsonElement) : Body =
             if text.Length > SummaryInstruction.maximumCharacters then None, true
             else SummaryInstruction.normalize text, false
         | _ -> None, true
-    { Destination = destination
+    { ConfirmSend = confirmSend
       Instruction = instruction
-      InvalidInstruction = invalid
-      ConfirmSend = confirmSend
-      ConfirmedService =
-        if confirmSend then Option.map2 (fun host model -> host, model) (stringProperty "confirmedHost" root) (stringProperty "confirmedModel" root)
-        else None }
+      InvalidInstruction = invalid }
 
 let private readBody (context: HttpContext) : Task<Body> = task {
     // Covers 2000 UTF-16 characters even when JSON escapes every character.
@@ -215,17 +177,6 @@ let private readabilityProblem : NoTextReason -> IResult = function
     | NotEnoughText ->
         problem 422 "not_enough_text" "The document has too little text"
             "The readable text is too short to summarize. Nothing was sent."
-
-let private confirmationRequired (summary: SummaryConfiguration) : IResult =
-    Results.Problem(
-        statusCode = Nullable 409,
-        title = "Confirmation needed",
-        detail = (if ServiceLocation.classify summary.Endpoint.Host = Local then
-                      "The text of this document and any optional instruction will be sent to the configured service. Nothing was sent."
-                  else "The text of this document and any optional instruction will leave this machine. Nothing was sent."),
-        extensions = dict [ "code", box "confirmation_required"
-                            "serviceHost", box summary.Endpoint.Authority
-                            "model", box summary.Model ])
 
 let private chatgptConfirmationRequired (account: string) : IResult =
     Results.Problem(
@@ -344,50 +295,6 @@ let private summarizeViaPlan regenerate admission (context: HttpContext) (vault:
     finally
         if not handedOver then source.Dispose() }
 
-/// The service from her settings file: ordinary sends retain F003's rule; replacements always need fresh consent.
-/// After the checks the summary runs as a background job (F004): the answer is immediate and closing the request does not stop it.
-let private summarizeConfigured regenerate admission (context: HttpContext) (jobs: SummaryJobs) (configured: SummaryConfiguration) (body: Body) projectId documentId (pages: ReadablePages) : Task<IResult> = task {
-    // FR-014: for a service elsewhere nothing is sent without this request's confirmation
-    // of the host and model currently configured.
-    let current = configured.Endpoint.Authority, configured.Model
-    if (regenerate && not body.ConfirmSend) ||
-       (ServiceLocation.classify configured.Endpoint.Host = Elsewhere && body.ConfirmedService <> Some current) then
-        (summaryLogger context).LogInformation("Summary needs confirmation for {Host}, model {Model}", configured.Endpoint.Authority, configured.Model)
-        let answer = confirmationRequired configured
-        return if regenerate then replacementConfirmation jobs { Project = projectId; Document = documentId } admission answer else answer
-    else
-        // Everything the job needs is taken from the request now: it outlives it.
-        let logger = summaryLogger context
-        let injected = context.RequestServices.GetService<HttpMessageHandler>()
-        let stopping = context.RequestServices.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>().ApplicationStopping
-        let key = { Project = projectId; Document = documentId }
-        let run (job: JobHandle) : Task<unit> = task {
-            use client = match injected with null -> new HttpClient(ChatCompletions.createHandler configured.Endpoint, true) | handler -> new HttpClient(handler, false)
-            let settings : ChatCompletions.Settings =
-                { Endpoint = configured.Endpoint; Model = configured.Model; ApiKey = configured.ApiKey
-                  Temperature = configured.Temperature; MaxOutputTokens = configured.MaxOutputTokens }
-            return! runJob logger jobs key job (fun _ -> Task.FromResult()) configured.MaxChunkCharacters (ChatCompletions.complete logger client settings)
-                        configured.Endpoint.Authority configured.Model pages body.Instruction }
-        return startAnswer regenerate jobs key (jobs.Start(key, stopping, run, regenerate = regenerate, admission = admission)) }
-
-/// Resolves the destination before anything else (research §10): `Error` is the answer to send.
-let private resolveDestination (configuration: WorkspaceConfiguration) (signedIn: bool) (requested: Requested) : Result<Destination, IResult> =
-    let notConfigured () =
-        problem 503 "summary_service_not_configured" "No summary service is configured"
-            "Set LexScholar:Summary:Endpoint and LexScholar:Summary:Model (see the quickstart) and restart LexScholar."
-    let required () =
-        problem 400 "destination_required" "A destination is needed"
-            "Say whether to use chatgpt or the configured service. Nothing was sent."
-    match configuration.Summary.IsSome, signedIn, requested with
-    | false, false, _ -> Error(notConfigured ())
-    | _, _, Unrecognized -> Error(required ())
-    | true, true, NotNamed -> Error(required ())
-    | true, false, NotNamed | true, _, Named Configured -> Ok Configured
-    | false, true, NotNamed -> Ok Chatgpt
-    | _, false, Named Chatgpt -> Error(chatgptSignedOut ())
-    | _, true, Named Chatgpt -> Ok Chatgpt
-    | false, _, Named Configured -> Error(notConfigured ())
-
 /// The state, stop/dismiss and status routes of F004.
 let private mapBackground (app: WebApplication) (jobs: SummaryJobs) (listStored: unit -> SummaryKey list) =
     let path = "/api/projects/{projectId:guid}/documents/{documentId:guid}/summary"
@@ -453,57 +360,45 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) (vault: Ch
         | Some state -> return stateResult 200 state
         | None when admission.IsCancellationRequested -> return startAnswer regenerate jobs key StartOutcome.Cancelled
         | None ->
-            // Reading the vault waits for a refresh in flight, so a request that explicitly names its
-            // configured service (which exists) never reads it: a local summary does not wait for ChatGPT.
-            let! signedIn =
-                task {
-                    match body.Destination with
-                    | Named Configured when configuration.Summary.IsSome -> return false
-                    | _ ->
-                        let! record = vault.Read()
-                        return record.IsSome
-                }
-            match resolveDestination configuration signedIn body.Destination with
-            | _ when admission.IsCancellationRequested -> return startAnswer regenerate jobs key StartOutcome.Cancelled
-            | Error answer -> return answer
-            | Ok destination ->
-                if notAssociated directory projectId documentId then
-                    if LibraryRepository.list directory |> List.exists (fun document -> document.Id = documentId) then
-                        return problem 404 "not_found" "Association not found" null
-                    else
-                        return problem 404 "document_not_found" "Document not found" null
+            let! record = vault.Read()
+            if admission.IsCancellationRequested then
+                return startAnswer regenerate jobs key StartOutcome.Cancelled
+            elif record.IsNone then
+                return chatgptSignedOut ()
+            elif notAssociated directory projectId documentId then
+                if LibraryRepository.list directory |> List.exists (fun document -> document.Id = documentId) then
+                    return problem 404 "not_found" "Association not found" null
                 else
-                    let extract =
-                        let capability = context.RequestServices.GetService<PageExtraction>()
-                        if isNull (box capability) then PdfText.extractPages directory else capability.Extract
-                    // Cancellation is advisory for extraction; the admission token
-                    // is checked again even when an adapter ignores cancellation.
-                    let! extracted = task {
-                        try return! extract documentId preparation.Token
-                        with :? OperationCanceledException when admission.IsCancellationRequested ->
-                            return Error Summarize.ExtractionError.DocumentNotFound }
-                    match extracted with
-                    | _ when admission.IsCancellationRequested -> return startAnswer regenerate jobs key StartOutcome.Cancelled
-                    | Error error -> return extractionProblem error
-                    | Ok pages ->
-                        match Summaries.readability pages with
-                        | Error failure -> return readabilityProblem failure
-                        | Ok readable ->
-                            // These two calls are the only paths to `summarizeOnce`, and both run after the local checks
-                            // and after their own confirmation rule.
-                            match destination with
-                            | Chatgpt when regenerate && not body.ConfirmSend ->
-                                // Account-level consent may authorize ordinary sends, never a new replacement.
-                                // Read only: do not refresh credentials, list models or start a job before fresh consent.
-                                let! record = vault.Read()
-                                if admission.IsCancellationRequested then
-                                    return startAnswer regenerate jobs key StartOutcome.Cancelled
-                                else
-                                    let answer = record |> Option.map (fun credentials -> chatgptConfirmationRequired credentials.Account)
-                                                        |> Option.defaultWith chatgptSignedOut
-                                    return replacementConfirmation jobs key admission answer
-                            | Chatgpt -> return! summarizeViaPlan regenerate admission context vault jobs body projectId documentId readable
-                            | Configured -> return! summarizeConfigured regenerate admission context jobs configuration.Summary.Value body projectId documentId readable })) |> ignore
+                    return problem 404 "document_not_found" "Document not found" null
+            else
+                let extract =
+                    let capability = context.RequestServices.GetService<PageExtraction>()
+                    if isNull (box capability) then PdfText.extractPages directory else capability.Extract
+                // Cancellation is advisory for extraction; the admission token
+                // is checked again even when an adapter ignores cancellation.
+                let! extracted = task {
+                    try return! extract documentId preparation.Token
+                    with :? OperationCanceledException when admission.IsCancellationRequested ->
+                        return Error Summarize.ExtractionError.DocumentNotFound }
+                match extracted with
+                | _ when admission.IsCancellationRequested -> return startAnswer regenerate jobs key StartOutcome.Cancelled
+                | Error error -> return extractionProblem error
+                | Ok pages ->
+                    match Summaries.readability pages with
+                    | Error failure -> return readabilityProblem failure
+                    | Ok readable ->
+                        if regenerate && not body.ConfirmSend then
+                            // Account-level consent may authorize ordinary sends, never a new replacement.
+                            // Read only: do not refresh credentials, list models or start a job before fresh consent.
+                            let! currentRecord = vault.Read()
+                            if admission.IsCancellationRequested then
+                                return startAnswer regenerate jobs key StartOutcome.Cancelled
+                            else
+                                let answer = currentRecord |> Option.map (fun credentials -> chatgptConfirmationRequired credentials.Account)
+                                                           |> Option.defaultWith chatgptSignedOut
+                                return replacementConfirmation jobs key admission answer
+                        else
+                            return! summarizeViaPlan regenerate admission context vault jobs body projectId documentId readable })) |> ignore
     let path = "/api/projects/{projectId:guid}/documents/{documentId:guid}/summary"
     mapRequest false path
     mapRequest true (path + "/regenerate")

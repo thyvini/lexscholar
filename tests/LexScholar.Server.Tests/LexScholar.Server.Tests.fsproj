@@ -9,7 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../RunnerSmoke.fs" Link="RunnerSmoke.fs" />
-    <Compile Include="FakeChatService.fs" />
     <Compile Include="FakeOpenAi.fs" />
     <Compile Include="FakeOpenAiHoldTests.fs" />
     <Compile Include="TestHarness.fs" />
@@ -38,9 +37,7 @@
     <Compile Include="ChatGptContractTests.fs" />
     <Compile Include="LibraryDeletionSummaryRaceTests.fs" />
     <Compile Include="RegenerationReviewTests.fs" />
-    <Compile Include="PreSendRegressionTests.fs" />
     <Compile Include="ChatGptHygieneTests.fs" />
-    <Compile Include="SummaryReferenceSetTests.fs" />
     <Compile Include="LocalSecurityTests.fs" />
     <Compile Include="RestartTests.fs" />
     <Compile Include="LimitRestartTests.fs" />
