@@ -189,7 +189,7 @@ let ``lost confirmation answer reconciles known results or retries the identical
             let! stored = page.EvaluateAsync<string>("sessionStorage.getItem('lexscholar.pending-deletion')")
             Assert.Null(stored)
             use db = WorkspaceDb.create host.Root
-            Assert.Equal(2, db.Set<DeletionOperationRow>() |> Seq.length)
+            Assert.Empty(db.Set<DeletionOperationRow>())
         })
     })
 
