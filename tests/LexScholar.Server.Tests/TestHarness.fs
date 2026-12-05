@@ -104,14 +104,14 @@ module SummaryJobsAccess =
         let now = DateTimeOffset.UtcNow
         let credentials : LexScholar.Domain.Credentials =
             { ClientId = "test-client"
-              HostId = Guid.NewGuid().ToString("N")
+              HostId = $"urn:uuid:{Guid.NewGuid()}"
               Subject = "test-subject"
               Account = "researcher@example.org"
               AccessToken = "test-access-token"
               RefreshToken = "test-refresh-token"
               IdToken = "test-id-token"
               ExpiresAt = now.AddHours(1.0)
-              Scopes = [ "openid"; "profile"; "email"; "offline_access" ]
+              Scopes = [ "openid"; "profile"; "email"; "offline_access"; "resource.invoke"; LexScholar.Domain.ChatGptSignIn.planScope ]
               SignedInAt = now
               ConfirmedAt = Some now }
         LexScholar.Infrastructure.ChatGptCredentials.save root credentials
