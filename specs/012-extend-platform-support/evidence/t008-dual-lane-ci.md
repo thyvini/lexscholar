@@ -27,6 +27,14 @@ Both lanes executed against PR merge commit `18bb714785752c11aa5ae6c6e771b0193a2
 | `linux-x64` ([job](https://github.com/thyvini/lexscholar/actions/runs/47259576660/job/144795419215)) | Ubuntu 24.04.5 LTS (`Linux x86_64`) | SDK `10.0.115` / `Microsoft.AspNetCore.App 10.0.15` | `chromium-1248`, `firefox-1555` | `1,211` total, `0` failed, `0` skipped | `12` total, `0` failed, `0` skipped | `lexscholar-linux-x64-18bb714785752c11aa5ae6c6e771b0193a22446a.tar.gz` (`ea23a4e04f2e7bcdf19c85d63b536be4a438793afab5a2804747401fd883741f`) |
 | `macos-arm64` ([job](https://github.com/thyvini/lexscholar/actions/runs/47259576660/job/144795419048)) | macOS 15.8.2 Build `24H232` (`Darwin arm64`) | SDK `10.0.115` / `Microsoft.AspNetCore.App 10.0.15` | `chromium-1248`, `firefox-1555` | `1,211` total, `0` failed, `0` skipped | `12` total, `0` failed, `0` skipped | `lexscholar-macos-arm64-18bb714785752c11aa5ae6c6e771b0193a22446a.tar.gz` (`d62f33eb91adaf0fcc1575fe639b34413eff9789106eb85cc42db2171c2b5417`) |
 
+## Candidate verification run on `release/0.5.3` ([run 47377674213](https://github.com/thyvini/lexscholar/actions/runs/47377674213))
+
+After `T011` (`3295c02`) and PR #221 (`60d5f6f78d92d56e69376a2d64f9a254d0ac07f2`) merged into `release/0.5.3`, push CI produced the verified candidate archives used for owner physical-machine smoke (**T009**):
+
+- `linux-x64` ([job](https://github.com/thyvini/lexscholar/actions/runs/47377674213/job/145196979038)): `1,211` total, `0` failed, `0` skipped (`11m35s`), `lexscholar-linux-x64-60d5f6f78d92d56e69376a2d64f9a254d0ac07f2.tar.gz` (`0c62a2db02ad67831ac93f5b0383bcf5af3386da5047a2e340b8ee84c63886bb`).
+- `macos-arm64` ([job](https://github.com/thyvini/lexscholar/actions/runs/47377674213/job/145196979556)): `macOS 15.8.2` Build `24H232` (`Darwin arm64`), `Microsoft.AspNetCore.App 10.0.15`, `1,211` total, `0` failed, `0` skipped (`21m13s`), `lexscholar-macos-arm64-60d5f6f78d92d56e69376a2d64f9a254d0ac07f2.tar.gz` (`7da4bd38b4ca1b2c542751997adf0b9063f11f63479be638b570dc13c3edf4c7`).
+- `build-and-test` ([job](https://github.com/thyvini/lexscholar/actions/runs/47377674213/job/145210845274)): `SUCCESS`.
+
 ## Limitations
 
-Hosted CI results cover only the tested configurations above (`Ubuntu 24.04.5 LTS x86_64` and `macOS 15.8.2 arm64` with Playwright Chromium `1248` and Firefox `1555`) and do not substitute for the owner's physical Apple Silicon Mac smoke check (**T009**) or final guidance reconciliation (**T010**). No macOS support claim is made until T009 and T010 complete.
+Hosted CI results cover only the tested configurations above (`Ubuntu 24.04.5 LTS x86_64` and `macOS 15.8.2 arm64` with Playwright Chromium `1248` and Firefox `1555`) and remain distinct from the owner's physical Apple Silicon Mac smoke check recorded in [t009-owner-smoke.md](t009-owner-smoke.md).

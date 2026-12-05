@@ -2,10 +2,12 @@
 
 LexScholar is a local workspace for one researcher to organize research
 projects and a shared PDF library. It helps the researcher work with sources
-and their summaries. Linux x86-64 and macOS ARM64 are mandatory target
-platforms for future delivery, with Firefox and Chromium as target browsers.
-Current shipped support remains Linux with Firefox and Chromium; macOS support
-requires implementation and verification, not merely this roadmap decision.
+and their summaries. Linux x86-64 and macOS ARM64 are supported platforms, with Firefox and
+Chromium as supported browsers (verified in dual-lane CI on Ubuntu 24.04.5 LTS
+x86-64 and macOS 15.8.2 ARM64, and in owner physical-machine smoke on macOS
+26.6.2 ARM64; see [`local-workspace.md`](../local-workspace.md) and
+[`specs/012-extend-platform-support/tasks.md`](../../specs/012-extend-platform-support/tasks.md)).
+Untested OS versions, Intel Macs and Windows are not supported.
 The authoritative behavior of shipped features remains in their
 specifications and the codebase guide, not in this roadmap.
 
