@@ -26,8 +26,10 @@ let private selectProject (page: IPage) (name: string) = task {
     do! Assertions.Expect(row).ToHaveClassAsync("selected") }
 
 let private createProject (page: IPage) (name: string) = task {
-    do! page.GetByLabel(LexScholar.Client.Texts.projectName).FillAsync(name)
-    do! page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = LexScholar.Client.Texts.createProject)).ClickAsync()
+    let projectInput = page.GetByLabel(LexScholar.Client.Texts.projectName)
+    do! projectInput.FillAsync(name)
+    do! Assertions.Expect(projectInput).ToHaveValueAsync(name)
+    do! click (button (page.Locator("body")) LexScholar.Client.Texts.createProject)
     do! selectProject page name }
 
 let private importAndAdd (page: IPage) (fileName: string) = task {
