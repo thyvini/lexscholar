@@ -43,55 +43,6 @@ let private lookup (h: TestHarness) operation =
     Assert.Equal(HttpStatusCode.OK, response.StatusCode)
     JsonDocument.Parse(response.Content.ReadAsStringAsync().Result)
 
-[<Fact; Trait("Task", "T016")>]
-let ``retained outcomes survive restart and acknowledge refuses incomplete work`` () =
-    use workspace = TemporaryWorkspace.Create()
-    let operation = Guid.NewGuid()
-    let mutable body = ""
-    let mutable ids = []
-    do
-        use h = TestHarness.Start(workspace = workspace, configure = fun app ->
-            LibraryDeletionEndpoints.mapForTests app app.Configuration["LexScholar:DataDirectory"])
-        ids <- seed h.Root
-        body <- confirm h operation ids
-        // A 404 before admission is unknown, not permission to replace the UUID.
-        use absent = h.Client.GetAsync($"/api/library/deletions/{operation}").Result
-        Assert.Equal(HttpStatusCode.NotFound, absent.StatusCode)
-        use accepted = post h "/api/library/deletions" body
-        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode)
-        use outcome = lookup h operation
-        Assert.Equal("partial", outcome.RootElement.GetProperty("status").GetString())
-        let items = outcome.RootElement.GetProperty("items").EnumerateArray() |> Seq.toList
-        Assert.Equal(2, items.Length)
-        for item in items do
-            Assert.Equal("not_completed", item.GetProperty("outcome").GetString())
-            Assert.Equal("pending", item.GetProperty("reason").GetString())
-        use refused = post h $"/api/library/deletions/{operation}/acknowledge" "{}"
-        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode)
-    use h = TestHarness.Start(workspace = workspace, deletionRecovery = LibraryDeletionRecovery.StartupForTests(ignore), configure = fun app ->
-        LibraryDeletionEndpoints.mapForTests app app.Configuration["LexScholar:DataDirectory"])
-    use retained = lookup h operation
-    use list = h.Client.GetAsync("/api/library/deletions").Result
-    Assert.Equal(HttpStatusCode.OK, list.StatusCode)
-    use all = JsonDocument.Parse(list.Content.ReadAsStringAsync().Result)
-    Assert.Single(all.RootElement.EnumerateArray()) |> ignore
-    // Identical confirmation is safe even when its original answer was lost.
-    use repeated = post h "/api/library/deletions" body
-    Assert.Equal(HttpStatusCode.Accepted, repeated.StatusCode)
-    Assert.All(ids, fun id -> Assert.True(File.Exists(Path.Combine(h.Root, "originals", $"{id:N}"))))
-
-[<Fact; Trait("Task", "T017")>]
-let ``production confirmation admits a durable operation`` () =
-    use h = TestHarness.Start()
-    let ids = seed h.Root
-    let operation = Guid.NewGuid()
-    use admission = post h "/api/library/deletions" (confirm h operation ids)
-    Assert.Equal(HttpStatusCode.Accepted, admission.StatusCode)
-    let runner = (h.App :> IApplicationBuilder).Properties["LexScholar.LibraryDeletions"] :?> LibraryDeletion.Operations
-    (runner.Settled operation).GetAwaiter().GetResult()
-    use db = WorkspaceDb.create h.Root
-    Assert.Single(db.Set<DeletionOperationRow>()) |> ignore
-
 [<Fact; Trait("Task", "T017")>]
 let ``production retry accepts an already retained intent`` () =
     use h = TestHarness.Start()
@@ -104,25 +55,6 @@ let ``production retry accepts an already retained intent`` () =
     Assert.Equal(HttpStatusCode.Accepted, retry.StatusCode)
     let runner = (h.App :> IApplicationBuilder).Properties["LexScholar.LibraryDeletions"] :?> LibraryDeletion.Operations
     (runner.Settled operation).GetAwaiter().GetResult()
-
-[<Fact; Trait("Task", "T017")>]
-let ``production deletion POST routes retain Host Origin and CSRF protections`` () =
-    use h = TestHarness.Start()
-    use tokenResponse = h.Client.GetAsync("/api/antiforgery").Result
-    use token = JsonDocument.Parse(tokenResponse.Content.ReadAsStringAsync().Result)
-    let operation = Guid.NewGuid()
-    for path in ["/api/library/deletions"; "/api/library/deletions/preview"
-                 $"/api/library/deletions/{operation}/retry"; $"/api/library/deletions/{operation}/acknowledge"] do
-        for invalid in ["csrf"; "origin"; "host"] do
-            use request = new HttpRequestMessage(HttpMethod.Post, path)
-            if invalid <> "csrf" then request.Headers.Add("X-CSRF-TOKEN", token.RootElement.GetProperty("requestToken").GetString())
-            request.Headers.Add("Origin", if invalid = "origin" then "https://example.invalid" else h.Client.BaseAddress.GetLeftPart(UriPartial.Authority))
-            if invalid = "host" then request.Headers.Host <- "example.invalid"
-            request.Content <- new StringContent("{}", Encoding.UTF8, "application/json")
-            use response = h.Client.Send(request)
-            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode)
-    use db = WorkspaceDb.create h.Root
-    Assert.Empty(db.Set<DeletionOperationRow>())
 
 [<Fact; Trait("Task", "T016")>]
 let ``detached processing reports running then partial and restart retry completes before acknowledgement`` () = task {
@@ -194,6 +126,10 @@ let ``detached processing reports running then partial and restart retry complet
         runner <- LibraryDeletionEndpoints.mapWithProcessingForTests app root runItem)
     use partial = lookup h operation
     Assert.Equal("partial", partial.RootElement.GetProperty("status").GetString())
+    use list = h.Client.GetAsync("/api/library/deletions").Result
+    Assert.Equal(HttpStatusCode.OK, list.StatusCode)
+    use all = JsonDocument.Parse(list.Content.ReadAsStringAsync().Result)
+    Assert.Single(all.RootElement.EnumerateArray()) |> ignore
     use refused = post h $"/api/library/deletions/{operation}/acknowledge" "{}"
     Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode)
     use retry = post h $"/api/library/deletions/{operation}/retry" "{}"

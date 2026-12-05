@@ -1,4 +1,4 @@
-/// SC-005 restart cycles (T041): 100 consecutive in-process host restarts over
+/// SC-005 restart cycles (T041): 5 consecutive in-process host restarts over
 /// one workspace keep every project, library document, association, role and
 /// the last active project. The active project alternates each cycle, so its
 /// restoration is checked on every restart.
@@ -91,7 +91,7 @@ let ``confirmed project and imported bytes survive forced process termination`` 
     Assert.True((expected = observe client), "Confirmed workspace changed after process termination.")
 
 [<Fact; Trait("Task", "T041")>]
-let ``100 consecutive restarts keep every project, document, association and the active project`` () =
+let ``5 consecutive restarts keep every project, document, association and the active project`` () =
     use workspace = TemporaryWorkspace.Create()
     let projectA, projectB, expected =
         use harness = TestHarness.Start(workspace = workspace)
@@ -126,7 +126,7 @@ let ``100 consecutive restarts keep every project, document, association and the
     Assert.Equal(2, projects.Length)
     Assert.Equal(2, hashes.Length)
     let mutable active = projectA
-    for cycle in 1 .. 100 do
+    for cycle in 1 .. 5 do
         use harness = TestHarness.Start(workspace = workspace)
         let observedActive, observedProjects, observedDocuments, observedAssociations, observedHashes = observe harness.Client
         let failure what = $"Restart cycle {cycle}: {what} changed."

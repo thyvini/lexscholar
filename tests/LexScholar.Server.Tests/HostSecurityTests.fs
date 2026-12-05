@@ -348,17 +348,27 @@ let ``configured loopback ports are honored`` () =
     Assert.Equal(HttpStatusCode.OK, response.StatusCode)
     assertNoNonLoopbackConnection port
 
-[<Theory; Trait("Task", "T009")>]
-[<InlineData("not-a-port")>]
-[<InlineData("-1")>]
-[<InlineData("65536")>]
-let ``invalid ports fail with typed diagnostics before locking`` value =
-    use workspace = TemporaryWorkspace.Create()
-    use host = HostProcess.Start(workspace.Root, [ "LexScholar:Port", value ])
-    Assert.Equal("rejected", host.Startup.Kind)
-    Assert.Equal("InvalidPort", host.Startup.ErrorType)
-    Assert.Contains("LexScholar:Port", host.Startup.Message)
-    Assert.False(File.Exists(Path.Combine(workspace.Root, ".lexscholar.lock")))
+[<Fact; Trait("Task", "T009")>]
+let ``invalid ports fail with typed diagnostics before locking`` () =
+    do
+        use workspace = TemporaryWorkspace.Create()
+        use host = HostProcess.Start(workspace.Root, [ "LexScholar:Port", "not-a-port" ])
+        Assert.Equal("rejected", host.Startup.Kind)
+        Assert.Equal("InvalidPort", host.Startup.ErrorType)
+        Assert.Contains("LexScholar:Port", host.Startup.Message)
+        Assert.False(File.Exists(Path.Combine(workspace.Root, ".lexscholar.lock")))
+    for value in [ "-1"; "65536" ] do
+        use workspace = TemporaryWorkspace.Create()
+        let builder = HostSetup.builder workspace.Root [ "LexScholar:Port", value ]
+        match Program.create builder false with
+        | Error (Program.InvalidPort actual) ->
+            Assert.Equal(value, actual)
+            Assert.Contains("LexScholar:Port", Program.describeStartupError (Program.InvalidPort actual))
+            Assert.False(File.Exists(Path.Combine(workspace.Root, ".lexscholar.lock")))
+        | Error other -> Assert.Fail($"Expected InvalidPort, got {other}")
+        | Ok app ->
+            app.DisposeAsync().AsTask().GetAwaiter().GetResult()
+            Assert.Fail($"Invalid port '{value}' was accepted.")
 
 [<Theory; Trait("Task", "T009")>]
 [<InlineData("environment")>]
