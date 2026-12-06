@@ -15,18 +15,6 @@ open LexScholar.Server.Tests
 // authorization address is intercepted, and the journey continues at the host's
 // own callback with the issued state. Only auto-waiting assertions; no sleeps.
 
-let private withBrowser (name: string) (journey: IBrowser -> Task) : Task = task {
-    use! playwright = Playwright.CreateAsync()
-    let! browser =
-        task {
-            try
-                return! playwright.[name].LaunchAsync(BrowserTypeLaunchOptions(Headless = true))
-            with :? PlaywrightException as error ->
-                return failwithf "Could not launch %s. Install the Playwright browsers with scripts/install-browsers.sh.\n%s" name error.Message
-        }
-    use _ = browser
-    do! journey browser }
-
 let private button = Ui.button
 
 let private click (control: ILocator) = task {
@@ -43,8 +31,10 @@ let private openDocument (page: IPage) (fileName: string) = task {
 
 /// Opens article-en.pdf as a project document of an active project.
 let private arrange (page: IPage) = task {
-    do! page.GetByLabel(LexScholar.Client.Texts.projectName).FillAsync("Alpha")
-    do! page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = LexScholar.Client.Texts.createProject)).ClickAsync()
+    let projectInput = page.GetByLabel(LexScholar.Client.Texts.projectName)
+    do! projectInput.FillAsync("Alpha")
+    do! Assertions.Expect(projectInput).ToHaveValueAsync("Alpha")
+    do! click (button (page.Locator("body")) LexScholar.Client.Texts.createProject)
     let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Alpha"))
     do! click (button row LexScholar.Client.Texts.select)
     do! Assertions.Expect(row).ToHaveClassAsync("selected")
@@ -67,89 +57,89 @@ let private panel (page: IPage) = page.Locator("section.summary")
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T011"); Trait("Task", "T007"); Trait("Task", "T010"); Trait("Category", "Browser")>]
 let ``she signs in, summarizes on her plan, meets the usage limit and signs out`` (browserName: string) =
-    withBrowser browserName (fun browser -> task {
+    Ui.withBrowser browserName (fun browser -> task {
         let script call =
             if call <= 2 then ResponsesScript.Completed answer
             else ResponsesScript.Status(429, "subscription_sharing_usage_limit_exceeded")
         use fake = new FakeOpenAi(script)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
-        let! context = browser.NewContextAsync(BrowserNewContextOptions(BaseURL = harness.Client.BaseAddress.ToString()))
-        let! page = context.NewPageAsync()
-        // The authorization address is captured, never followed.
-        let authorization = TaskCompletionSource<Uri>()
-        let intercept (route: IRoute) : Task =
-            authorization.TrySetResult(Uri route.Request.Url) |> ignore
-            route.FulfillAsync(RouteFulfillOptions(Status = 200, ContentType = "text/html", Body = "<html><body>OpenAI</body></html>"))
-        use! _ = page.RouteAsync("https://auth.openai.com/**", Func<IRoute, Task>(intercept))
-        let! _ = page.GotoAsync("/")
-        do! Ui.enterWorkspace page
-        do! arrange page
+        do! Ui.withBaseContext browser harness.Client.BaseAddress (fun context -> task {
+            let! page = context.NewPageAsync()
+            // The authorization address is captured, never followed.
+            let authorization = TaskCompletionSource<Uri>()
+            let intercept (route: IRoute) : Task =
+                authorization.TrySetResult(Uri route.Request.Url) |> ignore
+                route.FulfillAsync(RouteFulfillOptions(Status = 200, ContentType = "text/html", Body = "<html><body>OpenAI</body></html>"))
+            use! _ = page.RouteAsync("https://auth.openai.com/**", Func<IRoute, Task>(intercept))
+            let! _ = page.GotoAsync("/")
+            do! Ui.enterWorkspace page
+            do! arrange page
 
-        // Not signed in: the sign-in action is offered, branded as OpenAI asks.
-        let signIn = page.Locator("button[data-oai-siwc-button]").First
-        do! Assertions.Expect(signIn).ToContainTextAsync(LexScholar.Client.Texts.signIn)
-        do! Assertions.Expect(signIn).ToContainTextAsync("Continuar com o ChatGPT")
-        do! Assertions.Expect(page.Locator(".chatgpt-account")).ToContainTextAsync("não está conectado")
-        do! click signIn
-        let! url = authorization.Task
-        let query = System.Web.HttpUtility.ParseQueryString url.Query
-        Assert.Equal("auth.openai.com", url.Host)
-        fake.Nonce <- query["nonce"]
-        let state = Uri.EscapeDataString query["state"]
-        let! _ = page.GotoAsync($"/auth/callback?state={state}&code=code-1&client_id={fake.ClientId}")
+            // Not signed in: the sign-in action is offered, branded as OpenAI asks.
+            let signIn = page.Locator("button[data-oai-siwc-button]").First
+            do! Assertions.Expect(signIn).ToContainTextAsync(LexScholar.Client.Texts.signIn)
+            do! Assertions.Expect(signIn).ToContainTextAsync("Continuar com o ChatGPT")
+            do! Assertions.Expect(page.Locator(".chatgpt-account")).ToContainTextAsync("não está conectado")
+            do! click signIn
+            let! url = authorization.Task
+            let query = System.Web.HttpUtility.ParseQueryString url.Query
+            Assert.Equal("auth.openai.com", url.Host)
+            fake.Nonce <- query["nonce"]
+            let state = Uri.EscapeDataString query["state"]
+            let! _ = page.GotoAsync($"/auth/callback?state={state}&code=code-1&client_id={fake.ClientId}")
 
-        // Back in the app, signed in, with the welcome once and the query removed.
-        let welcome = page.Locator("section.chatgpt-welcome")
-        do! Assertions.Expect(welcome).ToContainTextAsync(Texts.welcomePlan)
-        do! Assertions.Expect(welcome.GetByRole(AriaRole.Link, LocatorGetByRoleOptions(Name = Texts.manageUsage))).ToHaveAttributeAsync("href", usageUrl)
-        do! Assertions.Expect(page).Not.ToHaveURLAsync(Regex "chatgpt=")
-        // The dismissal is a background request: wait for it before reloading.
-        let dismissed = page.WaitForResponseAsync("**/api/chatgpt/welcome/dismiss")
-        do! click (button welcome Texts.gotIt)
-        let! _ = dismissed
-        do! Assertions.Expect(welcome).ToHaveCountAsync(0)
-        let! _ = page.ReloadAsync()
-        do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = LexScholar.Client.Texts.projects, Exact = true)).First).ToBeVisibleAsync()
-        do! Assertions.Expect(welcome).ToHaveCountAsync(0)
-        do! openDocument page "article-en.pdf"
-        do! Assertions.Expect(page.Locator(".chatgpt-account")).ToContainTextAsync(Texts.chatGptAccount "researcher@example.test")
+            // Back in the app, signed in, with the welcome once and the query removed.
+            let welcome = page.Locator("section.chatgpt-welcome")
+            do! Assertions.Expect(welcome).ToContainTextAsync(Texts.welcomePlan)
+            do! Assertions.Expect(welcome.GetByRole(AriaRole.Link, LocatorGetByRoleOptions(Name = Texts.manageUsage))).ToHaveAttributeAsync("href", usageUrl)
+            do! Assertions.Expect(page).Not.ToHaveURLAsync(Regex "chatgpt=")
+            // The dismissal is a background request: wait for it before reloading.
+            let dismissed = page.WaitForResponseAsync("**/api/chatgpt/welcome/dismiss")
+            do! click (button welcome Texts.gotIt)
+            let! _ = dismissed
+            do! Assertions.Expect(welcome).ToHaveCountAsync(0)
+            let! _ = page.ReloadAsync()
+            do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = LexScholar.Client.Texts.projects, Exact = true)).First).ToBeVisibleAsync()
+            do! Assertions.Expect(welcome).ToHaveCountAsync(0)
+            do! openDocument page "article-en.pdf"
+            do! Assertions.Expect(page.Locator(".chatgpt-account")).ToContainTextAsync(Texts.chatGptAccount "researcher@example.test")
 
-        // The first summary asks, naming the plan and her account.
-        let dialog = page.GetByRole(AriaRole.Alertdialog)
-        do! summarize page
-        do! Assertions.Expect(dialog).ToHaveAccessibleNameAsync("Enviar documentos ao ChatGPT?")
-        do! Assertions.Expect(dialog).ToContainTextAsync("researcher@example.test")
-        do! Assertions.Expect(dialog).ToContainTextAsync("controles de dados")
-        do! Assertions.Expect(dialog.GetByRole(AriaRole.Link, LocatorGetByRoleOptions(Name = Texts.confirmationHelp))).ToHaveAttributeAsync("href", "https://help.openai.com/pt-br/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites")
-        Assert.Empty(fake.RequestsTo("api.openai.com", "/v1/responses"))
-        do! click (button dialog Texts.sendAndSummarize)
-        do! Assertions.Expect(panel page).ToContainTextAsync(Texts.summaryReady)
-        do! Assertions.Expect((panel page).Locator(".summary-context")).ToContainTextAsync("ChatGPT plan")
-        do! Assertions.Expect((panel page).GetByRole(AriaRole.Link)).ToHaveTextAsync([| "pp. 1–2"; "p. 3" |])
-        let using = page.Locator(".summary-using-plan")
-        do! Assertions.Expect(using).ToContainTextAsync(LexScholar.Client.Texts.usingPlan)
-        do! Assertions.Expect(using.GetByRole(AriaRole.Link, LocatorGetByRoleOptions(Name = LexScholar.Client.Texts.manageUsage))).ToHaveAttributeAsync("href", usageUrl)
+            // The first summary asks, naming the plan and her account.
+            let dialog = page.GetByRole(AriaRole.Alertdialog)
+            do! summarize page
+            do! Assertions.Expect(dialog).ToHaveAccessibleNameAsync("Enviar documentos ao ChatGPT?")
+            do! Assertions.Expect(dialog).ToContainTextAsync("researcher@example.test")
+            do! Assertions.Expect(dialog).ToContainTextAsync("controles de dados")
+            do! Assertions.Expect(dialog.GetByRole(AriaRole.Link, LocatorGetByRoleOptions(Name = Texts.confirmationHelp))).ToHaveAttributeAsync("href", "https://help.openai.com/pt-br/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites")
+            Assert.Empty(fake.RequestsTo("api.openai.com", "/v1/responses"))
+            do! click (button dialog Texts.sendAndSummarize)
+            do! Assertions.Expect(panel page).ToContainTextAsync(Texts.summaryReady)
+            do! Assertions.Expect((panel page).Locator(".summary-context")).ToContainTextAsync("ChatGPT plan")
+            do! Assertions.Expect((panel page).GetByRole(AriaRole.Link)).ToHaveTextAsync([| "pp. 1–2"; "p. 3" |])
+            let using = page.Locator(".summary-using-plan")
+            do! Assertions.Expect(using).ToContainTextAsync(LexScholar.Client.Texts.usingPlan)
+            do! Assertions.Expect(using.GetByRole(AriaRole.Link, LocatorGetByRoleOptions(Name = LexScholar.Client.Texts.manageUsage))).ToHaveAttributeAsync("href", usageUrl)
 
-        // Asking again after dismissing (which deletes the stored summary, F004) goes straight through, with no confirmation.
-        do! click (button (panel page) LexScholar.Client.Texts.delete)
-        do! click (button (page.GetByRole(AriaRole.Alertdialog)) LexScholar.Client.Texts.delete)
-        do! summarize page
-        do! Assertions.Expect(panel page).ToContainTextAsync(Texts.summaryReady)
-        do! Assertions.Expect(dialog).ToHaveCountAsync(0)
-        Assert.Equal(2, (fake.RequestsTo("api.openai.com", "/v1/responses")).Length)
+            // Asking again after dismissing (which deletes the stored summary, F004) goes straight through, with no confirmation.
+            do! click (button (panel page) LexScholar.Client.Texts.delete)
+            do! click (button (page.GetByRole(AriaRole.Alertdialog)) LexScholar.Client.Texts.delete)
+            do! summarize page
+            do! Assertions.Expect(panel page).ToContainTextAsync(Texts.summaryReady)
+            do! Assertions.Expect(dialog).ToHaveCountAsync(0)
+            Assert.Equal(2, (fake.RequestsTo("api.openai.com", "/v1/responses")).Length)
 
-        // The usage limit, on the other document, points at her usage settings and keeps her signed in.
-        do! click (button (panel page) LexScholar.Client.Texts.delete)
-        do! click (button (page.GetByRole(AriaRole.Alertdialog)) LexScholar.Client.Texts.delete)
-        do! openDocument page "article-pt.pdf"
-        do! summarize page
-        let alert = page.GetByRole(AriaRole.Alert).Filter(LocatorFilterOptions(HasText = Texts.summaryUsageLimit))
-        do! Assertions.Expect(alert).ToBeVisibleAsync()
-        do! Assertions.Expect(page.Locator("a.manage-usage")).ToHaveAttributeAsync("href", usageUrl)
-        do! Assertions.Expect(page.Locator(".chatgpt-account")).ToContainTextAsync(Texts.chatGptAccount "researcher@example.test")
+            // The usage limit, on the other document, points at her usage settings and keeps her signed in.
+            do! click (button (panel page) LexScholar.Client.Texts.delete)
+            do! click (button (page.GetByRole(AriaRole.Alertdialog)) LexScholar.Client.Texts.delete)
+            do! openDocument page "article-pt.pdf"
+            do! summarize page
+            let alert = page.GetByRole(AriaRole.Alert).Filter(LocatorFilterOptions(HasText = Texts.summaryUsageLimit))
+            do! Assertions.Expect(alert).ToBeVisibleAsync()
+            do! Assertions.Expect(page.Locator("a.manage-usage")).ToHaveAttributeAsync("href", usageUrl)
+            do! Assertions.Expect(page.Locator(".chatgpt-account")).ToContainTextAsync(Texts.chatGptAccount "researcher@example.test")
 
-        // Signing out offers sign-in again and revokes at OpenAI.
-        do! click (page.Locator("button.chatgpt-sign-out"))
-        do! Assertions.Expect(page.Locator("button[data-oai-siwc-button]").First).ToBeVisibleAsync()
-        do! Assertions.Expect(page.Locator(".chatgpt-account")).ToContainTextAsync("não está conectado")
-        Assert.Single(fake.RequestsTo("auth.openai.com", "/api/accounts/oauth/revoke")) |> ignore })
+            // Signing out offers sign-in again and revokes at OpenAI.
+            do! click (page.Locator("button.chatgpt-sign-out"))
+            do! Assertions.Expect(page.Locator("button[data-oai-siwc-button]").First).ToBeVisibleAsync()
+            do! Assertions.Expect(page.Locator(".chatgpt-account")).ToContainTextAsync("não está conectado")
+            Assert.Single(fake.RequestsTo("auth.openai.com", "/api/accounts/oauth/revoke")) |> ignore }) })
