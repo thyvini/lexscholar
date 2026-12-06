@@ -176,62 +176,6 @@ let ``published candidate preserves the researcher journey through restart and d
         let exported = Path.Combine(root, "export.zip")
         use host = new PublishedWorkspace(archive, root)
         (withBrowser browserName (fun browser -> task {
-            let! address = host.Start()
-            let! page = browser.NewPageAsync()
-            let! _ = page.GotoAsync(address)
-            do! enterWorkspace page
-            do! page.GetByLabel(Texts.projectName).FillAsync("Candidate project")
-            do! click (button (page.Locator("body")) Texts.createProject)
-            let project = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Candidate project"))
-            do! click (button project Texts.select)
-            do! click (button (page.Locator("body")) Texts.library)
-            do! page.GetByLabel(Texts.importPdf).SetInputFilesAsync(fixture)
-            do! Assertions.Expect(page.GetByText(Texts.imported "valid.pdf")).ToBeVisibleAsync()
-            do! click (button (page.Locator("ul.documents li")) Texts.addFocused)
-            let source = page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = "valid.pdf"))
-            do! click (button source Texts.openDocument)
-            let verifyOriginal () = task {
-                let main = page.GetByTestId("main")
-                do! Assertions.Expect(main.Locator(".summary-request")).ToBeVisibleAsync()
-                let pdf = link main Texts.openPdf
-                let! href = pdf.GetAttributeAsync("href")
-                let requested = TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously)
-                let handler = EventHandler<IRequest>(fun _ request ->
-                    if request.IsNavigationRequest && request.Url.Contains("/api/documents/") then
-                        requested.TrySetResult(request.Url) |> ignore)
-                page.Context.Request.AddHandler(handler)
-                let! popup = page.Context.RunAndWaitForPageAsync(fun () -> pdf.ClickAsync())
-                let! url = requested.Task.WaitAsync(deadline)
-                page.Context.Request.RemoveHandler(handler)
-                Assert.Equal(Uri(Uri(address), href).AbsoluteUri, url)
-                use http = new HttpClient()
-                let! bytes = http.GetByteArrayAsync(url)
-                Assert.Equal<byte>(expected, bytes)
-                do! popup.CloseAsync()
-            }
-            do! verifyOriginal ()
-            do! host.RefuseSecond()
-            do! verifyOriginal ()
-            do! page.CloseAsync()
-            host.Stop()
-            let! restarted = host.Start()
-            let! page2 = browser.NewPageAsync()
-            let! _ = page2.GotoAsync(restarted)
-            do! enterWorkspace page2
-            let project2 = page2.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Candidate project"))
-            do! Assertions.Expect(project2).ToBeVisibleAsync()
-            let source2 = page2.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = "valid.pdf"))
-            do! click (button source2 Texts.openDocument)
-            let pdf2 = link (page2.GetByTestId("main")) Texts.openPdf
-            let! href2 = pdf2.GetAttributeAsync("href")
-            use http = new HttpClient()
-            let! bytes2 = http.GetByteArrayAsync(Uri(Uri(restarted), href2))
-            Assert.Equal<byte>(expected, bytes2)
-            do! click (button (page2.Locator("body")) Texts.library)
-            let downloadTask = page2.WaitForDownloadAsync()
-            do! click (button (page2.Locator("body")) "Exportar biblioteca")
-            let! download = downloadTask
-            do! download.SaveAsAsync(exported)
             let checkExport () =
                 use zip = ZipFile.OpenRead(exported)
                 let entries = zip.Entries |> Seq.filter (fun e -> e.FullName.StartsWith("pdf/") && e.FullName.EndsWith(".pdf")) |> Seq.toArray
@@ -240,22 +184,82 @@ let ``published candidate preserves the researcher journey through restart and d
                 use memory = new MemoryStream()
                 stream.CopyTo(memory)
                 Assert.Equal<byte>(expected, memory.ToArray())
-            checkExport ()
-            do! page2.GetByRole(AriaRole.Checkbox, PageGetByRoleOptions(Name = $"{Texts.deletionSelection}: valid.pdf", Exact = true)).CheckAsync()
-            do! click (button (page2.Locator("body")) Texts.deleteSelection)
-            do! click (button (page2.Locator("body")) Texts.deletionConfirm)
-            do! Assertions.Expect(page2.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-            do! page2.CloseAsync()
+            let! address = host.Start()
+            do! withContext browser (fun context -> task {
+                let! page = context.NewPageAsync()
+                let! _ = page.GotoAsync(address)
+                do! enterWorkspace page
+                do! page.GetByLabel(Texts.projectName).FillAsync("Candidate project")
+                do! click (button (page.Locator("body")) Texts.createProject)
+                let project = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Candidate project"))
+                do! click (button project Texts.select)
+                do! click (button (page.Locator("body")) Texts.library)
+                do! page.GetByLabel(Texts.importPdf).SetInputFilesAsync(fixture)
+                do! Assertions.Expect(page.GetByText(Texts.imported "valid.pdf")).ToBeVisibleAsync()
+                do! click (button (page.Locator("ul.documents li")) Texts.addFocused)
+                let source = page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = "valid.pdf"))
+                do! click (button source Texts.openDocument)
+                let verifyOriginal () = task {
+                    let main = page.GetByTestId("main")
+                    do! Assertions.Expect(main.Locator(".summary-request")).ToBeVisibleAsync()
+                    let pdf = link main Texts.openPdf
+                    let! href = pdf.GetAttributeAsync("href")
+                    let requested = TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously)
+                    let handler = EventHandler<IRequest>(fun _ request ->
+                        if request.IsNavigationRequest && request.Url.Contains("/api/documents/") then
+                            requested.TrySetResult(request.Url) |> ignore)
+                    page.Context.Request.AddHandler(handler)
+                    let! popup = page.Context.RunAndWaitForPageAsync(fun () -> pdf.ClickAsync())
+                    let! url = requested.Task.WaitAsync(deadline)
+                    page.Context.Request.RemoveHandler(handler)
+                    Assert.Equal(Uri(Uri(address), href).AbsoluteUri, url)
+                    use http = new HttpClient()
+                    let! bytes = http.GetByteArrayAsync(url)
+                    Assert.Equal<byte>(expected, bytes)
+                    do! popup.CloseAsync()
+                }
+                do! verifyOriginal ()
+                do! host.RefuseSecond()
+                do! verifyOriginal ()
+            })
+            host.Stop()
+            let! restarted = host.Start()
+            do! withContext browser (fun context -> task {
+                let! page2 = context.NewPageAsync()
+                let! _ = page2.GotoAsync(restarted)
+                do! enterWorkspace page2
+                let project2 = page2.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Candidate project"))
+                do! Assertions.Expect(project2).ToBeVisibleAsync()
+                let source2 = page2.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = "valid.pdf"))
+                do! click (button source2 Texts.openDocument)
+                let pdf2 = link (page2.GetByTestId("main")) Texts.openPdf
+                let! href2 = pdf2.GetAttributeAsync("href")
+                use http = new HttpClient()
+                let! bytes2 = http.GetByteArrayAsync(Uri(Uri(restarted), href2))
+                Assert.Equal<byte>(expected, bytes2)
+                do! click (button (page2.Locator("body")) Texts.library)
+                let downloadTask = page2.WaitForDownloadAsync()
+                do! click (button (page2.Locator("body")) "Exportar biblioteca")
+                let! download = downloadTask
+                do! download.SaveAsAsync(exported)
+                checkExport ()
+                do! page2.GetByRole(AriaRole.Checkbox, PageGetByRoleOptions(Name = $"{Texts.deletionSelection}: valid.pdf", Exact = true)).CheckAsync()
+                do! click (button (page2.Locator("body")) Texts.deleteSelection)
+                do! click (button (page2.Locator("body")) Texts.deletionConfirm)
+                do! Assertions.Expect(page2.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+            })
             host.Stop()
             let! last = host.Start()
-            let! page3 = browser.NewPageAsync()
-            let! _ = page3.GotoAsync(last)
-            do! enterWorkspace page3
-            do! Assertions.Expect(page3.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Candidate project"))).ToBeVisibleAsync()
-            do! Assertions.Expect(page3.Locator("ul.project-documents li")).ToHaveCountAsync(0)
-            do! click (button (page3.Locator("body")) Texts.library)
-            do! Assertions.Expect(page3.GetByText(Texts.emptyLibrary)).ToBeVisibleAsync()
-            checkExport ()
+            do! withContext browser (fun context -> task {
+                let! page3 = context.NewPageAsync()
+                let! _ = page3.GotoAsync(last)
+                do! enterWorkspace page3
+                do! Assertions.Expect(page3.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Candidate project"))).ToBeVisibleAsync()
+                do! Assertions.Expect(page3.Locator("ul.project-documents li")).ToHaveCountAsync(0)
+                do! click (button (page3.Locator("body")) Texts.library)
+                do! Assertions.Expect(page3.GetByText(Texts.emptyLibrary)).ToBeVisibleAsync()
+                checkExport ()
+            })
         })).GetAwaiter().GetResult()
     finally
         Directory.Delete(root, true)
@@ -277,24 +281,28 @@ let ``published Linux candidate serves an interactive workspace`` () =
         (task {
             let! address = host.Start()
             do! withBrowser "chromium" (fun browser -> task {
-                let! page = browser.NewPageAsync()
-                let! _ = page.GotoAsync(address)
-                do! enterWorkspace page
-                do! page.GetByLabel(Texts.projectName).FillAsync("Published candidate project")
-                do! click (button (page.Locator("body")) Texts.createProject)
-                do! Assertions.Expect(page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Published candidate project"))).ToBeVisibleAsync()
+                do! withContext browser (fun context -> task {
+                    let! page = context.NewPageAsync()
+                    let! _ = page.GotoAsync(address)
+                    do! enterWorkspace page
+                    do! page.GetByLabel(Texts.projectName).FillAsync("Published candidate project")
+                    do! click (button (page.Locator("body")) Texts.createProject)
+                    do! Assertions.Expect(page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Published candidate project"))).ToBeVisibleAsync()
+                })
                 // An API-only host is not a passing candidate: suppress the WASM assets.
-                let! broken = browser.NewPageAsync()
-                let assetRequested = TaskCompletionSource<unit>()
-                use! _ = broken.RouteAsync("**/_framework/**", Func<IRoute, Task>(fun route ->
-                    assetRequested.TrySetResult(()) |> ignore
-                    route.AbortAsync()))
-                let! _ = broken.GotoAsync(address)
-                do! assetRequested.Task.WaitAsync(deadline)
-                use api = new HttpClient()
-                let! response = api.GetAsync(address + "/api/projects")
-                Assert.True(response.IsSuccessStatusCode)
-                do! Assertions.Expect(broken.Locator(".workspace[data-ready='True']")).Not.ToBeVisibleAsync(LocatorAssertionsToBeVisibleOptions(Timeout = 3000.f))
+                do! withContext browser (fun brokenContext -> task {
+                    let! broken = brokenContext.NewPageAsync()
+                    let assetRequested = TaskCompletionSource<unit>()
+                    use! _ = broken.RouteAsync("**/_framework/**", Func<IRoute, Task>(fun route ->
+                        assetRequested.TrySetResult(()) |> ignore
+                        route.AbortAsync()))
+                    let! _ = broken.GotoAsync(address)
+                    do! assetRequested.Task.WaitAsync(deadline)
+                    use api = new HttpClient()
+                    let! response = api.GetAsync(address + "/api/projects")
+                    Assert.True(response.IsSuccessStatusCode)
+                    do! Assertions.Expect(broken.Locator(".workspace[data-ready='True']")).Not.ToBeVisibleAsync(LocatorAssertionsToBeVisibleOptions(Timeout = 3000.f))
+                })
             })
         }).GetAwaiter().GetResult()
     finally
