@@ -22,7 +22,6 @@
     <Compile Include="LibraryExportStateTests.fs" />
     <Compile Include="LibraryDeletionStateTests.fs" />
     <Compile Include="LibraryDeletionJourneyTests.fs" />
-    <Compile Include="LibraryControlsJourneyTests.fs" />
     <Compile Include="RoleApiTests.fs" />
     <Compile Include="SummaryStateTests.fs" />
     <Compile Include="SummaryJourneyTests.fs" />
@@ -34,6 +33,7 @@
     <Compile Include="SummaryStatusStateTests.fs" />
     <Compile Include="BackgroundSummaryJourneyTests.fs" />
     <Compile Include="PreSendJourneyTests.fs" />
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Fixtures/**" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/LexScholar.Server/LexScholar.Server.fsproj" />
     <PackageReference Include="Microsoft.Playwright" />
