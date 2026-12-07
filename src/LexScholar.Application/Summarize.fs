@@ -20,6 +20,7 @@ type ExtractionError =
 type ServiceError =
     | Unreachable
     | ErrorStatus of status: int * message: string option
+    | RateLimited of message: string option
     | Redirected
     | TimedOut
     | UnusableOutput
@@ -54,6 +55,10 @@ let failureDetail (error: ServiceError) : string =
     | ServiceError.ErrorStatus (400, None) ->
         "The summary service rejected the request. Try again."
     | ServiceError.ErrorStatus (_, None) -> "The summary service answered with an error. Try again."
+    | ServiceError.RateLimited (Some message) ->
+        $"The summary service is rate-limiting requests right now: {message} Wait a moment and try again."
+    | ServiceError.RateLimited None ->
+        "The summary service is rate-limiting requests right now. Wait a moment and try again."
     | ServiceError.Unreachable -> "The summary service could not be reached. Try again."
     | ServiceError.TimedOut -> "The summary service took too long to answer. Try again."
     | ServiceError.Redirected -> "The summary service redirected the request, which LexScholar does not follow. Try again."
@@ -193,5 +198,6 @@ let summarizeWithInstruction capabilities maxChunkCharacters pages instruction c
                     return
                         result |> Result.mapError (function
                             | ServiceError.ErrorStatus (status, _) -> ServiceError.ErrorStatus (status, None)
+                            | ServiceError.RateLimited _ -> ServiceError.RateLimited None
                             | error -> error) } }
     summarize capabilities maxChunkCharacters pages cancellation

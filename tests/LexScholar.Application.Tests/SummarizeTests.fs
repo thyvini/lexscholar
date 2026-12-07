@@ -314,3 +314,19 @@ let ``the plan failures are explained in LexScholar's words`` () =
     Assert.Contains("Sign in", signedOut)
     Assert.Contains("plan", noAccess)
     Assert.Equal(3, ([ usage; signedOut; noAccess ] |> List.distinct |> List.length))
+
+[<Fact; Trait("Task", "T002")>]
+let ``RateLimited failure detail explains rate limiting and instructed runs drop service prose`` () =
+    let withMsg = Summarize.failureDetail (Summarize.ServiceError.RateLimited (Some "quota reached"))
+    let withoutMsg = Summarize.failureDetail (Summarize.ServiceError.RateLimited None)
+    Assert.Contains("rate", withMsg, StringComparison.OrdinalIgnoreCase)
+    Assert.Contains("quota reached", withMsg)
+    Assert.Contains("rate", withoutMsg, StringComparison.OrdinalIgnoreCase)
+    Assert.NotEqual<string>(withMsg, withoutMsg)
+
+    let secret = "PRIVATE-FOCUS-T002"
+    let caps = capabilities (Error (Summarize.ServiceError.RateLimited (Some ("Echo: " + secret)))) (List())
+    let actual =
+        Summarize.summarizeWithInstruction caps 12000 pages (Some secret) CancellationToken.None
+        |> fun t -> t.GetAwaiter().GetResult()
+    Assert.Equal(Error (Summarize.SummaryFailure.ServiceFailed (Summarize.ServiceError.RateLimited None)), actual)
