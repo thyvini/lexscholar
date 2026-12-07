@@ -83,7 +83,7 @@ let ``public export downloads a complete local archive with no credentials or se
             SummaryRepository.save host.Root { Project = project; Document = shared }
                 { DocumentId = shared; Points = [{ Text = point; Pages = [1] }]; PagesCovered = [1]
                   UnreadablePages = []; OmittedPoints = 0; GeneratedAt = now; ServiceHost = "local"; Model = "fixture" }
-        File.WriteAllText(Path.Combine(host.Root, "chatgpt-signin.json"), "credential-canary")
+        File.WriteAllText(Path.Combine(host.Root, "summary-provider.json"), "credential-canary")
         File.WriteAllText(Path.Combine(host.Root, "unrelated-settings.json"), "settings-canary")
         do! withLibrary browser host (fun page -> task {
             let external = ResizeArray<string>()

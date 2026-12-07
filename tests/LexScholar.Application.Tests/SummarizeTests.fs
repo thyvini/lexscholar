@@ -29,8 +29,7 @@ let ``instructed failure drops all service text but keeps status and useful erro
         [ for status in [400; 401; 429; 500] do
               yield Summarize.ServiceError.ErrorStatus(status, Some ("Echo: " + secret)),
                     Summarize.ServiceError.ErrorStatus(status, None)
-          for error in [ Summarize.ServiceError.UsageLimitReached; Summarize.ServiceError.SignedOut
-                         Summarize.ServiceError.NoPlanAccess; Summarize.ServiceError.Unreachable
+          for error in [ Summarize.ServiceError.Unreachable
                          Summarize.ServiceError.TimedOut; Summarize.ServiceError.Redirected
                          Summarize.ServiceError.UnusableOutput ] do
               yield error, error ]
@@ -303,17 +302,6 @@ let ``each failure kind is explained distinctly in LexScholar's words`` () =
     Assert.Equal(details.Length, (details |> List.distinct |> List.length))
     for detail in details do
         Assert.Contains("Try again", detail)
-
-[<Fact; Trait("Task", "T006")>]
-let ``the plan failures are explained in LexScholar's words`` () =
-    let usage = Summarize.failureDetail Summarize.ServiceError.UsageLimitReached
-    let signedOut = Summarize.failureDetail Summarize.ServiceError.SignedOut
-    let noAccess = Summarize.failureDetail Summarize.ServiceError.NoPlanAccess
-    Assert.Contains("usage limit", usage)
-    Assert.Contains("ChatGPT settings", usage)
-    Assert.Contains("Sign in", signedOut)
-    Assert.Contains("plan", noAccess)
-    Assert.Equal(3, ([ usage; signedOut; noAccess ] |> List.distinct |> List.length))
 
 [<Fact; Trait("Task", "T002")>]
 let ``RateLimited failure detail explains rate limiting and instructed runs drop service prose`` () =

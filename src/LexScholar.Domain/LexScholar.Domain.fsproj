@@ -7,6 +7,5 @@
     <Compile Include="Documents.fs" />
     <Compile Include="Summaries.fs" />
     <Compile Include="SummaryProvider.fs" />
-    <Compile Include="ChatGptSignIn.fs" />
   </ItemGroup>
 </Project>

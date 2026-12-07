@@ -276,7 +276,7 @@ module Api =
 
     let dismissSummary http project document = dismissSummaryAt false http project document
 
-    let summarize replacement (http: HttpClient) (projectId: Guid) (documentId: Guid) (destination: Summary.Destination option) (confirmed: Summary.Confirmed option) (instruction: string option) (cancellation: Threading.CancellationToken) : Async<Result<Summary.Remote, Summary.Failure>> = async {
+    let summarize replacement (http: HttpClient) (projectId: Guid) (documentId: Guid) (confirmSend: bool) (instruction: string option) (cancellation: Threading.CancellationToken) : Async<Result<Summary.Remote, Summary.Failure>> = async {
         try
             use! tokenResponse = http.GetAsync("api/antiforgery", cancellation) |> Async.AwaitTask
             if not tokenResponse.IsSuccessStatusCode then return Error Summary.RequestFailed
@@ -286,79 +286,99 @@ module Api =
                 let suffix = if replacement then "/regenerate" else ""
                 use request = new HttpRequestMessage(HttpMethod.Post, $"api/projects/{projectId:D}/documents/{documentId:D}/summary{suffix}")
                 request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
-                request.Content <- new StringContent(SummaryStatus.requestBodyWithInstruction destination confirmed instruction, Encoding.UTF8, "application/json")
+                request.Content <- new StringContent(SummaryStatus.requestBodyWithInstruction confirmSend instruction, Encoding.UTF8, "application/json")
                 use! response = http.SendAsync(request, cancellation) |> Async.AwaitTask
                 let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
                 if not response.IsSuccessStatusCode then return Error (SummaryStatus.failureOfBody body)
                 else
-                    // 202, or 200 when the pair already has a summary: the job's state.
                     match SummaryStatus.parseRemote body with
                     | Some remote -> return Ok remote
                     | None -> return Error Summary.RequestFailed
         with _ -> return Error Summary.RequestFailed }
 
-module ChatGptApi =
-    let private json (body: string) = JsonDocument.Parse(body)
+module ProviderApi =
+    let private parsePayload (body: string) : SummaryProvider.Payload =
+        use document = JsonDocument.Parse(body)
+        let root = document.RootElement
+        let presets : SummaryProvider.Preset list =
+            [ for item in root.GetProperty("presets").EnumerateArray() ->
+                { Provider = item.GetProperty("provider").GetString()
+                  Label = item.GetProperty("label").GetString()
+                  Endpoint = item.GetProperty("endpoint").GetString()
+                  DefaultModel = item.GetProperty("defaultModel").GetString()
+                  RequiresApiKey = item.GetProperty("requiresApiKey").GetBoolean()
+                  IsLocal = item.GetProperty("isLocal").GetBoolean() } ]
+        let activeElement = root.GetProperty("active")
+        let active : SummaryProvider.Active option =
+            if activeElement.ValueKind = JsonValueKind.Null then None
+            else
+                Some
+                    { Provider = activeElement.GetProperty("provider").GetString()
+                      Label = activeElement.GetProperty("label").GetString()
+                      Endpoint = activeElement.GetProperty("endpoint").GetString()
+                      Host = activeElement.GetProperty("host").GetString()
+                      Model = activeElement.GetProperty("model").GetString()
+                      IsLocal = activeElement.GetProperty("isLocal").GetBoolean()
+                      HasApiKey = activeElement.GetProperty("hasApiKey").GetBoolean()
+                      Confirmed = activeElement.GetProperty("confirmed").GetBoolean() }
+        { SummaryProvider.Presets = presets; SummaryProvider.Active = active }
 
-    let destinations (http: HttpClient) = async {
+    let fetch (http: HttpClient) : Async<Result<SummaryProvider.Payload, unit>> = async {
         try
-            use! response = http.GetAsync("api/summary/destinations") |> Async.AwaitTask
+            use! response = http.GetAsync("api/summary/provider") |> Async.AwaitTask
             if not response.IsSuccessStatusCode then return Error ()
             else
                 let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
-                use document = json body
-                let root = document.RootElement
-                let chatgpt = root.GetProperty("chatgpt")
-                let account =
-                    if chatgpt.GetProperty("signedIn").GetBoolean() then
-                        let mutable name = Unchecked.defaultof<JsonElement>
-                        let mutable confirmed = Unchecked.defaultof<JsonElement>
-                        Some { ChatGpt.Name = (if chatgpt.TryGetProperty("account", &name) then name.GetString() else "your ChatGPT account")
-                               ChatGpt.Confirmed = chatgpt.TryGetProperty("confirmed", &confirmed) && confirmed.GetBoolean() }
-                    else None
-                return Ok { ChatGpt.Account = account; ChatGpt.WelcomePending = root.GetProperty("welcomePending").GetBoolean() }
+                return Ok (parsePayload body)
         with _ -> return Error () }
 
-    /// Unsafe request with a fresh antiforgery token; the status and body, or None when it could not be sent.
-    let private post (http: HttpClient) (path: string) = async {
+    let private sendUnsafe (http: HttpClient) (method: HttpMethod) (path: string) (content: HttpContent option) = async {
         try
             use! tokenResponse = http.GetAsync("api/antiforgery") |> Async.AwaitTask
             if not tokenResponse.IsSuccessStatusCode then return None
             else
                 let! tokenBody = tokenResponse.Content.ReadAsStringAsync() |> Async.AwaitTask
-                use tokenJson = json tokenBody
-                use request = new HttpRequestMessage(HttpMethod.Post, path)
+                use tokenJson = JsonDocument.Parse(tokenBody)
+                use request = new HttpRequestMessage(method, path)
                 request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
+                content |> Option.iter (fun body -> request.Content <- body)
                 use! response = http.SendAsync(request) |> Async.AwaitTask
                 let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
                 return Some (int response.StatusCode, body)
         with _ -> return None }
 
-    let startSignIn (http: HttpClient) = async {
-        match! post http "api/chatgpt/sign-in" with
+    let save (http: HttpClient) (req: SummaryProvider.SaveRequest) : Async<Result<SummaryProvider.Payload, SummaryProvider.ValidationProblem>> = async {
+        let fields = Collections.Generic.Dictionary<string, obj>()
+        fields["provider"] <- box req.Provider
+        req.Endpoint |> Option.iter (fun ep -> fields["endpoint"] <- box ep)
+        fields["model"] <- box req.Model
+        req.ApiKey |> Option.iter (fun key -> fields["apiKey"] <- box key)
+        if req.ClearApiKey then fields["clearApiKey"] <- box true
+        let json = JsonSerializer.Serialize fields
+        use content = new StringContent(json, Encoding.UTF8, "application/json")
+        match! sendUnsafe http HttpMethod.Put "api/summary/provider" (Some (content :> HttpContent)) with
         | Some (200, body) ->
+            try return Ok (parsePayload body)
+            with _ -> return Error SummaryProvider.RequestFailed
+        | Some (400, body) ->
             try
-                use document = json body
-                return Ok (document.RootElement.GetProperty("authorizationUrl").GetString())
-            with _ -> return Error ChatGpt.RequestFailed
-        | Some (409, _) -> return Error ChatGpt.AlreadySignedIn
-        | _ -> return Error ChatGpt.RequestFailed }
+                use doc = JsonDocument.Parse(body)
+                let mutable reason = Unchecked.defaultof<JsonElement>
+                let value =
+                    if doc.RootElement.TryGetProperty("reason", &reason) && reason.ValueKind = JsonValueKind.String then
+                        Some (reason.GetString())
+                    else None
+                return Error (SummaryProvider.problemOfReason value)
+            with _ -> return Error SummaryProvider.RequestFailed
+        | _ -> return Error SummaryProvider.RequestFailed }
 
-    let signOut (http: HttpClient) = async {
-        match! post http "api/chatgpt/sign-out" with
-        | Some (200, body) ->
-            try
-                use document = json body
-                return Ok (document.RootElement.GetProperty("revoked").GetBoolean())
-            with _ -> return Error ()
+    let remove (http: HttpClient) : Async<Result<unit, unit>> = async {
+        match! sendUnsafe http HttpMethod.Delete "api/summary/provider" None with
+        | Some (status, _) when status >= 200 && status < 300 -> return Ok ()
         | _ -> return Error () }
 
-    let dismissWelcome (http: HttpClient) = async {
-        let! _ = post http "api/chatgpt/welcome/dismiss"
-        return () }
-
-/// The whole page: projects, shared library and the opened document's summary.
-type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; ChatGpt: ChatGpt.Model; Statuses: SummaryStatus.Statuses; ShowLibrary: bool; PendingProjectOpen: bool; Onboarding: bool option }
+/// The whole page: projects, shared library, summary provider setup, and the opened document's summary.
+type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; Statuses: SummaryStatus.Statuses; ShowLibrary: bool; PendingProjectOpen: bool; Onboarding: bool option }
 
 type Msg =
     | FinishOnboarding
@@ -366,7 +386,7 @@ type Msg =
     | ProjectsMsg of Message
     | LibraryMsg of Library.Message
     | SummaryMsg of Summary.Message
-    | ChatGptMsg of ChatGpt.Message
+    | ProviderMsg of SummaryProvider.Message
     | StatusMsg of SummaryStatus.StatusMessage
 
 module private Ui =
@@ -444,17 +464,17 @@ module private Ui =
     let private summaryPollMilliseconds = 2000
 
     let private summaryCommand http (effect: Summary.Effect option) : Cmd<Msg> =
-        let send request projectId documentId destination confirmed instruction =
+        let send request projectId documentId confirmSend instruction =
             Cmd.ofEffect (fun dispatch ->
                 Async.StartImmediate(async {
-                    match! Api.summarize false http projectId documentId destination confirmed instruction Threading.CancellationToken.None with
+                    match! Api.summarize false http projectId documentId confirmSend instruction Threading.CancellationToken.None with
                     | Ok remote -> dispatch (SummaryMsg (Summary.Accepted (request, projectId, documentId, remote)))
                     | Error failure -> dispatch (SummaryMsg (Summary.Responded (request, Error failure))) }))
         match effect with
-        | Some (Summary.RegenerateSummary (request, project, document, feedback)) ->
+        | Some (Summary.RegenerateSummary (request, project, document, feedback, confirmSend)) ->
             Cmd.ofEffect (fun dispatch ->
                 Async.StartImmediate(async {
-                    let! result = Api.summarize true http project document (Some Summary.UsePlan) (Some Summary.ConfirmedPlan) (LexScholar.Domain.SummaryInstruction.normalize feedback) Threading.CancellationToken.None
+                    let! result = Api.summarize true http project document confirmSend (LexScholar.Domain.SummaryInstruction.normalize feedback) Threading.CancellationToken.None
                     dispatch (SummaryMsg (Summary.ReplacementAnswered (request, project, document, result))) }))
         | Some (Summary.FetchReplacement (watch, project, document, delay)) ->
             Cmd.ofEffect (fun dispatch ->
@@ -468,14 +488,13 @@ module private Ui =
                 Async.StartImmediate(async {
                     let! succeeded = Api.dismissSummaryAt true http project document
                     dispatch (SummaryMsg (Summary.ReplacementCancelled (watch, project, document, succeeded))) }))
-        | Some (Summary.Send (request, project, document, destination, confirmed)) ->
-            send request project document destination confirmed None
-        | Some (Summary.SendWithInstruction (request, project, document, destination, confirmed, instruction)) ->
-            send request project document destination confirmed (Some instruction)
+        | Some (Summary.Send (request, project, document, confirmSend)) ->
+            send request project document confirmSend None
+        | Some (Summary.SendWithInstruction (request, project, document, confirmSend, instruction)) ->
+            send request project document confirmSend (Some instruction)
         | Some (Summary.Fetch (watch, projectId, documentId, delay)) ->
             Cmd.ofEffect (fun dispatch ->
                 Async.StartImmediate(async {
-                    // While polling, a failed fetch keeps waiting; the first fetch on return shows nothing then.
                     if delay then do! Async.Sleep summaryPollMilliseconds
                     let! remote = Api.summaryState http projectId documentId
                     let remote = match remote with Ok state -> state | Error () -> (if delay then Some (Summary.RemoteRunning None) else None)
@@ -498,51 +517,48 @@ module private Ui =
                     dispatch (StatusMsg (SummaryStatus.StatusesLoaded (watch, result))) }))
         | None -> Cmd.none
 
-    let chatGptCommand http (navigation: NavigationManager) (effect: ChatGpt.Effect option) : Cmd<Msg> =
-        let toMessage message = ChatGptMsg message
+    let providerCommand http (effect: SummaryProvider.Effect option) : Cmd<Msg> =
+        let toMessage message = ProviderMsg message
         match effect with
-        | Some (ChatGpt.FetchDestinations request) ->
-            Cmd.OfAsync.perform ChatGptApi.destinations http (fun result -> toMessage (ChatGpt.Loaded (request, result)))
-        | Some ChatGpt.StartSignIn -> Cmd.OfAsync.perform ChatGptApi.startSignIn http (ChatGpt.AuthorizationReady >> toMessage)
-        | Some (ChatGpt.Navigate url) ->
-            Cmd.ofEffect (fun _ -> navigation.NavigateTo(url, forceLoad = true))
-        | Some ChatGpt.SendSignOut -> Cmd.OfAsync.perform ChatGptApi.signOut http (ChatGpt.SignedOutResult >> toMessage)
-        | Some ChatGpt.SendDismissWelcome -> Cmd.ofEffect (fun _ -> ChatGptApi.dismissWelcome http |> Async.StartImmediate)
+        | Some (SummaryProvider.FetchProvider request) ->
+            Cmd.OfAsync.perform ProviderApi.fetch http (fun result -> toMessage (SummaryProvider.Loaded (request, result)))
+        | Some (SummaryProvider.SaveProvider request) ->
+            Cmd.OfAsync.perform (ProviderApi.save http) request (SummaryProvider.SavedResult >> toMessage)
+        | Some SummaryProvider.DeleteProvider ->
+            Cmd.OfAsync.perform ProviderApi.remove http (SummaryProvider.RemovedResult >> toMessage)
         | None -> Cmd.none
 
-    let private updateCore http javascript (navigation: NavigationManager) msg state =
+    let private updateCore http javascript msg state =
         match msg with
-        | FinishOnboarding when state.Projects.HasLoaded && state.Projects.Busy.IsNone && state.Library.Busy.IsNone && state.ChatGpt.Status <> ChatGpt.Starting ->
+        | FinishOnboarding when state.Projects.HasLoaded && state.Projects.Busy.IsNone && state.Library.Busy.IsNone && not state.Provider.Busy ->
             { state with Onboarding = Some false }, Cmd.none
         | FinishOnboarding -> state, Cmd.none
         | ShowLibrary ->
             let library, _ = Library.update Library.HideOptions state.Library
             updateLibrary http javascript (Library.DeletionMsg Library.Deletion.Load)
                 { state with ShowLibrary = true; Library = library; PendingProjectOpen = false }
-        | ChatGptMsg message ->
-            let chatGpt, effect = ChatGpt.update message state.ChatGpt
-            { state with ChatGpt = chatGpt }, chatGptCommand http navigation effect
+        | ProviderMsg message ->
+            let provider, effect = SummaryProvider.update message state.Provider
+            { state with Provider = provider }, providerCommand http effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
             { state with Statuses = statuses }, statusCommand http effect
         | SummaryMsg message ->
             let summary, effect = Summary.update message state.Summary
-            // A failure that ended the sign-in reloads the destinations: whether it came as a problem on the POST, or as the
-            // failed state of a background job (the POST's own answer, or a later poll).
             let reload =
                 match message with
-                | Summary.Responded (request, Error failure) when state.Summary.State = Summary.Generating request && Summary.reloadsDestinations failure -> true
+                | Summary.Responded (request, Error failure) when state.Summary.State = Summary.Generating request && Summary.reloadsProvider failure -> true
                 | Summary.Accepted (_, _, _, Summary.RemoteFailed failure)
                 | Summary.Polled (_, Some (Summary.RemoteFailed failure)) ->
-                    summary.State = Summary.Failed failure && state.Summary.State <> summary.State && Summary.reloadsDestinations failure
+                    summary.State = Summary.Failed failure && state.Summary.State <> summary.State && Summary.reloadsProvider failure
                 | Summary.ReplacementAnswered (_, _, _, Error failure)
                 | Summary.ReplacementAnswered (_, _, _, Ok (Summary.RemoteFailed failure))
                 | Summary.ReplacementPolled (_, Some (Summary.RemoteFailed failure)) ->
-                    summary.Replacement = Some (Summary.ReplacementFailed failure) && summary.Replacement <> state.Summary.Replacement && Summary.reloadsDestinations failure
+                    summary.Replacement = Some (Summary.ReplacementFailed failure) && summary.Replacement <> state.Summary.Replacement && Summary.reloadsProvider failure
                 | _ -> false
-            let chatGpt, chatGptEffect = if reload then ChatGpt.update ChatGpt.Load state.ChatGpt else state.ChatGpt, None
-            { state with Summary = summary; ChatGpt = chatGpt },
-            Cmd.batch [ summaryCommand http effect; chatGptCommand http navigation chatGptEffect ]
+            let provider, providerEffect = if reload then SummaryProvider.update SummaryProvider.Load state.Provider else state.Provider, None
+            { state with Summary = summary; Provider = provider },
+            Cmd.batch [ summaryCommand http effect; providerCommand http providerEffect ]
         | ProjectsMsg message ->
             let projects, effect = Projects.update message state.Projects
             let onboarding =
@@ -578,27 +594,25 @@ module private Ui =
         | LibraryMsg message -> updateLibrary http javascript message state
 
     /// The summary follows the library's project and open document after every message.
-    let update http javascript navigation msg state =
+    let update http javascript msg state =
         let viewOf (state: State) = state.Library.Project, state.Library.Opened
         let before = viewOf state
-        let state, command = updateCore http javascript navigation msg state
-        // The markers are read again on every project or document view change (AR 4) and once a summary was asked for or
-        // dismissed (its POST or DELETE has been answered) and once a document was removed from the project.
+        let state, command = updateCore http javascript msg state
         let statuses, statusEffect =
             match msg with
-            // A removal from the project deletes the document's stored summary on the server; a POST whose answer failed may still have
-            // started the job.
             | SummaryMsg (Summary.Accepted _ | Summary.Responded _ | Summary.Dismissed _)
+            | ProviderMsg (SummaryProvider.SavedResult (Ok _) | SummaryProvider.RemovedResult (Ok _))
             | LibraryMsg (Library.Removed _)
             | LibraryMsg (Library.DeletionMsg (Library.Deletion.Loaded (_, Ok _, _))) ->
                 SummaryStatus.updateStatuses SummaryStatus.Refresh state.Statuses
             | _ -> SummaryStatus.followView before (viewOf state) state.Statuses
         let state = { state with Statuses = statuses }
         let command = Cmd.batch [ command; statusCommand http statusEffect ]
-        // The summary knows whether the ChatGPT plan is available from the sign-in state.
-        let available =
-            { Summary.Plan = (match state.ChatGpt.Status with ChatGpt.SignedIn _ -> true | _ -> false) }
-        let summary, _ = Summary.update (Summary.DestinationsChanged available) state.Summary
+        let active = SummaryProvider.activeOf state.Provider
+        let available : Summary.Available =
+            { Configured = active.IsSome
+              IsLocal = active |> Option.map (fun a -> a.IsLocal) |> Option.defaultValue false }
+        let summary, _ = Summary.update (Summary.AvailabilityChanged available) state.Summary
         let state = { state with Summary = summary }
         let summary, effects = Summary.followOpened state.Library state.Summary
         { state with Summary = summary }, Cmd.batch [ command; yield! effects |> List.map (Some >> summaryCommand http) ]
@@ -882,23 +896,24 @@ module private Ui =
         | None -> empty ()
 
     let private confirmDialog (document: Library.Document) (target: Summary.ConfirmTarget) replacement dispatch =
+        let title = Texts.providerConfirmTitle target.ProviderLabel
         elt "dialog" {
             attr.id "send-confirmation"
             attr.``class`` "send-dialog"
             "role" => "alertdialog"
-            "aria-label" => Texts.confirmationTitle
+            "aria-label" => title
             "aria-modal" => "true"
             "aria-describedby" => "send-disclosure send-information"
             on.event "cancel" (fun _ -> dispatch Summary.CancelSend)
-            h3 { text Texts.confirmationTitle }
-            let (Summary.Plan account) = target
+            h3 { text title }
             p {
                 attr.id "send-disclosure"
-                text (Texts.confirmationPlan document.FileName document.PageCount account)
-                if replacement then text Texts.feedbackPrivacy
+                text (Texts.providerConfirmBody document.FileName document.PageCount target.ProviderLabel target.ServiceHost target.Model)
+                if replacement then
+                    text Texts.space
+                    text (Texts.providerFeedbackPrivacy target.ProviderLabel target.ServiceHost target.Model)
             }
-            a { attr.href Texts.confirmationHelpUrl; "target" => "_blank"; "rel" => "noopener noreferrer"; text Texts.confirmationHelp }
-            p { attr.id "send-information"; attr.``class`` "send-info"; text Texts.confirmationNote }
+            p { attr.id "send-information"; attr.``class`` "send-info"; text Texts.providerConfirmPrivacyNote }
             div {
                 attr.``class`` "send-actions"
                 button {
@@ -963,83 +978,152 @@ module private Ui =
             }
         }
 
-    /// The sign-in action, branded per OpenAI's guidance: its label, its white logo on a dark button, and its attribute.
-    let private signInButton (disabled: bool) dispatch =
-        button {
-            attr.``type`` "button"
-            attr.``class`` "siwc-button"
-            "data-oai-siwc-button" => ""
-            attr.disabled disabled
-            on.click (fun _ -> dispatch ChatGpt.SignIn)
-            img { attr.src "chatgpt-logo-white.svg"; attr.alt "" }
-            text Texts.signIn
-        }
-
-    /// The account line (or the sign-in action) where she asks for a summary.
-    let chatGptAccount (model: ChatGpt.Model) dispatch =
-        cond model.Status <| function
-            | ChatGpt.Unknown -> empty ()
-            | ChatGpt.Unavailable ->
-                p {
-                    attr.``class`` "chatgpt-account error"
-                    "role" => "alert"
-                    text Texts.chatGptUnavailable
-                    plainButton Texts.retry (Some "chatgpt-retry") (fun _ -> dispatch ChatGpt.Load)
-                }
-            | ChatGpt.SignedOut -> p { attr.``class`` "chatgpt-account"; text Texts.chatGptSignedOut; signInButton false dispatch }
-            | ChatGpt.Starting -> p { attr.``class`` "chatgpt-account"; "role" => "status"; text Texts.chatGptStarting; signInButton true dispatch }
-            | ChatGpt.SignedIn account ->
-                p {
-                    attr.``class`` "chatgpt-account"
-                    text (Texts.chatGptAccount account.Name)
-                    button {
-                        attr.``type`` "button"
-                        attr.``class`` "chatgpt-sign-out"
-                        attr.disabled model.SigningOut
-                        on.click (fun _ -> dispatch ChatGpt.SignOut)
-                        text Texts.signOut
+    let private providerSetupForm (provider: SummaryProvider.Model) (inlineMode: bool) dispatch =
+        let prefix = if inlineMode then "onboarding-provider" else "provider"
+        div {
+            attr.``class`` "provider-form"
+            cond provider.Status <| function
+                | SummaryProvider.Unavailable ->
+                    p {
+                        attr.``class`` "error"
+                        "role" => "alert"
+                        text Texts.providerLoadFailed
+                        text Texts.space
+                        plainButton Texts.retry None (fun _ -> dispatch SummaryProvider.Load)
                     }
-                }
-
-    let private noticeText = function
-        | ChatGpt.Cancelled -> Texts.signInCancelled
-        | ChatGpt.NoPlanAccess -> Texts.signInNoPlan
-        | ChatGpt.Failed -> Texts.signInFailed
-        | ChatGpt.StartFailed -> Texts.signInStartFailed
-        | ChatGpt.NotRevoked -> Texts.notRevoked
-        | ChatGpt.SignOutFailed -> Texts.signOutFailed
-
-    /// The one-time welcome and the return or sign-out message, at the top of the page.
-    let chatGptBanner (model: ChatGpt.Model) dispatch =
-        concat {
-            cond model.WelcomePending <| function
-                | true ->
-                    section {
-                        attr.``class`` "card chatgpt-welcome"
-                        "role" => "status"
-                        h2 { text Texts.welcomePlan }
-                        p {
-                            text Texts.welcomePlanBody
-                            a { attr.href "https://chatgpt.com/settings/usage"; "target" => "_blank"; "rel" => "noopener noreferrer"; text Texts.manageUsage }
+                | _ ->
+                    form {
+                        on.submit (fun _ -> dispatch SummaryProvider.Submit)
+                        "onsubmit:preventDefault" => true
+                        div {
+                            attr.``class`` "provider-field"
+                            label { "for" => $"{prefix}-select"; text Texts.providerLabel }
+                            select {
+                                attr.id $"{prefix}-select"
+                                attr.disabled provider.Busy
+                                attr.value provider.Draft.Provider
+                                on.change (fun event -> dispatch (SummaryProvider.SelectProvider (string event.Value)))
+                                forEach provider.Presets <| fun preset ->
+                                    option {
+                                        attr.value preset.Provider
+                                        attr.selected (preset.Provider = provider.Draft.Provider)
+                                        text preset.Label
+                                    }
+                                option {
+                                    attr.value "custom"
+                                    attr.selected ("custom" = provider.Draft.Provider)
+                                    text Texts.customProviderLabel
+                                }
+                            }
                         }
-                        plainButton Texts.gotIt (Some "chatgpt-welcome-dismiss") (fun _ -> dispatch ChatGpt.DismissWelcome)
+                        cond (SummaryProvider.showsEndpointField provider) <| function
+                            | true ->
+                                div {
+                                    attr.``class`` "provider-field"
+                                    label { "for" => $"{prefix}-endpoint"; text Texts.providerEndpointLabel }
+                                    input {
+                                        attr.id $"{prefix}-endpoint"
+                                        attr.``type`` "url"
+                                        attr.placeholder Texts.providerEndpointPlaceholder
+                                        attr.disabled provider.Busy
+                                        attr.value provider.Draft.Endpoint
+                                        on.input (fun event -> dispatch (SummaryProvider.EditEndpoint (string event.Value)))
+                                    }
+                                }
+                            | false -> empty ()
+                        div {
+                            attr.``class`` "provider-field"
+                            label { "for" => $"{prefix}-model"; text Texts.providerModelLabel }
+                            input {
+                                attr.id $"{prefix}-model"
+                                attr.``type`` "text"
+                                attr.disabled provider.Busy
+                                attr.value provider.Draft.Model
+                                on.input (fun event -> dispatch (SummaryProvider.EditModel (string event.Value)))
+                            }
+                        }
+                        cond (SummaryProvider.showsApiKeyField provider) <| function
+                            | true ->
+                                div {
+                                    attr.``class`` "provider-field"
+                                    let keyLabel = if SummaryProvider.requiresApiKey provider then Texts.providerApiKeyLabel else Texts.providerApiKeyOptionalLabel
+                                    label { "for" => $"{prefix}-api-key"; text keyLabel }
+                                    input {
+                                        attr.id $"{prefix}-api-key"
+                                        attr.``type`` "password"
+                                        "autocomplete" => "off"
+                                        attr.disabled (provider.Busy || provider.Draft.ClearApiKey)
+                                        attr.value provider.Draft.ApiKey
+                                        on.input (fun event -> dispatch (SummaryProvider.EditApiKey (string event.Value)))
+                                    }
+                                    cond (SummaryProvider.retainsExistingKey provider) <| function
+                                        | true -> small { text Texts.providerApiKeySavedHint }
+                                        | false -> empty ()
+                                    cond (SummaryProvider.canClearApiKey provider) <| function
+                                        | true ->
+                                            label {
+                                                attr.``class`` "provider-clear-key"
+                                                input {
+                                                    attr.``type`` "checkbox"
+                                                    attr.``checked`` provider.Draft.ClearApiKey
+                                                    attr.disabled provider.Busy
+                                                    on.change (fun event -> dispatch (SummaryProvider.ToggleClearApiKey (event.Value :?> bool)))
+                                                }
+                                                text Texts.providerClearApiKey
+                                            }
+                                        | false -> empty ()
+                                }
+                            | false ->
+                                p { attr.``class`` "muted"; text Texts.providerOllamaNoKey }
+                        cond provider.Notice <| function
+                            | Some (SummaryProvider.ValidationFailed _ as notice)
+                            | Some (SummaryProvider.RemoveFailed as notice) ->
+                                p { attr.``class`` "error"; "role" => "alert"; text (FailureTexts.providerNotice notice) }
+                            | _ -> empty ()
+                        div {
+                            attr.``class`` "provider-actions"
+                            button {
+                                attr.``type`` "submit"
+                                attr.``class`` "summary-primary"
+                                attr.disabled provider.Busy
+                                text (if provider.Busy then Texts.providerSaving else Texts.providerSave)
+                            }
+                            cond (SummaryProvider.isConfigured provider) <| function
+                                | true ->
+                                    button {
+                                        attr.``type`` "button"
+                                        attr.disabled provider.Busy
+                                        on.click (fun _ -> dispatch SummaryProvider.Remove)
+                                        text (if provider.Busy then Texts.providerRemoving else Texts.providerRemove)
+                                    }
+                                | false -> empty ()
+                            cond (not inlineMode) <| function
+                                | true ->
+                                    button {
+                                        attr.``type`` "button"
+                                        attr.disabled provider.Busy
+                                        on.click (fun _ -> dispatch SummaryProvider.ClosePanel)
+                                        text Texts.close
+                                    }
+                                | false -> empty ()
+                        }
                     }
-                | false -> empty ()
-            cond model.Notice <| function
-                | Some notice ->
-                    section {
-                        attr.``class`` "card chatgpt-notice"
-                        "role" => "status"
-                        p { text (noticeText notice) }
-                        plainButton Texts.close (Some "chatgpt-notice-dismiss") (fun _ -> dispatch ChatGpt.DismissNotice)
-                    }
-                | None -> empty ()
         }
 
-    let private usageLink (caption: string) =
-        a { attr.href "https://chatgpt.com/settings/usage"; "target" => "_blank"; "rel" => "noopener noreferrer"; attr.``class`` "manage-usage"; text caption }
+    let private providerBanner (provider: SummaryProvider.Model) dispatch =
+        cond provider.Notice <| function
+            | Some (SummaryProvider.Saved _ as notice)
+            | Some (SummaryProvider.Removed as notice) when not provider.Open ->
+                section {
+                    attr.``class`` "card provider-notice"
+                    "role" => "status"
+                    p { text (FailureTexts.providerNotice notice) }
+                    plainButton Texts.close None (fun _ -> dispatch SummaryProvider.DismissNotice)
+                }
+            | _ -> empty ()
 
-    let summaryView (document: Library.Document) (summary: Summary.Model) (chatGpt: ChatGpt.Model) dispatch dispatchChatGpt =
+    let summaryView (document: Library.Document) (summary: Summary.Model) (provider: SummaryProvider.Model) dispatch dispatchProvider =
+        let activeProvider = SummaryProvider.activeOf provider
         concat {
             cond summary.State <| function
                 | Summary.Generating _ ->
@@ -1086,32 +1170,35 @@ module private Ui =
                             on.input (fun event -> dispatch (Summary.EditInstruction (string event.Value)))
                         }
                         p { attr.id "summary-instruction-privacy"; attr.``class`` "muted"; text Texts.instructionPrivacy }
-                        if summary.Available.Plan then
-                            div {
-                                attr.``class`` "summary-request-actions"
-                                button {
-                                    attr.``type`` "button"
-                                    attr.id "summary-request"
-                                    attr.``class`` "summary-primary"
-                                    on.click (fun _ -> dispatch Summary.Summarize)
-                                    text Texts.summarize
+                        cond summary.Available.Configured <| function
+                            | true ->
+                                div {
+                                    attr.``class`` "summary-request-actions"
+                                    button {
+                                        attr.``type`` "button"
+                                        attr.id "summary-request"
+                                        attr.``class`` "summary-primary"
+                                        on.click (fun _ -> dispatch Summary.Summarize)
+                                        text Texts.summarize
+                                    }
                                 }
-                            }
+                            | false ->
+                                div {
+                                    attr.``class`` "summary-unconfigured"
+                                    p { attr.``class`` "muted"; text Texts.summaryProviderNotConfigured }
+                                    plainButton Texts.configureSummaryProvider (Some "summary-primary") (fun _ -> dispatchProvider SummaryProvider.OpenPanel)
+                                }
                     }
                 | Summary.Failed failure ->
-                    // Her other destination stays reachable, so a retry is always offered next to the primary action.
                     span {
-                        cond (Summary.offersSignIn failure) <| function
-                            | true -> signInButton (chatGpt.Status <> ChatGpt.SignedOut) dispatchChatGpt
-                            | false -> empty ()
-                        cond (failure = Summary.UsageLimitReached) <| function
-                            | true -> usageLink Texts.manageUsage
+                        cond (Summary.offersSetup failure) <| function
+                            | true -> plainButton Texts.configureSummaryProvider None (fun _ -> dispatchProvider SummaryProvider.OpenPanel)
                             | false -> empty ()
                         text Texts.space
                         button {
                             attr.``type`` "button"
                             attr.``class`` "summary-retry"
-                            attr.disabled (not summary.Available.Plan)
+                            attr.disabled (not summary.Available.Configured)
                             on.click (fun _ -> dispatch Summary.Summarize)
                             text Texts.retry
                         }
@@ -1132,7 +1219,7 @@ module private Ui =
                     section {
                         attr.``class`` "summary-feedback card"
                         cond summary.Replacement <| function
-                            | Some (Summary.AwaitingConsent account) -> confirmDialog document (Summary.Plan account) true dispatch
+                            | Some (Summary.AwaitingConsent target) -> confirmDialog document target true dispatch
                             | Some (Summary.Submitting _ | Summary.Replacing) ->
                                 concat {
                                     p { "role" => "status"; text Texts.replacing; progressText summary.Progress }
@@ -1148,8 +1235,8 @@ module private Ui =
                             | Some (Summary.ReplacementFailed failure) ->
                                 concat {
                                     p { "role" => "alert"; text Texts.replacementFailed; text Texts.space; text (FailureTexts.summary failure) }
-                                    if Summary.offersSignIn failure then signInButton (chatGpt.Status <> ChatGpt.SignedOut) dispatchChatGpt
-                                    if failure = Summary.UsageLimitReached then usageLink Texts.manageUsage
+                                    if Summary.offersSetup failure then
+                                        plainButton Texts.configureSummaryProvider None (fun _ -> dispatchProvider SummaryProvider.OpenPanel)
                                 }
                             | None -> empty ()
                         if (match summary.Replacement with None | Some Summary.Reconciling | Some (Summary.ReplacementFailed _) -> true | _ -> false) then
@@ -1163,22 +1250,26 @@ module private Ui =
                                 attr.value summary.Feedback
                                 on.input (fun event -> dispatch (Summary.EditFeedback (string event.Value)))
                             }
-                            p { attr.id "summary-feedback-privacy"; attr.``class`` "muted"; text Texts.feedbackPrivacy }
+                            let privacyNote =
+                                match activeProvider with
+                                | Some active when active.IsLocal -> Texts.providerLocalFeedbackPrivacy active.Model
+                                | Some active -> Texts.providerFeedbackPrivacy active.Label active.Host active.Model
+                                | None -> Texts.summaryProviderNotConfigured
+                            p { attr.id "summary-feedback-privacy"; attr.``class`` "muted"; text privacyNote }
                             button {
                                 attr.``type`` "button"
                                 attr.id "summary-request"
-                                attr.disabled (not summary.Available.Plan || summary.Replacement = Some Summary.Reconciling || Summary.replacementBusy summary)
+                                attr.disabled (not summary.Available.Configured || summary.Replacement = Some Summary.Reconciling || Summary.replacementBusy summary)
                                 on.click (fun _ ->
-                                    match chatGpt.Status with
-                                    | ChatGpt.SignedIn account -> dispatch (Summary.Regenerate account.Name)
-                                    | _ -> ())
+                                    match activeProvider with
+                                    | Some active when active.IsLocal -> dispatch (Summary.Regenerate None)
+                                    | Some active ->
+                                        dispatch (Summary.Regenerate (Some { ProviderLabel = active.Label; ServiceHost = active.Host; Model = active.Model }))
+                                    | None -> ())
                                 text Texts.regenerate
                             }
                     }
                 | _ -> empty ()
-            cond (match summary.State with Summary.Idle -> summary.Available.Plan | Summary.Shown generated | Summary.ConfirmingDelete generated -> generated.ServiceHost = "ChatGPT plan" | _ -> false) <| function
-                | true -> span { attr.``class`` "summary-using-plan"; text Texts.usingPlan; text Texts.detailSeparator; usageLink Texts.manageUsage }
-                | false -> empty ()
         }
 
     let private projectForm (model: Projects.Model) dispatch =
@@ -1251,17 +1342,17 @@ module private Ui =
                 attr.``class`` "onboarding-step"
                 span { attr.``class`` "step-number"; text "3" }
                 div {
-                    h3 { text Texts.signInForSummaries }
-                    p { text Texts.signInHelp }
+                    h3 { text Texts.configureSummaryForSummaries }
+                    p { text Texts.summaryProviderSetupHelp }
                     div {
-                        attr.``class`` "onboarding-signin"
-                        cond state.ChatGpt.Status <| function
-                            | ChatGpt.SignedOut -> signInButton false (ChatGptMsg >> dispatch)
-                            | ChatGpt.Starting -> signInButton true (ChatGptMsg >> dispatch)
-                            | ChatGpt.SignedIn _ -> p { text Texts.signedIn }
-                            | ChatGpt.Unavailable -> chatGptAccount state.ChatGpt (ChatGptMsg >> dispatch)
-                            | _ -> empty ()
-                        small { text Texts.planRequired }
+                        attr.``class`` "onboarding-provider"
+                        cond (SummaryProvider.activeOf state.Provider) <| function
+                            | Some active ->
+                                p { "role" => "status"; text (Texts.summaryProviderReady active.Label active.Model) }
+                            | None ->
+                                cond (not state.Provider.Presets.IsEmpty || state.Provider.Status = SummaryProvider.Unavailable) <| function
+                                    | true -> providerSetupForm state.Provider true (ProviderMsg >> dispatch)
+                                    | false -> empty ()
                     }
                 }
             }
@@ -1269,7 +1360,7 @@ module private Ui =
                 attr.``class`` "onboarding-actions"
                 button {
                     attr.``type`` "button"
-                    attr.disabled (state.Projects.Busy.IsSome || state.Library.Busy.IsSome || state.ChatGpt.Status = ChatGpt.Starting)
+                    attr.disabled (state.Projects.Busy.IsSome || state.Library.Busy.IsSome || state.Provider.Busy)
                     on.click (fun _ -> dispatch FinishOnboarding)
                     text (if state.Projects.Snapshot.Projects.IsEmpty then Texts.skipOnboarding else Texts.finishOnboarding)
                 }
@@ -1302,35 +1393,38 @@ module private Ui =
                     attr.``class`` "breadcrumb"
                     text (if onboarding then "" else breadcrumb)
                 }
-                cond state.ChatGpt.Status <| function
-                    | ChatGpt.SignedIn account when not onboarding ->
-                        concat {
-                            span { attr.``class`` "signed-in"; text Texts.signedIn }
-                            elt "details" {
-                                elt "summary" { "aria-label" => Texts.account; text Texts.account }
-                                div {
-                                    attr.``class`` "account-panel"
-                                    p { text account.Name }
-                                    button {
-                                        attr.``type`` "button"
-                                        attr.disabled state.ChatGpt.SigningOut
-                                        on.click (fun _ -> dispatch' (ChatGptMsg ChatGpt.SignOut))
-                                        text Texts.signOut
-                                    }
-                                }
+                cond (not onboarding) <| function
+                    | true ->
+                        div {
+                            attr.``class`` "provider-controls"
+                            cond (SummaryProvider.activeOf state.Provider) <| function
+                                | Some active ->
+                                    span { attr.``class`` "provider-status"; text (Texts.summaryProviderConfigured active.Label active.Model) }
+                                | None -> empty ()
+                            button {
+                                attr.``type`` "button"
+                                attr.``class`` "provider-toggle"
+                                "aria-expanded" => (if state.Provider.Open then "true" else "false")
+                                on.click (fun _ ->
+                                    dispatch' (ProviderMsg (if state.Provider.Open then SummaryProvider.ClosePanel else SummaryProvider.OpenPanel)))
+                                text Texts.summaryProviderTitle
                             }
+                            cond state.Provider.Open <| function
+                                | true ->
+                                    section {
+                                        attr.``class`` "provider-panel"
+                                        "role" => "region"
+                                        "aria-label" => Texts.summaryProviderTitle
+                                        providerSetupForm state.Provider false (ProviderMsg >> dispatch')
+                                    }
+                                | false -> empty ()
                         }
-                    | ChatGpt.SignedOut when not onboarding && (state.ShowLibrary || not model.Snapshot.Projects.IsEmpty) && (state.ShowLibrary || opened.IsNone) ->
-                        signInButton false (ChatGptMsg >> dispatch')
-                    | ChatGpt.Starting when not onboarding && (state.ShowLibrary || not model.Snapshot.Projects.IsEmpty) && (state.ShowLibrary || opened.IsNone) ->
-                        signInButton true (ChatGptMsg >> dispatch')
-                    | _ -> empty ()
+                    | false -> empty ()
             }
             cond onboarding <| function
              | true ->
                 main {
                     "data-testid" => "main"
-                    chatGptBanner state.ChatGpt (ChatGptMsg >> dispatch')
                     cond (model.HasLoaded && state.Onboarding.IsSome) <| function
                         | true -> onboardingView state dispatch'
                         | false ->
@@ -1417,7 +1511,7 @@ module private Ui =
                     main {
                         "data-testid" => "main"
                         attr.``class`` "main-column"
-                        chatGptBanner state.ChatGpt (ChatGptMsg >> dispatch')
+                        providerBanner state.Provider (ProviderMsg >> dispatch')
                         cond state.ShowLibrary <| function
                             | true -> libraryView state.Library (LibraryMsg >> dispatch')
                             | false -> empty ()
@@ -1453,8 +1547,7 @@ module private Ui =
                                             span { "aria-hidden" => "true"; text "↗" }
                                         }
                                     }
-                                    chatGptAccount state.ChatGpt (ChatGptMsg >> dispatch')
-                                    summaryView document state.Summary state.ChatGpt (SummaryMsg >> dispatch') (ChatGptMsg >> dispatch')
+                                    summaryView document state.Summary state.Provider (SummaryMsg >> dispatch') (ProviderMsg >> dispatch')
                                 }
                             | None -> empty ()
                     }
@@ -1493,25 +1586,19 @@ type App() =
                 let target = UriBuilder(entryUri)
                 target.Host <- "127.0.0.1"
                 target.Path <- "/index.html"
-                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; ChatGpt = ChatGpt.initial; Statuses = SummaryStatus.initialStatuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = None },
+                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; Statuses = SummaryStatus.initialStatuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = None },
                 Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo(target.Uri.ToString(), forceLoad = true, replace = true))
             else
                 let library, libraryEffect = Library.update Library.LoadLibrary Library.initial
-                // Returning from ChatGPT: read the outcome once, then drop it from the address.
-                let uri = Uri(this.Navigation.Uri)
-                let query = System.Web.HttpUtility.ParseQueryString(uri.Query)
-                let returned = match query.["chatgpt"] with null -> None | value -> Some value
-                if returned.IsSome then this.Navigation.NavigateTo(uri.GetLeftPart(UriPartial.Path), replace = true)
-                let chatGpt, chatGptEffect = ChatGpt.update ChatGpt.Load ChatGpt.initial
+                let provider, providerEffect = SummaryProvider.update SummaryProvider.Load SummaryProvider.initial
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses
-                let chatGpt, _ = ChatGpt.update (ChatGpt.Returned returned) chatGpt
-                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; ChatGpt = chatGpt; Statuses = statuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = remembered },
+                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; Statuses = statuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = remembered },
                 Cmd.batch [ Ui.command http Fetch |> Cmd.map ProjectsMsg
-                            Ui.chatGptCommand http this.Navigation chatGptEffect
+                            Ui.providerCommand http providerEffect
                             Ui.statusCommand http statusEffect
                             libraryEffect |> Option.map (Ui.libraryCommand http this.JavaScript) |> Option.defaultValue Cmd.none ]
         let update msg state =
-            let next, command = Ui.update http this.JavaScript this.Navigation msg state
+            let next, command = Ui.update http this.JavaScript msg state
             if next.Onboarding <> state.Onboarding then
                 try
                     js.InvokeVoid("sessionStorage.setItem", [| box "lexscholar.onboarding"; box (if next.Onboarding = Some true then "active" else "finished") |])

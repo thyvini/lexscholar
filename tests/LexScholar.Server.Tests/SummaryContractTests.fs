@@ -28,13 +28,13 @@ let private requestSummary (client: HttpClient) (body: string) =
     response.StatusCode, text
 
 [<Fact; Trait("Task", "T001")>]
-let ``without a ChatGPT sign-in the endpoint answers 503 chatgpt_signed_out`` () =
+let ``without a configured provider the endpoint answers 503 summary_not_configured`` () =
     use harness = TestHarness.Start()
     let status, text = requestSummary harness.Client """{"confirmSend":false}"""
     Assert.Equal(HttpStatusCode.ServiceUnavailable, status)
     use json = JsonDocument.Parse(text)
     let problem = json.RootElement
-    Assert.Equal("chatgpt_signed_out", problem.GetProperty("code").GetString())
+    Assert.Equal("summary_not_configured", problem.GetProperty("code").GetString())
 
 let private fixture name = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "summary", name))
 
@@ -77,7 +77,7 @@ let private summarize (client: HttpClient) (project: Guid) (document: Guid) =
     send client HttpMethod.Post $"/api/projects/{project}/documents/{document}/summary"
         (Some (new StringContent("""{"confirmSend":false}""", Encoding.UTF8, "application/json")))
 
-let private responses (fake: FakeOpenAi) = fake.RequestsTo("api.openai.com", "/v1/responses")
+let private responses (fake: FakeChatService) = fake.Requests
 
 [<Theory; Trait("Task", "T023")>]
 [<InlineData("\"instruction\":123")>]
@@ -85,9 +85,9 @@ let private responses (fake: FakeOpenAi) = fake.RequestsTo("api.openai.com", "/v
 [<InlineData("\"instruction\":\"too-long\"")>]
 [<InlineData("\"instruction\":\"oversized\"")>]
 let ``invalid instruction never silently starts an uninstructed summary`` (field: string) =
-    use fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[{"text":"A","pages":[1]}]}""")
+    use fake = new FakeChatService(ChatScript.Reply """{"points":[{"text":"A","pages":[1]}]}""")
     use harness = TestHarness.Start(summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client "article-en.pdf"
     associate harness.Client project document
@@ -105,13 +105,13 @@ let ``invalid instruction never silently starts an uninstructed summary`` (field
 [<InlineData(true)>]
 let ``regeneration preserves the saved row while running and cancel or shutdown keeps it across restart`` cancel =
     use workspace = TemporaryWorkspace.Create()
-    let fake = new FakeOpenAi(ResponsesScript.WaitUntilCancelled)
+    let fake = new FakeChatService(ChatScript.WaitUntilCancelled)
     let mutable saved = None
     let mutable path = ""
     let mutable key = Unchecked.defaultof<LexScholar.Domain.SummaryKey>
     do
         use harness = TestHarness.Start(workspace = workspace, summaryHandler = fake)
-        SummaryJobsAccess.seedSignedIn harness.Root
+        SummaryJobsAccess.seedProvider harness.Root
         let project = seedProject harness.Root
         let document = import harness.Client "article-en.pdf"
         associate harness.Client project document
@@ -147,12 +147,12 @@ let ``regeneration preserves the saved row while running and cancel or shutdown 
 [<InlineData(true)>]
 let ``replacement failure preserves SQLite content and success replaces it across restart`` success =
     use workspace = TemporaryWorkspace.Create()
-    let fake = new FakeOpenAi(if success then ResponsesScript.Completed """{"points":[{"text":"Replacement","pages":[1]}]}""" else ResponsesScript.UnstructuredStatus 500)
+    let fake = new FakeChatService(if success then ChatScript.Reply """{"points":[{"text":"Replacement","pages":[1]}]}""" else ChatScript.Status 500)
     let mutable key = Unchecked.defaultof<LexScholar.Domain.SummaryKey>
     let mutable expected = None
     do
         use harness = TestHarness.Start(workspace = workspace, summaryHandler = fake)
-        SummaryJobsAccess.seedSignedIn harness.Root
+        SummaryJobsAccess.seedProvider harness.Root
         let project = seedProject harness.Root
         let document = import harness.Client "article-en.pdf"
         associate harness.Client project document
@@ -180,18 +180,18 @@ let ``replacement failure preserves SQLite content and success replaces it acros
     use restarted = TestHarness.Start(workspace = workspace)
     Assert.Equal(expected, SummaryRepository.find restarted.Root key)
 
-let private expectProblem (fake: FakeOpenAi) (root: string) status code (actual: HttpStatusCode, text: string) =
+let private expectProblem (fake: FakeChatService) (root: string) status code (actual: HttpStatusCode, text: string) =
     Assert.Equal(status, actual)
     use json = JsonDocument.Parse(text)
     Assert.Equal(code, json.RootElement.GetProperty("code").GetString())
     Assert.DoesNotContain(root, text)
     Assert.Empty(fake.Requests)
 
-/// Runs `action` with a started host, a signed-in plan, an associated fixture document and the fake service.
-let private withDocument fixtureName (action: TestHarness -> FakeOpenAi -> Guid -> Guid -> unit) =
-    let fake = new FakeOpenAi(ResponsesScript.UnstructuredStatus 500)
+/// Runs `action` with a started host, a configured provider, an associated fixture document and the fake service.
+let private withDocument fixtureName (action: TestHarness -> FakeChatService -> Guid -> Guid -> unit) =
+    let fake = new FakeChatService(ChatScript.Status 500)
     use harness = TestHarness.Start(summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client fixtureName
     associate harness.Client project document
@@ -199,9 +199,9 @@ let private withDocument fixtureName (action: TestHarness -> FakeOpenAi -> Guid 
 
 [<Fact; Trait("Task", "T002")>]
 let ``a document that is not associated with the project is 404 not_found`` () =
-    let fake = new FakeOpenAi(ResponsesScript.UnstructuredStatus 500)
+    let fake = new FakeChatService(ChatScript.Status 500)
     use harness = TestHarness.Start(summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client "article-en.pdf"
     expectProblem fake harness.Root HttpStatusCode.NotFound "not_found" (summarize harness.Client project document)
@@ -209,9 +209,9 @@ let ``a document that is not associated with the project is 404 not_found`` () =
 
 [<Fact; Trait("Task", "T002")>]
 let ``an unknown document is 404 document_not_found`` () =
-    let fake = new FakeOpenAi(ResponsesScript.UnstructuredStatus 500)
+    let fake = new FakeChatService(ChatScript.Status 500)
     use harness = TestHarness.Start(summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     expectProblem fake harness.Root HttpStatusCode.NotFound "document_not_found" (summarize harness.Client project (Guid.NewGuid()))
 
@@ -243,9 +243,9 @@ let settledState (harness: TestHarness) (project: Guid) (document: Guid) (postSt
 
 [<Fact; Trait("Task", "T023")>]
 let ``optional commentary travels as user input without replacing language format or citation rules`` () =
-    use fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[{"text":"A","pages":[1]},{"text":"invented","pages":[999]}]}""")
+    use fake = new FakeChatService(ChatScript.Reply """{"points":[{"text":"A","pages":[1]},{"text":"invented","pages":[999]}]}""")
     use harness = TestHarness.Start(summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client "article-en.pdf"
     associate harness.Client project document
@@ -257,23 +257,23 @@ let ``optional commentary travels as user input without replacing language forma
         |> settledState harness project document
     Assert.Equal(HttpStatusCode.Accepted, status)
     use outgoing = JsonDocument.Parse((Assert.Single(responses fake)).Body)
-    let input = outgoing.RootElement.GetProperty("input")
-    Assert.Equal(2, input.GetArrayLength())
-    Assert.Equal("user", input.[1].GetProperty("role").GetString())
-    Assert.Contains(instruction, input.[1].GetProperty("content").GetString())
-    let system = outgoing.RootElement.GetProperty("instructions").GetString()
+    let messages = outgoing.RootElement.GetProperty("messages")
+    Assert.Equal(3, messages.GetArrayLength())
+    let system = messages.[0].GetProperty("content").GetString()
     Assert.DoesNotContain(instruction, system)
     Assert.Contains("Brazilian Portuguese", system)
     Assert.Contains("JSON", system)
+    Assert.Equal("user", messages.[2].GetProperty("role").GetString())
+    Assert.Contains(instruction, messages.[2].GetProperty("content").GetString())
     use result = JsonDocument.Parse(state)
     Assert.Equal(1, result.RootElement.GetProperty("summary").GetProperty("points").GetArrayLength())
     Assert.DoesNotContain(instruction, state)
 
 [<Theory; Trait("Task", "T023"); InlineData(false); InlineData(true)>]
 let ``blank stays default and the maximum escaped Unicode instruction is accepted`` maximum =
-    use fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[{"text":"A","pages":[1]}]}""")
+    use fake = new FakeChatService(ChatScript.Reply """{"points":[{"text":"A","pages":[1]}]}""")
     use harness = TestHarness.Start(summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client "article-en.pdf"
     associate harness.Client project document
@@ -284,9 +284,9 @@ let ``blank stays default and the maximum escaped Unicode instruction is accepte
         |> settledState harness project document
     Assert.Equal(HttpStatusCode.Accepted, status)
     use outgoing = JsonDocument.Parse((Assert.Single(responses fake)).Body)
-    let input = outgoing.RootElement.GetProperty("input")
-    Assert.Equal((if maximum then 2 else 1), input.GetArrayLength())
-    if maximum then Assert.Contains(instruction, input.[1].GetProperty("content").GetString())
+    let messages = outgoing.RootElement.GetProperty("messages")
+    Assert.Equal((if maximum then 3 else 2), messages.GetArrayLength())
+    if maximum then Assert.Contains(instruction, messages.[2].GetProperty("content").GetString())
 
 /// A job state as the F003 event it replaced (`summary` or `failed`), so the same assertions apply.
 let asEvent (state: string) : JsonElement =
@@ -305,11 +305,11 @@ let asEvent (state: string) : JsonElement =
         writer.WriteEndObject())
     JsonDocument.Parse(stream.ToArray()).RootElement.Clone()
 
-/// Runs the endpoint against the fake OpenAI handler; returns the POST's status, the job's final state as one event and the fake.
-let private summarizeWith fixtureName (script: ResponsesScript) =
-    let fake = new FakeOpenAi(script)
+/// Runs the endpoint against the fake chat service; returns the POST's status, the job's final state as one event and the fake.
+let private summarizeWith fixtureName (script: ChatScript) =
+    let fake = new FakeChatService(script)
     use harness = TestHarness.Start(summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client fixtureName
     associate harness.Client project document
@@ -319,7 +319,7 @@ let private summarizeWith fixtureName (script: ResponsesScript) =
 [<Fact; Trait("Task", "T003")>]
 let ``a summary event has the contract shape`` () =
     let answer = """{"points":[{"text":"Main idea","pages":[1,2]}]}"""
-    let status, events, fake, document = summarizeWith "article-en.pdf" (ResponsesScript.Completed answer)
+    let status, events, fake, document = summarizeWith "article-en.pdf" (ChatScript.Reply answer)
     Assert.Equal(HttpStatusCode.Accepted, status)
     let event = Assert.Single(events)
     Assert.Equal("summary", event.GetProperty("type").GetString())
@@ -330,18 +330,18 @@ let ``a summary event has the contract shape`` () =
     Assert.Equal(0, event.GetProperty("omittedPoints").GetInt32())
     Assert.Equal(12, event.GetProperty("pagesCovered").GetArrayLength())
     Assert.Equal(0, event.GetProperty("unreadablePages").GetArrayLength())
-    Assert.Equal("gpt-test", event.GetProperty("model").GetString())
-    Assert.Equal("ChatGPT plan", event.GetProperty("serviceHost").GetString())
+    Assert.Equal("gemini-3.5-flash-lite", event.GetProperty("model").GetString())
+    Assert.Equal("generativelanguage.googleapis.com", event.GetProperty("serviceHost").GetString())
     Assert.True(event.GetProperty("generatedAt").GetDateTimeOffset() > DateTimeOffset.UtcNow.AddMinutes(-5))
     let request = Assert.Single(responses fake)
-    Assert.Equal(Some "Bearer test-access-token", request.Authorization)
+    Assert.Equal(Some "Bearer test-api-key", request.Authorization)
     use body = JsonDocument.Parse(request.Body)
-    Assert.Equal("gpt-test", body.RootElement.GetProperty("model").GetString())
+    Assert.Equal("gemini-3.5-flash-lite", body.RootElement.GetProperty("model").GetString())
 
 [<Fact; Trait("Task", "T003")>]
 let ``citations to unreadable or missing pages are omitted and counted`` () =
     let answer = """{"points":[{"text":"ok","pages":[1,3]},{"text":"gone","pages":[999]},{"text":"blank","pages":[2]},{"text":"mixed","pages":[1,5]}]}"""
-    let _, events, _, _ = summarizeWith "partial.pdf" (ResponsesScript.Completed answer)
+    let _, events, _, _ = summarizeWith "partial.pdf" (ChatScript.Reply answer)
     let event = Assert.Single(events)
     Assert.Equal("summary", event.GetProperty("type").GetString())
     Assert.Equal(1, event.GetProperty("points").GetArrayLength())
@@ -354,7 +354,7 @@ let ``citations to unreadable or missing pages are omitted and counted`` () =
 
 [<Fact; Trait("Task", "T003")>]
 let ``no valid point ends with a not_enough_text failed event`` () =
-    let _, events, _, _ = summarizeWith "article-en.pdf" (ResponsesScript.Completed """{"points":[{"text":"x","pages":[999]}]}""")
+    let _, events, _, _ = summarizeWith "article-en.pdf" (ChatScript.Reply """{"points":[{"text":"x","pages":[999]}]}""")
     let event = Assert.Single(events)
     Assert.Equal("failed", event.GetProperty("type").GetString())
     Assert.Equal("not_enough_text", event.GetProperty("code").GetString())
@@ -365,16 +365,24 @@ let ``no valid point ends with a not_enough_text failed event`` () =
 [<InlineData(400)>]
 [<InlineData(302)>]
 let ``an error status is a service_failed event that never echoes an unstructured service body`` (code: int) =
-    let _, events, _, _ = summarizeWith "article-en.pdf" (ResponsesScript.UnstructuredStatus code)
+    let _, events, _, _ = summarizeWith "article-en.pdf" (ChatScript.Status code)
     let event = Assert.Single(events)
     Assert.Equal("failed", event.GetProperty("type").GetString())
     Assert.Equal("service_failed", event.GetProperty("code").GetString())
     Assert.DoesNotContain("service detail", event.GetRawText())
 
+[<Fact; Trait("Task", "T006")>]
+let ``HTTP 429 ends the summary job fail-fast with code rate_limited`` () =
+    let _, events, fake, _ = summarizeWith "article-en.pdf" (ChatScript.StatusWithBody(429, """{"error":{"message":"Quota exceeded"}}"""))
+    let event = Assert.Single(events)
+    Assert.Equal("failed", event.GetProperty("type").GetString())
+    Assert.Equal("rate_limited", event.GetProperty("code").GetString())
+    Assert.Single(fake.Requests) |> ignore
+
 [<Fact; Trait("Task", "T003")>]
 let ``unparseable output and a response over 1 MB are service_failed`` () =
     for answer in [ "no json at all"; String('x', 1_100_000) ] do
-        let _, events, _, _ = summarizeWith "article-en.pdf" (ResponsesScript.Completed answer)
+        let _, events, _, _ = summarizeWith "article-en.pdf" (ChatScript.Reply answer)
         let event = Assert.Single(events)
         Assert.Equal("service_failed", event.GetProperty("code").GetString())
 
@@ -394,16 +402,13 @@ type private TruncatedBody() =
 
 type private BrokenBodyHandler() =
     inherit HttpMessageHandler()
-    override _.SendAsync(request, _) =
-        if request.RequestUri.AbsolutePath = "/v1/models" then
-            Threading.Tasks.Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK, Content = new StringContent("""{"models":[{"slug":"gpt-test","visibility":"list"}]}""", Encoding.UTF8, "application/json")))
-        else
-            Threading.Tasks.Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK, Content = new TruncatedBody()))
+    override _.SendAsync(_, _) =
+        Threading.Tasks.Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK, Content = new TruncatedBody()))
 
 [<Fact; Trait("Task", "T003")>]
 let ``a response that breaks while its body is read is a service_failed event`` () =
     use harness = TestHarness.Start(summaryHandler = new BrokenBodyHandler())
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client "article-en.pdf"
     associate harness.Client project document
@@ -413,12 +418,10 @@ let ``a response that breaks while its body is read is a service_failed event`` 
 
 [<Fact; Trait("Task", "T006")>]
 let ``a 40-page document is summarized in several calls, then combined, into one summary`` () =
-    // Later map calls cite page 1, which is not in their chunk, so only the first chunk yields a point;
-    // the combine call may cite page 1. The first call answers and the second is held, so the job's progress is visible.
     let reply = """{"points":[{"text":"Main idea","pages":[1]}]}"""
-    let fake = new FakeOpenAi(fun n -> if n = 2 then ResponsesScript.Hold reply else ResponsesScript.Completed reply)
+    let fake = new FakeChatService(fun n -> if n = 2 then ChatScript.Hold reply else ChatScript.Reply reply)
     use harness = TestHarness.Start(summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client "long-40.pdf"
     associate harness.Client project document
@@ -444,7 +447,7 @@ type private FailingHandler(failure: exn) =
 
 let private failedEventFor (handler: HttpMessageHandler) =
     use harness = TestHarness.Start(summaryHandler = handler)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client "article-en.pdf"
     associate harness.Client project document
@@ -467,10 +470,10 @@ let ``an unreachable service and a timeout are service_failed events in their ow
 
 [<Fact; Trait("Task", "T013")>]
 let ``the service's own short error message is shown when it refuses a request`` () =
-    let fake = new FakeOpenAi(ResponsesScript.Status(400, "invalid_request_error"))
-    fake.SummaryErrorMessage <- "Your credit balance is too low to access the API."
+    let body = """{"error":{"message":"Your credit balance is too low to access the API."}}"""
+    let fake = new FakeChatService(ChatScript.StatusWithBody(400, body))
     use harness = TestHarness.Start(summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn harness.Root
+    SummaryJobsAccess.seedProvider harness.Root
     let project = seedProject harness.Root
     let document = import harness.Client "article-en.pdf"
     associate harness.Client project document

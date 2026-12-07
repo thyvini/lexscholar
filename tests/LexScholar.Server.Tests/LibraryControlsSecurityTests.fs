@@ -111,7 +111,7 @@ let ``export and deletion keep secrets local and do not log document contents or
         configure = fun app -> app.Services.GetRequiredService<ILoggerFactory>().AddProvider(lines))
     let document, bytes = seed host.Root
     let secrets = ["PRIVATE-CREDENTIAL-T018"; "PRIVATE-SETTINGS-T018"; host.Root]
-    File.WriteAllText(Path.Combine(host.Root, "chatgpt-signin.json"), secrets.[0])
+    File.WriteAllText(Path.Combine(host.Root, "summary-provider.json"), secrets.[0])
     File.WriteAllText(Path.Combine(host.Root, "appsettings.json"), secrets.[1])
     // TestHarness makes its isolated data root the ASP.NET content root too;
     // the standard startup banner prints that content root. Observe controls,

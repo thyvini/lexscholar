@@ -1,6 +1,6 @@
-/// Summary of a document through the researcher's ChatGPT plan.
-/// Local checks run in contract order, then consent confirmation; only after that
-/// does text leave the local machine.
+/// Summary of a document through the researcher's configured summary provider (F013).
+/// Local checks run in contract order, then off-machine confirmation (for cloud services);
+/// only after that does text leave the local machine.
 module LexScholar.Server.SummaryEndpoints
 
 open System
@@ -27,14 +27,12 @@ let private notAssociated directory projectId documentId =
     | Ok associations -> not (associations |> List.exists (fun (item, _) -> item.DocumentId = documentId))
     | Error _ -> true
 
-/// The `failed` code of a service error (contract: F003's `service_failed` plus the plan's three).
 let private failureCode : Summarize.ServiceError -> string = function
-    | Summarize.ServiceError.UsageLimitReached -> "usage_limit_reached"
-    | Summarize.ServiceError.SignedOut -> "signed_out"
-    | Summarize.ServiceError.NoPlanAccess -> "no_plan_access"
+    | Summarize.ServiceError.RateLimited _ -> "rate_limited"
     | _ -> "service_failed"
 
-let private signedOutDetail = Summarize.failureDetail Summarize.ServiceError.SignedOut
+let private providerChangedDetail =
+    "The summary stopped because the summary provider configuration changed or was removed."
 
 let private summaryLogger (context: HttpContext) =
     context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger "LexScholar.Summary"
@@ -61,13 +59,12 @@ let private stateJson (state: JobState) : obj =
 
 let private stateResult (status: int) (state: JobState) : IResult = Results.Json(stateJson state, statusCode = Nullable status)
 
-/// The job's body (research §1, §3): runs the summary on the job's own token and reports into the registry.
+/// The job's body: runs the summary on the job's own token and reports into the registry.
 /// Nothing here touches the request, which is long gone. A change of state is ignored when the job was replaced or stopped.
-let private runJob (logger: ILogger) (jobs: SummaryJobs) (key: SummaryKey) (job: JobHandle) (ended: Summarize.ServiceError -> Task<unit>) (maxChunkCharacters: int) (complete: Summarize.ChatMessage list -> System.Threading.CancellationToken -> Task<Result<string, Summarize.ServiceError>>) (serviceHost: string) (model: string) (pages: ReadablePages) (instruction: string option) : Task<unit> = task {
+let private runJob (logger: ILogger) (jobs: SummaryJobs) (key: SummaryKey) (job: JobHandle) (maxChunkCharacters: int) (complete: Summarize.ChatMessage list -> System.Threading.CancellationToken -> Task<Result<string, Summarize.ServiceError>>) (serviceHost: string) (model: string) (pages: ReadablePages) (instruction: string option) : Task<unit> = task {
     let capabilities : Summarize.Capabilities =
         { ExtractPages = fun _ -> failwith "pages are extracted by the endpoint"
           Complete = complete
-          // A report after the job was replaced or stopped changes nothing (the registry checks the id).
           Report = fun progress ->
               let progress =
                   match progress with
@@ -79,12 +76,9 @@ let private runJob (logger: ILogger) (jobs: SummaryJobs) (key: SummaryKey) (job:
                           box key.Document, pages.Readable.Length, pages.Unreadable.Length)
     try
         let! result = Summarize.summarizeWithInstruction capabilities maxChunkCharacters pages instruction job.Token
-        // Checked before `ended`, which cancels a plan run's own token: a sign-out that came after the last call still ends
-        // the run, whatever the result, so no service error is reported once she is signed out (FR-007, as F005).
-        // A finished summary is checked by `Complete` itself, inside the registry lock.
-        let signedOut = job.Token.IsCancellationRequested
+        let cancelled = job.Token.IsCancellationRequested
         match result with
-        | Error _ when signedOut -> jobs.Fail(key, job.Id, "signed_out", signedOutDetail, None) |> ignore
+        | Error _ when cancelled -> jobs.Fail(key, job.Id, "provider_changed", providerChangedDetail, None) |> ignore
         | Ok validated ->
             let summary : StoredSummary =
                 { DocumentId = key.Document
@@ -99,17 +93,12 @@ let private runJob (logger: ILogger) (jobs: SummaryJobs) (key: SummaryKey) (job:
         | Error (Summarize.SummaryFailure.NotEnoughText omitted) ->
             jobs.Fail(key, job.Id, "not_enough_text", "The service returned no point with valid citations.", Some omitted) |> ignore
         | Error (Summarize.SummaryFailure.ServiceFailed error) ->
-            // A failure mid-run (usage limit included) never leaves a partial summary.
-            do! ended error
             jobs.Fail(key, job.Id, failureCode error, Summarize.failureDetail error, None) |> ignore
     with
     | :? OperationCanceledException when job.Token.IsCancellationRequested ->
-        // The app is stopping, the job was stopped, or (plan) she signed out: the call was cancelled, nothing more is
-        // sent and nothing is kept (AR 2). The failure only shows when the job is still the current one.
         logger.LogInformation("Summary of document {DocumentId} ended by cancellation", box key.Document)
-        jobs.Fail(key, job.Id, "signed_out", signedOutDetail, None) |> ignore
+        jobs.Fail(key, job.Id, "provider_changed", providerChangedDetail, None) |> ignore
     | error ->
-        // Only the document id and the error type are logged, never text or the service's answer (FR-009, FR-014).
         logger.LogError("Summary of document {DocumentId} failed unexpectedly: {Error}", box key.Document, error.GetType().Name)
         jobs.Fail(key, job.Id, "service_failed", Summarize.failureDetail Summarize.ServiceError.UnusableOutput, None) |> ignore }
 
@@ -126,8 +115,7 @@ let private readBoundedBody (context: HttpContext) (limit: int) : Task<ReadOnlyM
 /// The request body as far as it is understood: anything missing, malformed, oversized or of
 /// another type cannot confirm anything. Invalid instructions and oversized bodies are rejected.
 type private Body =
-    { /// `"confirmSend": true`, the JSON boolean.
-      ConfirmSend: bool
+    { ConfirmSend: bool
       Instruction: string option
       InvalidInstruction: bool }
 
@@ -151,7 +139,6 @@ let private parseBody (root: JsonElement) : Body =
       InvalidInstruction = invalid }
 
 let private readBody (context: HttpContext) : Task<Body> = task {
-    // Covers 2000 UTF-16 characters even when JSON escapes every character.
     match! readBoundedBody context 16384 with
     | None -> return { emptyBody with InvalidInstruction = true }
     | Some body ->
@@ -178,29 +165,28 @@ let private readabilityProblem : NoTextReason -> IResult = function
         problem 422 "not_enough_text" "The document has too little text"
             "The readable text is too short to summarize. Nothing was sent."
 
-let private chatgptConfirmationRequired (account: string) : IResult =
+let private confirmationRequired (status: SummaryProviderStatus) : IResult =
     Results.Problem(
         statusCode = Nullable 409,
         title = "Confirmation needed",
-        detail = "The text of this document and any optional instruction will be sent to your ChatGPT plan. Nothing was sent.",
+        detail = $"Document text and any optional instruction will be sent to {status.Label} ({status.Host}) using model {status.Model}. Nothing was sent.",
         extensions = dict [ "code", box "confirmation_required"
-                            "destination", box "chatgpt"
-                            "account", box account ])
+                            "providerLabel", box status.Label
+                            "serviceHost", box status.Host
+                            "model", box status.Model ])
 
-let private chatgptSignedOut () =
-    problem 503 "chatgpt_signed_out" "Not signed in to ChatGPT" "Sign in with ChatGPT to summarize with your plan. Nothing was sent."
+let private notConfigured () =
+    problem 503 "summary_not_configured" "Summary service not configured"
+        "Configure a summary provider before summarizing documents. Nothing was sent."
 
-/// Chunk size for the plan: F003's default.
-let private chatgptChunkCharacters = 12_000
+let private defaultChunkCharacters = 12_000
 
-/// The outgoing client for the ChatGPT API and the sign-in service: the injected handler (tests) or a real one.
-let private chatgptClient (injected: HttpMessageHandler) (real: unit -> HttpMessageHandler) =
+let private serviceClient (injected: HttpMessageHandler) (real: unit -> HttpMessageHandler) =
     match injected with
     | null -> new HttpClient(real (), true)
     | handler -> new HttpClient(handler, false)
 
 /// The answer to a `Start`: the new job's state (202), or the one that already exists (200).
-/// Kept callable for deterministic tests of state changes between registration and response construction.
 let startAnswer regenerate (jobs: SummaryJobs) (key: SummaryKey) (outcome: StartOutcome) : IResult =
     match outcome with
     | Started | AlreadyRunning | AlreadyFinished ->
@@ -210,8 +196,6 @@ let startAnswer regenerate (jobs: SummaryJobs) (key: SummaryKey) (outcome: Start
     | NoSavedSummary -> problem 404 "no_summary" "No saved summary to replace" null
     | StartOutcome.Cancelled -> problem 409 "cancelled" "Replacement cancelled" "The saved summary is unchanged."
 
-/// Extraction/vault awaits can outlive another request's admission. Decide rejection against
-/// the current job under the registration lock, with cancellation and association fencing first.
 let private replacementConfirmation (jobs: SummaryJobs) (key: SummaryKey) (admission: System.Threading.CancellationToken) (answer: IResult) =
     jobs.Locked(fun () ->
         if admission.IsCancellationRequested then startAnswer true jobs key StartOutcome.Cancelled
@@ -221,11 +205,7 @@ let private replacementConfirmation (jobs: SummaryJobs) (key: SummaryKey) (admis
             | Some (JobState.Running _ as state) -> stateResult 200 state
             | _ -> answer)
 
-/// The summary through her plan, as a background job. `prepareSend` is the only way to a token: confirmation, refresh
-/// and save happen there under one lock, and nothing is sent before it returns `Prepared`. The job's token source exists
-/// before it and is handed to the registry after, so the run it registers ends with the job and with sign-out (research §2).
-let private summarizeViaPlan regenerate admission (context: HttpContext) (vault: ChatGptAccess.Vault) (jobs: SummaryJobs) (body: Body) projectId documentId (pages: ReadablePages) : Task<IResult> = task {
-    let clock () = DateTimeOffset.UtcNow
+let private summarizeWithProvider regenerate (admission: System.Threading.CancellationToken) (context: HttpContext) (vault: SummaryProviderAccess.Vault) (jobs: SummaryJobs) (body: Body) projectId documentId (pages: ReadablePages) : Task<IResult> = task {
     let logger = summaryLogger context
     let injected = context.RequestServices.GetService<HttpMessageHandler>()
     let stopping = context.RequestServices.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>().ApplicationStopping
@@ -233,95 +213,62 @@ let private summarizeViaPlan regenerate admission (context: HttpContext) (vault:
     let source = System.Threading.CancellationTokenSource.CreateLinkedTokenSource stopping
     let mutable handedOver = false
     try
-        use authHttp = chatgptClient injected (fun () -> OpenAiAuth.createHandler ())
-        use preparation = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, admission)
-        let! prepared = task {
-            try
-                let! ready = ChatGptAccess.prepareSend vault (ChatGptEndpoints.authClient authHttp clock) clock body.ConfirmSend preparation.Token source.Token
-                return Some ready
-            with :? OperationCanceledException when admission.IsCancellationRequested -> return None }
-        match prepared with
-        | None -> return startAnswer regenerate jobs key StartOutcome.Cancelled
-        | Some (ChatGptAccess.AwaitingConfirmation account) ->
-            logger.LogInformation "Summary needs confirmation to use the ChatGPT plan"
-            return chatgptConfirmationRequired account
-        | Some ChatGptAccess.NoSignIn -> return chatgptSignedOut ()
-        // Decided before anything was sent: the job is created already failed, so the client reads it like any other.
-        | Some ChatGptAccess.SignInEnded -> return startAnswer regenerate jobs key (jobs.StartFailed(key, "signed_out", signedOutDetail, regenerate = regenerate, admission = admission))
-        | Some ChatGptAccess.RefreshUnreachable ->
-            return startAnswer regenerate jobs key (jobs.StartFailed(key, "service_failed", "ChatGPT could not be reached to renew your sign-in. Try again.", regenerate = regenerate, admission = admission))
-        | Some (ChatGptAccess.Prepared (credentials, run)) ->
-            // A refusal ends the sign-in (record deleted, other runs cancelled) before the failure is reported.
-            let ended (error: Summarize.ServiceError) : Task<unit> =
-                match error with
-                | Summarize.ServiceError.SignedOut | Summarize.ServiceError.NoPlanAccess -> ChatGptAccess.endSignIn vault credentials
-                | _ -> Task.FromResult()
-            let work (job: JobHandle) : Task<unit> = task {
-                use _ = run
-                use client = chatgptClient injected (fun () -> ResponsesApi.createHandler ())
-                try
-                    match! ResponsesApi.listModels client credentials.AccessToken job.Token with
-                    | Error error ->
-                        // Checked before `ended`, which cancels this run's own token.
-                        if job.Token.IsCancellationRequested then
-                            jobs.Fail(key, job.Id, "signed_out", signedOutDetail, None) |> ignore
-                        else
-                            do! ended error
-                            jobs.Fail(key, job.Id, failureCode error, Summarize.failureDetail error, None) |> ignore
-                    | Ok models ->
-                        match ChatGptSignIn.pickModel models with
-                        // A sign-out that came while the list was being read wins over an unusable list.
-                        | None when job.Token.IsCancellationRequested -> jobs.Fail(key, job.Id, "signed_out", signedOutDetail, None) |> ignore
-                        | None -> jobs.Fail(key, job.Id, "service_failed", Summarize.failureDetail Summarize.ServiceError.UnusableOutput, None) |> ignore
-                        | Some model ->
-                            let settings : ResponsesApi.Settings = { Model = model; AccessToken = credentials.AccessToken }
-                            do! runJob logger jobs key job ended chatgptChunkCharacters (ResponsesApi.complete logger client settings) "ChatGPT plan" model pages body.Instruction
-                with
-                | :? OperationCanceledException when job.Token.IsCancellationRequested ->
-                    // Signed out (or stopped) while the model list was requested: nothing was sent.
-                    jobs.Fail(key, job.Id, "signed_out", signedOutDetail, None) |> ignore
-                | error ->
-                    // Anything else (a credential file that cannot be deleted, say) must not leave the job running for good.
-                    // Only the error type is logged, never text or the service's answer (FR-009, FR-014).
-                    logger.LogError("Summary of document {DocumentId} failed unexpectedly: {Error}", box key.Document, error.GetType().Name)
-                    jobs.Fail(key, job.Id, "service_failed", Summarize.failureDetail Summarize.ServiceError.UnusableOutput, None) |> ignore }
-            match jobs.StartWith(key, source, run.Token, work, regenerate = regenerate, admission = admission) with
-            | Started ->
-                handedOver <- true
-                return startAnswer regenerate jobs key Started
-            | refused ->
-                (run :> IDisposable).Dispose()
-                return startAnswer regenerate jobs key refused
+        let! prepared = SummaryProviderAccess.prepareSend vault regenerate body.ConfirmSend source.Token
+        if admission.IsCancellationRequested then
+            match prepared with
+            | SummaryProviderAccess.SendPreparation.Prepared (_, run) -> (run :> IDisposable).Dispose()
+            | _ -> ()
+            return startAnswer regenerate jobs key StartOutcome.Cancelled
+        else
+            match prepared with
+            | SummaryProviderAccess.SendPreparation.NotConfigured ->
+                return if regenerate then replacementConfirmation jobs key admission (notConfigured ()) else notConfigured ()
+            | SummaryProviderAccess.SendPreparation.AwaitingConfirmation status ->
+                logger.LogInformation("Summary needs confirmation for {Host}, model {Model}", status.Host, status.Model)
+                let answer = confirmationRequired status
+                return if regenerate then replacementConfirmation jobs key admission answer else answer
+            | SummaryProviderAccess.SendPreparation.Prepared (config, run) ->
+                let settings : ChatCompletions.Settings =
+                    { Endpoint = config.Endpoint
+                      Model = config.Model
+                      ApiKey = config.ApiKey
+                      Temperature = None
+                      MaxOutputTokens = None }
+                let work (job: JobHandle) : Task<unit> = task {
+                    use _ = run
+                    use client = serviceClient injected (fun () -> ChatCompletions.createHandler config.Endpoint)
+                    do! runJob logger jobs key job defaultChunkCharacters (ChatCompletions.complete logger client settings) config.Endpoint.Host config.Model pages body.Instruction }
+                match jobs.StartWith(key, source, run.Token, work, regenerate = regenerate, admission = admission) with
+                | Started ->
+                    handedOver <- true
+                    return startAnswer regenerate jobs key Started
+                | refused ->
+                    (run :> IDisposable).Dispose()
+                    return startAnswer regenerate jobs key refused
     finally
         if not handedOver then source.Dispose() }
 
-/// The state, stop/dismiss and status routes of F004.
 let private mapBackground (app: WebApplication) (jobs: SummaryJobs) (listStored: unit -> SummaryKey list) =
     let path = "/api/projects/{projectId:guid}/documents/{documentId:guid}/summary"
     app.MapGet(path, Func<Guid, Guid, IResult>(fun projectId documentId ->
         match jobs.State({ Project = projectId; Document = documentId }, includeReplacement = false) with
         | Some state -> stateResult 200 state
         | None -> problem 404 "no_summary" "No summary" "Nothing is running, finished or failed for this document in this project.")) |> ignore
-    // Replacement-aware callers must opt in; the legacy client must never mistake replacement progress/failure
-    // for an ordinary job whose Stop/Close sends destructive DELETE.
     app.MapGet(path + "/regenerate", Func<Guid, Guid, IResult>(fun projectId documentId ->
         match jobs.State { Project = projectId; Document = documentId } with
         | Some state -> stateResult 200 state
         | None -> problem 404 "no_summary" "No summary" null)) |> ignore
-    // Stops a running summary, or dismisses a finished or failed one (and deletes the stored one); idempotent.
     app.MapDelete(path, Func<Guid, Guid, IResult>(fun projectId documentId ->
         jobs.Stop { Project = projectId; Document = documentId }
         Results.NoContent())) |> ignore
     app.MapPost(path + "/cancel", Func<Guid, Guid, IResult>(fun projectId documentId ->
         jobs.Cancel { Project = projectId; Document = documentId }
         Results.NoContent())) |> ignore
-    // The durable version is independently readable while the replacement operation runs or has failed.
     app.MapGet(path + "/saved", Func<Guid, Guid, IResult>(fun projectId documentId ->
         jobs.Locked(fun () ->
             match jobs.Capabilities.Find { Project = projectId; Document = documentId } with
             | Some summary -> stateResult 200 (JobState.Finished summary)
             | None -> problem 404 "no_summary" "No saved summary" null))) |> ignore
-    // One entry per pair with a running, finished or failed summary, for the list markers.
     app.MapGet("/api/summaries", Func<IResult>(fun () ->
         let statusName (status: SummaryStatus) =
             match status with
@@ -333,10 +280,9 @@ let private mapBackground (app: WebApplication) (jobs: SummaryJobs) (listStored:
             |> List.map (fun (key, status) -> {| projectId = key.Project; documentId = key.Document; status = statusName status |})
         Results.Json entries)) |> ignore
 
-let map (app: WebApplication) (configuration: WorkspaceConfiguration) (vault: ChatGptAccess.Vault) (jobs: SummaryJobs) =
+let map (app: WebApplication) (configuration: WorkspaceConfiguration) (vault: SummaryProviderAccess.Vault) (jobs: SummaryJobs) =
     let directory = configuration.DataDirectory
     mapBackground app jobs (fun () -> SummaryRepository.listKeys directory)
-    // Published so tests can wait for a job to end (a handshake instead of polling).
     (app :> IApplicationBuilder).Properties["LexScholar.SummaryJobs"] <- box jobs
     let mapRequest regenerate path =
       app.MapPost(path,
@@ -346,9 +292,6 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) (vault: Ch
         use _ = lease
         use preparation = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, admission)
         let! body = readBody context
-        // One summary per document in a project (FR-011): a running or finished (stored included) summary for a pair that is
-        // still in the project answers with its state before any destination, confirmation or sign-in check, since nothing
-        // new is sent. A failed one is not returned: asking again replaces it, through the checks below.
         let existing =
             match jobs.State(key, includeReplacement = regenerate) with
             | Some (JobState.Running _ as state) when not (notAssociated directory projectId documentId) -> Some state
@@ -360,11 +303,11 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) (vault: Ch
         | Some state -> return stateResult 200 state
         | None when admission.IsCancellationRequested -> return startAnswer regenerate jobs key StartOutcome.Cancelled
         | None ->
-            let! record = vault.Read()
+            let! status = SummaryProviderAccess.getStatus vault
             if admission.IsCancellationRequested then
                 return startAnswer regenerate jobs key StartOutcome.Cancelled
-            elif record.IsNone then
-                return chatgptSignedOut ()
+            elif status.IsNone then
+                return notConfigured ()
             elif notAssociated directory projectId documentId then
                 if LibraryRepository.list directory |> List.exists (fun document -> document.Id = documentId) then
                     return problem 404 "not_found" "Association not found" null
@@ -374,8 +317,6 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) (vault: Ch
                 let extract =
                     let capability = context.RequestServices.GetService<PageExtraction>()
                     if isNull (box capability) then PdfText.extractPages directory else capability.Extract
-                // Cancellation is advisory for extraction; the admission token
-                // is checked again even when an adapter ignores cancellation.
                 let! extracted = task {
                     try return! extract documentId preparation.Token
                     with :? OperationCanceledException when admission.IsCancellationRequested ->
@@ -387,18 +328,7 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) (vault: Ch
                     match Summaries.readability pages with
                     | Error failure -> return readabilityProblem failure
                     | Ok readable ->
-                        if regenerate && not body.ConfirmSend then
-                            // Account-level consent may authorize ordinary sends, never a new replacement.
-                            // Read only: do not refresh credentials, list models or start a job before fresh consent.
-                            let! currentRecord = vault.Read()
-                            if admission.IsCancellationRequested then
-                                return startAnswer regenerate jobs key StartOutcome.Cancelled
-                            else
-                                let answer = currentRecord |> Option.map (fun credentials -> chatgptConfirmationRequired credentials.Account)
-                                                           |> Option.defaultWith chatgptSignedOut
-                                return replacementConfirmation jobs key admission answer
-                        else
-                            return! summarizeViaPlan regenerate admission context vault jobs body projectId documentId readable })) |> ignore
+                        return! summarizeWithProvider regenerate admission context vault jobs body projectId documentId readable })) |> ignore
     let path = "/api/projects/{projectId:guid}/documents/{documentId:guid}/summary"
     mapRequest false path
     mapRequest true (path + "/regenerate")

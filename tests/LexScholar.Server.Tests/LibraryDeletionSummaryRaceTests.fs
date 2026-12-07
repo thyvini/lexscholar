@@ -11,7 +11,7 @@ open LexScholar.Server
 open Microsoft.AspNetCore.Builder
 open Microsoft.EntityFrameworkCore
 open Xunit
-open ChatGptContractTests
+open ServerTestHelpers
 
 let private wait (work: Task) = work.WaitAsync(TimeSpan.FromSeconds 20.).GetAwaiter().GetResult()
 let private result (work: Task<'a>) = work.WaitAsync(TimeSpan.FromSeconds 20.).GetAwaiter().GetResult()
@@ -54,9 +54,9 @@ let ``intent fences extraction preparations even when extractor ignores cancella
             entered.TrySetResult() |> ignore
             do! release.Task.WaitAsync(TimeSpan.FromSeconds 20.)
             return Ok [{ Number = 1; Text = String.replicate 100 "source text " }] } }
-    use fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[{"text":"New","pages":[1]}]}""")
+    use fake = new FakeChatService(ChatScript.Reply """{"points":[{"text":"New","pages":[1]}]}""")
     use h = TestHarness.Start(configure = configure, summaryHandler = fake, summaryExtraction = extraction)
-    SummaryJobsAccess.seedSignedIn h.Root
+    SummaryJobsAccess.seedProvider h.Root
     let path = documentPath h
     let key = keyOf path
     let before = if replacement then saved h key else None
@@ -68,21 +68,21 @@ let ``intent fences extraction preparations even when extractor ignores cancella
     finally release.TrySetResult() |> ignore
     let status, _ = result pending
     Assert.False(status = HttpStatusCode.Accepted || status = HttpStatusCode.OK)
-    Assert.Empty (fake.RequestsTo("api.openai.com", "/v1/responses"))
+    Assert.Empty fake.Requests
     Assert.Equal(before, SummaryRepository.find h.Root key)
     Assert.Equal(before |> Option.map JobState.Finished, (registry h).State key)
     // New preparations after intent are fenced too.
     let status, _ = sendJson h (path + "/regenerate") """{"confirmSend":true}"""
     Assert.NotEqual(HttpStatusCode.Accepted, status)
-    Assert.Empty (fake.RequestsTo("api.openai.com", "/v1/responses"))
+    Assert.Empty fake.Requests
 
 [<Theory; Trait("Task", "T011")>]
 [<InlineData(false)>]
 [<InlineData(true)>]
 let ``intent cancels running jobs prevents later chunks and leaves unrelated jobs alone`` replacement =
-    use fake = new FakeOpenAi(ResponsesScript.Hold """{"points":[{"text":"New","pages":[1]}]}""")
+    use fake = new FakeChatService(ChatScript.Hold """{"points":[{"text":"New","pages":[1]}]}""")
     use h = TestHarness.Start(configure = configure, summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn h.Root
+    SummaryJobsAccess.seedProvider h.Root
     let path = documentPathFor h "long-40.pdf"
     let key = keyOf path
     let before = if replacement then saved h key else None
@@ -106,7 +106,7 @@ let ``intent cancels running jobs prevents later chunks and leaves unrelated job
         Assert.Equal(before |> Option.map JobState.Finished, (registry h).State key)
         wait fake.Cancelled
         wait settled
-        Assert.Single (fake.RequestsTo("api.openai.com", "/v1/responses")) |> ignore
+        Assert.Single fake.Requests |> ignore
         Assert.Equal(before, SummaryRepository.find h.Root key)
     finally
         unrelatedRelease.TrySetResult() |> ignore
@@ -115,9 +115,9 @@ let ``intent cancels running jobs prevents later chunks and leaves unrelated job
 
 [<Fact; Trait("Task", "T011")>]
 let ``completion winning before intent refreshes impact and refused confirmation does not cancel`` () =
-    use fake = new FakeOpenAi(ResponsesScript.Hold """{"points":[{"text":"New","pages":[1]}]}""")
+    use fake = new FakeChatService(ChatScript.Hold """{"points":[{"text":"New","pages":[1]}]}""")
     use h = TestHarness.Start(configure = configure, summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn h.Root
+    SummaryJobsAccess.seedProvider h.Root
     let path = documentPath h
     let key = keyOf path
     let before = preview h key.Document
@@ -138,38 +138,16 @@ let ``completion winning before intent refreshes impact and refused confirmation
 [<Theory; Trait("Task", "T011")>]
 [<InlineData(false)>]
 [<InlineData(true)>]
-let ``intent during credential refresh prevents model and summary sends`` replacement =
-    use fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[{"text":"New","pages":[1]}]}""")
+let ``intent cancels a running provider job without saving or sending again`` replacement =
+    use fake = new FakeChatService(ChatScript.WaitUntilCancelled)
     use h = TestHarness.Start(configure = configure, summaryHandler = fake)
-    let path = documentPath h
-    let key = keyOf path
-    let before = if replacement then saved h key else None
-    fake.ExpiresIn <- 1
-    signInThrough h fake "" |> ignore
-    let release = fake.HoldTokens()
-    let pending = Task.Run(fun () -> sendJson h (path + if replacement then "/regenerate" else "") """{"destination":"chatgpt","confirmSend":true}""")
-    try
-        wait fake.TokenArrived
-        admit h key.Document
-    finally release ()
-    let status, _ = result pending
-    Assert.False(status = HttpStatusCode.Accepted || status = HttpStatusCode.OK)
-    Assert.Equal(before, SummaryRepository.find h.Root key)
-    Assert.DoesNotContain(fake.Requests, fun request -> request.Host = "api.openai.com")
-
-[<Theory; Trait("Task", "T011")>]
-[<InlineData(false)>]
-[<InlineData(true)>]
-let ``intent cancels a running plan job without saving or sending again`` replacement =
-    use fake = new FakeOpenAi(ResponsesScript.WaitUntilCancelled)
-    use h = TestHarness.Start(configure = configure, summaryHandler = fake)
+    SummaryJobsAccess.seedProvider h.Root
     let path = documentPathFor h "long-40.pdf"
     let key = keyOf path
     let before = if replacement then saved h key else None
-    signInThrough h fake "" |> ignore
     let status, _ =
         sendJson h (path + if replacement then "/regenerate" else "")
-            """{"destination":"chatgpt","confirmSend":true}"""
+            """{"confirmSend":true}"""
     Assert.Equal(HttpStatusCode.Accepted, status)
     wait fake.Waiting
     let settled = (registry h).Settled key
@@ -178,7 +156,7 @@ let ``intent cancels a running plan job without saving or sending again`` replac
     wait fake.Cancelled
     wait settled
     Assert.Equal(before, SummaryRepository.find h.Root key)
-    Assert.Single(fake.Requests |> List.filter (fun request -> request.Path = "/v1/responses")) |> ignore
+    Assert.Single(fake.Requests) |> ignore
 
 [<Fact; Trait("Task", "T011")>]
 let ``durable intent fences every project and late callbacks cannot change state or save`` () =
@@ -221,9 +199,9 @@ let ``durable intent fences every project and late callbacks cannot change state
 [<InlineData(false)>]
 [<InlineData(true)>]
 let ``refused or rolled back intent does not cancel running jobs`` persistenceFailure =
-    use fake = new FakeOpenAi(ResponsesScript.Hold """{"points":[{"text":"New","pages":[1]}]}""")
+    use fake = new FakeChatService(ChatScript.Hold """{"points":[{"text":"New","pages":[1]}]}""")
     use h = TestHarness.Start(configure = configure, summaryHandler = fake)
-    SummaryJobsAccess.seedSignedIn h.Root
+    SummaryJobsAccess.seedProvider h.Root
     let path = documentPath h
     let key = keyOf path
     let revision = preview h key.Document
@@ -249,7 +227,7 @@ let ``refused or rolled back intent does not cancel running jobs`` persistenceFa
 [<Fact; Trait("Task", "T011")>]
 let ``preparation fencing preserves ordinary missing document and association responses`` () =
     use h = TestHarness.Start(configure = configure)
-    SummaryJobsAccess.seedSignedIn h.Root
+    SummaryJobsAccess.seedProvider h.Root
     let path = documentPath h
     let key = keyOf path
     let missingDocument, body =

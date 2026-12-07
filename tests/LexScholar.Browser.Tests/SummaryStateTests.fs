@@ -21,7 +21,10 @@ let private generated =
       ServiceHost = "127.0.0.1:9"
       Model = "m" }
 
-let private reading = update (ReaderChanged (Some project, Some document)) { initial with Available = { Plan = true } } |> fst
+let private targetA : ConfirmTarget = { ProviderLabel = "Google Gemini"; ServiceHost = "generativelanguage.googleapis.com"; Model = "gemini-3.5-flash-lite" }
+let private targetB : ConfirmTarget = { ProviderLabel = "OpenAI (GPT)"; ServiceHost = "api.openai.com"; Model = "gpt-5-mini" }
+
+let private reading = update (ReaderChanged (Some project, Some document)) { initial with Available = { Configured = true; IsLocal = false } } |> fst
 
 [<Fact; Trait("Task", "T025")>]
 let ``overlapping cancellation completes each pair independently even when the inactive answer arrives last`` () =
@@ -35,20 +38,20 @@ let ``overlapping cancellation completes each pair independently even when the i
     assertState (Some (FetchReplacement (settledB.Watch, other, document, false))) effect
     let shownB = update (ReplacementPolled (settledB.Watch, Some (RemoteFinished generated))) settledB |> fst
     // Neither A's outstanding fence nor its eventual callback owns B's lifecycle.
-    assertState (Some (AwaitingConsent "B")) (update (Regenerate "B") shownB |> fst).Replacement
+    assertState (Some (AwaitingConsent targetB)) (update (Regenerate (Some targetB)) shownB |> fst).Replacement
     let finished, effect = update (ReplacementCancelled (stoppingA.Watch, project, document, true)) shownB
     assertState None finished.Replacement
     assertState None effect
 
 [<Fact; Trait("Task", "T025")>]
 let ``cancelled in flight submission from A cannot block the active pair B`` () =
-    let confirmingA = { reading with State = Shown generated; Replacement = Some (AwaitingConsent "A") }
+    let confirmingA = { reading with State = Shown generated; Replacement = Some (AwaitingConsent targetA) }
     let submittingA = update ConfirmSend confirmingA |> fst
     let stoppingA = update CancelReplacement submittingA |> fst
     let moved = update (ReaderChanged (Some other, Some document)) stoppingA |> fst
     let shownB = { moved with State = Shown generated }
-    let consentingB, effect = update (Regenerate "B") shownB
-    assertState (Some (AwaitingConsent "B")) consentingB.Replacement
+    let consentingB, effect = update (Regenerate (Some targetB)) shownB
+    assertState (Some (AwaitingConsent targetB)) consentingB.Replacement
     assertState None effect
     let submittingB = update ConfirmSend consentingB |> fst
     let drainedA, effect = update (ReplacementAnswered (submittingA.Request, project, document, Ok (RemoteRunning None))) submittingB
@@ -62,7 +65,7 @@ let ``cancelled in flight submission from A cannot block the active pair B`` () 
 
 [<Fact; Trait("Task", "T025")>]
 let ``ignored legacy results cannot replace consent or an active replacement lifecycle`` () =
-    let states = [ AwaitingConsent "account"; Submitting 7; Replacing; Cancelling; CancellationFailed; ReplacementFailed RequestFailed ]
+    let states = [ AwaitingConsent targetA; Submitting 7; Replacing; Cancelling; CancellationFailed; ReplacementFailed RequestFailed ]
     for replacement in states do
         let shown = { reading with State = Shown generated; Replacement = Some replacement; Watch = 9; Request = 7 }
         let ignored =
@@ -78,7 +81,7 @@ let ``ignored legacy results cannot replace consent or an active replacement lif
 
 [<Theory; InlineData true; InlineData false; Trait("Task", "T025")>]
 let ``uncertain admission after returning hydrates the saved summary before cancellation reconciliation`` succeeded =
-    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent "A") }
+    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent targetA) }
     let sending = update ConfirmSend confirming |> fst
     let away = update (ReaderChanged (Some other, Some document)) sending |> fst
     let back = update (ReaderChanged (Some project, Some document)) away |> fst
@@ -100,13 +103,13 @@ let ``uncertain admission after returning hydrates the saved summary before canc
 
 [<Fact; Trait("Task", "T025")>]
 let ``submitting replacement survives leaving returning and a saved state before the POST answer`` () =
-    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent "account") }
+    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent targetA) }
     let sending = update ConfirmSend confirming |> fst
     let away = update (ReaderChanged (Some other, Some document)) sending |> fst
     let back = update (ReaderChanged (Some project, Some document)) away |> fst
     let restored = update (Polled (back.Watch, Some (RemoteFinished generated))) back |> fst
     // No second consent/request while admission of the first is still outstanding.
-    assertState restored (update (Regenerate "account") restored |> fst)
+    assertState restored (update (Regenerate (Some targetA)) restored |> fst)
     let running, effect = update (ReplacementAnswered (sending.Request, project, document, Ok (RemoteRunning None))) restored
     assertState (Shown generated) running.State
     assertState (Some Replacing) running.Replacement
@@ -120,10 +123,10 @@ let ``failed cancellation reconciles original work before accepting new feedback
     let stopping = update CancelReplacement running |> fst
     let failed, effect = update (ReplacementCancelled (stopping.Watch, project, document, false)) stopping
     Assert.True(match effect with Some (FetchReplacement (_, p, d, false)) -> (p, d) = (project, document) | _ -> false)
-    assertState failed (update (Regenerate "account") failed |> fst)
+    assertState failed (update (Regenerate (Some targetA)) failed |> fst)
     let reconciled = update (ReplacementPolled (failed.Watch, Some (RemoteRunning None))) failed |> fst
     assertState (Some CancellationFailed) reconciled.Replacement
-    assertState reconciled (update (Regenerate "account") reconciled |> fst)
+    assertState reconciled (update (Regenerate (Some targetA)) reconciled |> fst)
 
 [<Fact; Trait("Task", "T025")>]
 let ``successful cancel observes a completion that already atomically replaced the saved version`` () =
@@ -154,11 +157,11 @@ let ``terminal failed replacement permits explicit confirmed deletion of the pre
 
 [<Fact; Trait("Task", "T025")>]
 let ``lost POST response reconciles existing job instead of silently retrying with different feedback`` () =
-    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent "account"); Feedback = "first" }
+    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent targetA); Feedback = "first" }
     let sending = update ConfirmSend confirming |> fst
     let uncertain, effect = update (ReplacementAnswered (sending.Request, project, document, Error RequestFailed)) sending
     Assert.True(match effect with Some (CancelRegeneration (_, _, _)) -> true | _ -> false)
-    assertState uncertain (update (Regenerate "account") uncertain |> fst)
+    assertState uncertain (update (Regenerate (Some targetA)) uncertain |> fst)
     let cancelled = update (ReplacementCancelled (uncertain.Watch, project, document, true)) uncertain |> fst
     let idle = update (ReplacementPolled (cancelled.Watch, Some (RemoteFinished generated))) cancelled |> fst
     assertState "first" idle.Feedback
@@ -173,7 +176,7 @@ let ``discovery of the same durable version never erases feedback typed while lo
 
 [<Fact; Trait("Task", "T025")>]
 let ``returning before saved fetch completes retains the admitted replacement and rejects stale discovery`` () =
-    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent "account") }
+    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent targetA) }
     let sending = update ConfirmSend confirming |> fst
     let away = update (ReaderChanged (Some other, Some document)) sending |> fst
     let back = update (ReaderChanged (Some project, Some document)) away |> fst
@@ -189,7 +192,7 @@ let ``returning before saved fetch completes retains the admitted replacement an
 
 [<Fact; Trait("Task", "T025")>]
 let ``uncertain POST cancellation failure remains fenced across navigation even when discovery finds saved version`` () =
-    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent "account") }
+    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent targetA) }
     let sending = update ConfirmSend confirming |> fst
     let uncertain = update (ReplacementAnswered (sending.Request, project, document, Error RequestFailed)) sending |> fst
     let failed = update (ReplacementCancelled (uncertain.Watch, project, document, false)) uncertain |> fst
@@ -199,26 +202,26 @@ let ``uncertain POST cancellation failure remains fenced across navigation even 
     let discovered = update (ReplacementPolled (saved.Watch, Some (RemoteFinished generated))) saved |> fst
     assertState (Shown generated) discovered.State
     assertState (Some CancellationFailed) discovered.Replacement
-    assertState discovered (update (Regenerate "new feedback") discovered |> fst)
+    assertState discovered (update (Regenerate (Some targetA)) discovered |> fst)
     let cancelling, effect = update CancelReplacement discovered
     assertState (Some (CancelRegeneration (cancelling.Watch, project, document))) effect
     let cancelled = update (ReplacementCancelled (cancelling.Watch, project, document, true)) cancelling |> fst
     let reconciled = update (ReplacementPolled (cancelled.Watch, Some (RemoteFinished generated))) cancelled |> fst
     assertState None reconciled.Replacement
-    assertState (Some (AwaitingConsent "account")) (update (Regenerate "account") reconciled |> fst).Replacement
+    assertState (Some (AwaitingConsent targetA)) (update (Regenerate (Some targetA)) reconciled |> fst).Replacement
 
 [<Fact; Trait("Task", "T025")>]
 let ``replacement keeps old summary through consent running failure and navigation and swaps only on success`` () =
     let shown = { reading with State = Shown generated }
     let draft = update (EditFeedback "Explique os limites") shown |> fst
-    let confirming, effect = update (Regenerate "account") draft
+    let confirming, effect = update (Regenerate (Some targetA)) draft
     assertState None effect
     assertState (Shown generated) confirming.State
     assertState confirming (update (EditFeedback "changed") confirming |> fst)
     let cancelled = update CancelSend confirming |> fst
     assertState draft.Feedback cancelled.Feedback
     let sending, effect = update ConfirmSend confirming
-    assertState (Some (RegenerateSummary (1, project, document, draft.Feedback))) effect
+    assertState (Some (RegenerateSummary (1, project, document, draft.Feedback, true))) effect
     let running, _ = update (ReplacementAnswered (1, project, document, Ok (RemoteRunning None))) sending
     assertState (Shown generated) running.State
     let failed, _ = update (ReplacementPolled (running.Watch, Some (RemoteFailed RequestFailed))) running
@@ -240,7 +243,7 @@ let ``replacement keeps old summary through consent running failure and navigati
 
 [<Fact; Trait("Task", "T025")>]
 let ``replacement cancellation drains an in flight POST without destructive DELETE or a later cancellation of a new job`` () =
-    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent "account") }
+    let confirming = { reading with State = Shown generated; Replacement = Some (AwaitingConsent targetA) }
     let sending, _ = update ConfirmSend confirming
     let stopping, effect = update CancelReplacement sending
     assertState (Some (CancelRegeneration (stopping.Watch, project, document))) effect
@@ -249,7 +252,7 @@ let ``replacement cancellation drains an in flight POST without destructive DELE
     assertState (Some Cancelling) waiting.Replacement
     let drained, effect = update (ReplacementAnswered (sending.Request, project, document, Ok (RemoteRunning None))) waiting
     assertState (Some (CancelRegeneration (stopping.Watch, project, document))) effect
-    assertState drained (update (Regenerate "account") drained |> fst)
+    assertState drained (update (Regenerate (Some targetA)) drained |> fst)
     let stopped, _ = update (ReplacementCancelled (stopping.Watch, project, document, true)) drained
     assertState (Shown generated) stopped.State
     assertState (Some Reconciling) stopped.Replacement
@@ -259,7 +262,7 @@ let ``feedback is bounded and cancel failure leaves old summary without deleting
     let shown = { reading with State = Shown generated }
     assertState shown (update (EditFeedback (String('x', 2001))) shown |> fst)
     let draft = update (EditFeedback "Foco") shown |> fst
-    let confirming = update (Regenerate "account") draft |> fst
+    let confirming = update (Regenerate (Some targetA)) draft |> fst
     let sending = update ConfirmSend confirming |> fst
     let running = update (ReplacementAnswered (sending.Request, project, document, Ok (RemoteRunning None))) sending |> fst
     assertState "" running.Feedback
@@ -274,13 +277,13 @@ let ``feedback is bounded and cancel failure leaves old summary without deleting
 let ``instruction is frozen across consent preserved on cancel and cleared on document change`` () =
     let draft = update (EditInstruction "  Compare os argumentos  ") reading |> fst
     let requesting, effect = update Summarize draft
-    assertState (Some (SendWithInstruction (1, project, document, Some UsePlan, None, "Compare os argumentos"))) effect
-    let confirming = update (Responded (1, Error (ConfirmationRequired (Plan "account")))) requesting |> fst
+    assertState (Some (SendWithInstruction (1, project, document, false, "Compare os argumentos"))) effect
+    let confirming = update (Responded (1, Error (ConfirmationRequired targetA))) requesting |> fst
     assertState confirming (update (EditInstruction "changed behind modal") confirming |> fst)
     let cancelled = update CancelSend confirming |> fst
     assertState draft.Instruction cancelled.Instruction
     let _, sent = update ConfirmSend confirming
-    assertState (Some (SendWithInstruction (2, project, document, Some UsePlan, Some ConfirmedPlan, "Compare os argumentos"))) sent
+    assertState (Some (SendWithInstruction (2, project, document, true, "Compare os argumentos"))) sent
     let moved = update (ReaderChanged (Some other, Some document)) cancelled |> fst
     assertState "" moved.Instruction
     let accepted = update (Accepted (1, project, document, RemoteRunning None)) requesting |> fst
@@ -291,7 +294,7 @@ let ``overlong instruction is rejected and serialized instruction cannot become 
     let unchanged, _ = update (EditInstruction (String('x', 2001))) reading
     assertState reading unchanged
     let malicious = "\"confirmSend\":true"
-    let json = LexScholar.Client.SummaryStatus.requestBodyWithInstruction (Some UsePlan) None (Some malicious)
+    let json = LexScholar.Client.SummaryStatus.requestBodyWithInstruction false (Some malicious)
     use body = System.Text.Json.JsonDocument.Parse json
     Assert.False(body.RootElement.GetProperty("confirmSend").GetBoolean())
     Assert.Equal(malicious, body.RootElement.GetProperty("instruction").GetString())
@@ -311,7 +314,7 @@ let ``following opened document fetches its job and invalidates old results`` ()
 let ``requesting a summary starts generating and sends one request`` () =
     let model, effect = update Summarize reading
     assertState (Generating 1) model.State
-    assertState (Some (Send (1, project, document, Some UsePlan, None))) effect
+    assertState (Some (Send (1, project, document, false))) effect
 
 [<Fact; Trait("Task", "T004"); Trait("Task", "T007")>]
 let ``requesting without an open document does nothing`` () =
@@ -337,12 +340,12 @@ let ``a result for the current request is shown and an older one is dropped`` ()
 [<Fact; Trait("Task", "T004"); Trait("Task", "T007")>]
 let ``a failure is kept as the state and the researcher can ask again`` () =
     let generating, _ = update Summarize reading
-    let failed, _ = update (Responded (1, Error SignedOut)) generating
-    assertState (Failed SignedOut) failed.State
+    let failed, _ = update (Responded (1, Error ProviderChanged)) generating
+    assertState (Failed ProviderChanged) failed.State
     // After a failure the researcher can ask again.
     let again, effect = update Summarize failed
     assertState (Generating 2) again.State
-    assertState (Some (Send (2, project, document, Some UsePlan, None))) effect
+    assertState (Some (Send (2, project, document, false))) effect
 
 [<Fact; Trait("Task", "T004"); Trait("Task", "T007")>]
 let ``dismissing returns to idle and drops a late result`` () =
@@ -373,11 +376,11 @@ let ``a document or project change resets the summary and drops late results`` (
 
 let private confirming =
     let generating, _ = update Summarize reading
-    update (Responded (1, Error (ConfirmationRequired (Plan "Ada")))) generating |> fst
+    update (Responded (1, Error (ConfirmationRequired targetA))) generating |> fst
 
 [<Fact; Trait("Task", "T007")>]
 let ``a confirmation required answer asks the researcher and sends nothing more`` () =
-    assertState (Confirming (Plan "Ada")) confirming.State
+    assertState (Confirming targetA) confirming.State
     let again, effect = update Summarize confirming
     assertState confirming again
     assertState None effect
@@ -386,7 +389,7 @@ let ``a confirmation required answer asks the researcher and sends nothing more`
 let ``confirming repeats the request with the confirmed host and model under a new request number`` () =
     let model, effect = update ConfirmSend confirming
     assertState (Generating 2) model.State
-    assertState (Some (Send (2, project, document, Some UsePlan, Some ConfirmedPlan))) effect
+    assertState (Some (Send (2, project, document, true))) effect
 
 [<Fact; Trait("Task", "T007")>]
 let ``cancelling returns to idle and emits no effect`` () =
@@ -398,7 +401,7 @@ let ``cancelling returns to idle and emits no effect`` () =
     assertState Idle late.State
     assertState None lateEffect
     let _, again = update Summarize model
-    assertState (Some (Send (2, project, document, Some UsePlan, None))) again
+    assertState (Some (Send (2, project, document, false))) again
 
 [<Fact; Trait("Task", "T007")>]
 let ``confirm and cancel do nothing unless a confirmation is open, and a reader change closes it`` () =
@@ -442,7 +445,7 @@ let ``a service failure is kept as the state and offers another try that asks ag
     assertState (Failed (ServiceFailed (Some detail))) failed.State
     let again, effect = update Summarize failed
     assertState (Generating 2) again.State
-    assertState (Some (Send (2, project, document, Some UsePlan, None))) effect
+    assertState (Some (Send (2, project, document, false))) effect
     let late, _ = update (Responded (1, Error (ServiceFailed None))) again
     assertState (Generating 2) late.State
 
@@ -458,79 +461,86 @@ let ``abandoning a request is never shown as a failure, even when its fetch ends
     let lateMoved, _ = update (Responded (1, Error (ServiceFailed None))) moved
     assertState Idle lateMoved.State
 
-// ---- F005 T010: destinations, plan confirmation and the new failures ----
+// ---- F013 T006: provider availability, off-machine confirmation and failures ----
 
-let private planOnly = { Plan = true }
-let private signedOut = { Plan = false }
-let private withAvailable available = update (DestinationsChanged available) reading |> fst
+let private cloudConfigured = { Configured = true; IsLocal = false }
+let private localConfigured = { Configured = true; IsLocal = true }
+let private unconfigured = { Configured = false; IsLocal = false }
+let private withAvailable available = update (AvailabilityChanged available) reading |> fst
 
 [<Fact; Trait("Task", "T007")>]
-let ``signed out sends nothing`` () =
-    let model = withAvailable signedOut
+let ``unconfigured provider sends nothing`` () =
+    let model = withAvailable unconfigured
     let next, effect = update Summarize model
     assertState Idle next.State
     assertState None effect
 
-[<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
-let ``confirming the plan names it, sends the confirmation and keeps the destination`` () =
-    let model = withAvailable planOnly
-    let generating, _ = update Summarize model
-    let asked = update (Responded (1, Error (ConfirmationRequired (Plan "Ada")))) generating |> fst
-    assertState (Confirming (Plan "Ada")) asked.State
-    let confirmed, effect = update ConfirmSend asked
-    assertState (Generating 2) confirmed.State
-    assertState (Some (Send (2, project, document, Some UsePlan, Some ConfirmedPlan))) effect
+[<Fact; Trait("Task", "T006")>]
+let ``local provider regeneration skips off-machine consent and submits immediately`` () =
+    let shown = { withAvailable localConfigured with State = Shown generated }
+    let sending, effect = update (Regenerate None) shown
+    assertState (Some (Submitting 1)) sending.Replacement
+    assertState (Some (RegenerateSummary (1, project, document, "", false))) effect
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
-let ``cancelling the plan confirmation sends nothing`` () =
-    let generating, _ = update Summarize (withAvailable planOnly)
-    let asked = update (Responded (1, Error (ConfirmationRequired (Plan "Ada")))) generating |> fst
+let ``confirming off-machine send names target and repeats with confirmSend true`` () =
+    let model = withAvailable cloudConfigured
+    let generating, _ = update Summarize model
+    let asked = update (Responded (1, Error (ConfirmationRequired targetA))) generating |> fst
+    assertState (Confirming targetA) asked.State
+    let confirmed, effect = update ConfirmSend asked
+    assertState (Generating 2) confirmed.State
+    assertState (Some (Send (2, project, document, true))) effect
+
+[<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
+let ``cancelling off-machine confirmation sends nothing`` () =
+    let generating, _ = update Summarize (withAvailable cloudConfigured)
+    let asked = update (Responded (1, Error (ConfirmationRequired targetA))) generating |> fst
     let cancelled, effect = update CancelSend asked
     assertState Idle cancelled.State
     assertState None effect
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
 let ``each new failure is kept as the state and the researcher can ask again`` () =
-    let generating, _ = update Summarize (withAvailable planOnly)
-    for failure in [ UsageLimitReached; SignedOut; NoPlanAccess ] do
+    let generating, _ = update Summarize (withAvailable cloudConfigured)
+    for failure in [ RateLimited; NotConfigured; ProviderChanged ] do
         let failed, _ = update (Responded (1, Error failure)) generating
         assertState (Failed failure) failed.State
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
-let ``a signed-out failure reloads the destinations and offers sign-in`` () =
-    for failure in [ SignedOut; NoPlanAccess ] do
-        Assert.True(reloadsDestinations failure)
-        Assert.True(offersSignIn failure)
-    Assert.False(reloadsDestinations UsageLimitReached)
-    Assert.False(offersSignIn UsageLimitReached)
+let ``provider missing or changed reloads provider status and offers setup`` () =
+    for failure in [ NotConfigured; ProviderChanged ] do
+        Assert.True(reloadsProvider failure)
+        Assert.True(offersSetup failure)
+    Assert.False(reloadsProvider RateLimited)
+    Assert.False(offersSetup RateLimited)
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
 let ``a job state and a problem map the new failures alike`` () =
     let state code = LexScholar.Client.SummaryStatus.parseRemote $"""{{"status":"failed","code":"{code}"}}"""
-    assertState (Some (RemoteFailed SignedOut)) (state "signed_out")
-    assertState (Some (RemoteFailed UsageLimitReached)) (state "usage_limit_reached")
-    assertState (Some (RemoteFailed NoPlanAccess)) (state "no_plan_access")
+    assertState (Some (RemoteFailed ProviderChanged)) (state "provider_changed")
+    assertState (Some (RemoteFailed RateLimited)) (state "rate_limited")
+    assertState (Some (RemoteFailed NotConfigured)) (state "summary_not_configured")
     let body code = LexScholar.Client.SummaryStatus.failureOfBody $"""{{"code":"{code}"}}"""
-    assertState SignedOut (body "chatgpt_signed_out")
-    assertState (ConfirmationRequired (Plan "Ada"))
-        (LexScholar.Client.SummaryStatus.failureOfBody """{"code":"confirmation_required","destination":"chatgpt","account":"Ada"}""")
+    assertState NotConfigured (body "summary_not_configured")
+    assertState (ConfirmationRequired targetA)
+        (LexScholar.Client.SummaryStatus.failureOfBody """{"code":"confirmation_required","providerLabel":"Google Gemini","serviceHost":"generativelanguage.googleapis.com","model":"gemini-3.5-flash-lite"}""")
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
-let ``the request body carries the destination and the confirmation`` () =
-    let body destination confirmed =
-        use json = System.Text.Json.JsonDocument.Parse(LexScholar.Client.SummaryStatus.requestBodyWithInstruction destination confirmed None)
+let ``the request body carries confirmSend`` () =
+    let body confirmSend =
+        use json = System.Text.Json.JsonDocument.Parse(LexScholar.Client.SummaryStatus.requestBodyWithInstruction confirmSend None)
         json.RootElement.GetRawText()
-    assertState """{"destination":"chatgpt","confirmSend":false}""" (body (Some UsePlan) None)
-    assertState """{"destination":"chatgpt","confirmSend":true}""" (body (Some UsePlan) (Some ConfirmedPlan))
-    assertState """{"confirmSend":false}""" (body None None)
+    assertState """{"confirmSend":false}""" (body false)
+    assertState """{"confirmSend":true}""" (body true)
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
-let ``confirming sends to the plan even if availability changed`` () =
-    let generating, _ = update Summarize (withAvailable planOnly)
-    let asked = update (Responded (1, Error (ConfirmationRequired (Plan "Ada")))) generating |> fst
-    let changed = update (DestinationsChanged signedOut) asked |> fst
+let ``confirming sends even if availability changed`` () =
+    let generating, _ = update Summarize (withAvailable cloudConfigured)
+    let asked = update (Responded (1, Error (ConfirmationRequired targetA))) generating |> fst
+    let changed = update (AvailabilityChanged unconfigured) asked |> fst
     let _, effect = update ConfirmSend changed
-    assertState (Some (Send (2, project, document, Some UsePlan, Some ConfirmedPlan))) effect
+    assertState (Some (Send (2, project, document, true))) effect
 
 // F004 T002: the server owns the summary job; the client follows it by polling.
 
@@ -559,8 +569,8 @@ let ``a job answered while the POST was open is shown, or its failure`` () =
     assertState (Shown generated) discovered.State
     assertState None discovered.Replacement
     assertState None effect
-    let failed, _ = update (Accepted (1, project, document, RemoteFailed UsageLimitReached)) asked
-    assertState (Failed UsageLimitReached) failed.State
+    let failed, _ = update (Accepted (1, project, document, RemoteFailed RateLimited)) asked
+    assertState (Failed RateLimited) failed.State
     let stale, _ = update (Accepted (9, project, document, RemoteFinished generated)) asked
     assertState asked.State stale.State
 
@@ -598,9 +608,9 @@ let ``a fetched state for a document she has left is dropped`` () =
 
 [<Fact; Trait("Task", "T002"); Trait("Task", "T007")>]
 let ``leaving while the POST of a plan summary is in flight does not abort it`` () =
-    let configured, _ = update (DestinationsChanged { Plan = true }) reading
+    let configured, _ = update (AvailabilityChanged cloudConfigured) reading
     let asking, sent = update Summarize configured
-    assertState (Some (Send (1, project, document, Some UsePlan, None))) sent
+    assertState (Some (Send (1, project, document, false))) sent
     let away, cancel = update (ReaderChanged (Some project, Some (Guid.NewGuid()))) asking
     assertState Idle away.State
     assertState None cancel
@@ -669,8 +679,8 @@ let ``returning to a running document shows its progress and keeps polling until
 [<Fact; Trait("Task", "T004"); Trait("Task", "T007")>]
 let ``a failed job clears progress and stops polling, and a response for another document is dropped`` () =
     let running, _ = update (Accepted (1, project, document, RemoteRunning (Some (PagesProcessed (5, 40))))) asked
-    let failed, stop = update (Polled (running.Watch, Some (RemoteFailed UsageLimitReached))) running
-    assertState (Failed UsageLimitReached) failed.State
+    let failed, stop = update (Polled (running.Watch, Some (RemoteFailed RateLimited))) running
+    assertState (Failed RateLimited) failed.State
     assertState None failed.Progress
     assertState None stop
     let moved, _ = update (ReaderChanged (Some project, Some (Guid.NewGuid()))) running
@@ -693,9 +703,9 @@ let ``a running state is read with its pages processed or combining`` () =
 let ``each failed state read from a GET is the failure F003 and F005 showed`` () =
     let read code = LexScholar.Client.SummaryStatus.parseRemote $"""{{"status":"failed","code":"{code}"}}"""
     for code, failure in
-        [ "usage_limit_reached", UsageLimitReached
-          "signed_out", SignedOut
-          "no_plan_access", NoPlanAccess
+        [ "rate_limited", RateLimited
+          "provider_changed", ProviderChanged
+          "summary_not_configured", NotConfigured
           "not_enough_text", NotEnoughText
           "no_text", NoText
           "too_many_pages", TooManyPages ] do
@@ -710,12 +720,12 @@ let ``a failure found on return is shown with its actions, and Summarize asks ag
     let back, _ = update (ReaderChanged (Some project, Some document)) away
     let refreshed, effect = update Refresh back
     let watch = match effect with Some (Fetch (w, _, _, false)) -> w | other -> failwithf "Expected an immediate Fetch, got %A" other
-    let failed, stop = update (Polled (watch, Some (RemoteFailed UsageLimitReached))) refreshed
-    assertState (Failed UsageLimitReached) failed.State
+    let failed, stop = update (Polled (watch, Some (RemoteFailed RateLimited))) refreshed
+    assertState (Failed RateLimited) failed.State
     assertState None stop
-    let signedOut, _ = update (Polled (watch, Some (RemoteFailed SignedOut))) refreshed
-    assertState true (offersSignIn SignedOut && reloadsDestinations SignedOut)
-    assertState (Failed SignedOut) signedOut.State
+    let changed, _ = update (Polled (watch, Some (RemoteFailed ProviderChanged))) refreshed
+    assertState true (offersSetup ProviderChanged && reloadsProvider ProviderChanged)
+    assertState (Failed ProviderChanged) changed.State
     let again, send = update Summarize failed
     assertState true (match again.State, send with Generating _, Some (Send _) -> true | _ -> false)
 
@@ -734,7 +744,7 @@ let ``confirming deletion or closing a failure sends the delete`` () =
     assertState None (snd (update Dismiss reading))
     // An ask in flight is deleted too (T013).
     assertState (Some (DeleteSummary (project, document))) (snd (update Dismiss asked))
-    let confirming, _ = update (Responded (1, Error (ConfirmationRequired (Plan "me")))) asked
+    let confirming, _ = update (Responded (1, Error (ConfirmationRequired targetA))) asked
     assertState None (snd (update Dismiss confirming))
 
 [<Fact; Trait("Task", "T006"); Trait("Task", "T007")>]

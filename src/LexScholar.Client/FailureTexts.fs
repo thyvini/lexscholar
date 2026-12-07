@@ -30,9 +30,9 @@ let summary = function
     | Summary.NoText -> Texts.summaryNoText
     | Summary.NotEnoughText -> Texts.summaryNotEnoughText
     | Summary.TooManyPages -> Texts.summaryTooManyPages
-    | Summary.UsageLimitReached -> Texts.summaryUsageLimit
-    | Summary.SignedOut -> Texts.summarySignedOut
-    | Summary.NoPlanAccess -> Texts.summaryNoPlan
+    | Summary.NotConfigured -> Texts.summaryNotConfigured
+    | Summary.RateLimited -> Texts.summaryRateLimited
+    | Summary.ProviderChanged -> Texts.summaryProviderChanged
     | Summary.ServiceFailed _ | Summary.RequestFailed | Summary.ConfirmationRequired _ -> Texts.genericFailure
 
 let summaryCode = function

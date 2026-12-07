@@ -146,7 +146,7 @@ let ``a plan job's own token is the one handed to its work, and Stop's source re
     finish.SetResult()
 
 [<Fact; Trait("Task", "T003")>]
-let ``Complete with a cancelled effective token ends the job as signed_out and keeps nothing`` () =
+let ``Complete with a cancelled effective token ends the job as provider_changed and keeps nothing`` () =
     let stored = ref None
     let jobs = registry (ref true) stored
     use source = new CancellationTokenSource()
@@ -157,8 +157,8 @@ let ``Complete with a cancelled effective token ends the job as signed_out and k
     run.Cancel()
     Assert.False(jobs.Complete(key, given.Id, summary))
     match jobs.State key with
-    | Some (JobState.Failed ("signed_out", _, None)) -> ()
-    | other -> failwith $"expected failed signed_out, got {other}"
+    | Some (JobState.Failed ("provider_changed", _, None)) -> ()
+    | other -> failwith $"expected failed provider_changed, got {other}"
     Assert.Equal(None, stored.Value)
     finish.SetResult()
 

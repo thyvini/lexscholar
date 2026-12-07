@@ -23,8 +23,8 @@ let ``date uses local time and fixed Brazilian format`` () =
 [<Fact; Trait("Task", "T001")>]
 let ``glossary has the exact prescribed wording`` () =
     Assert.Equal("Gerado para sua revisão. Não verificado.", Texts.generated)
-    Assert.Equal("Continuar com o ChatGPT", Texts.signIn)
-    Assert.Equal("Usando seu plano ChatGPT", Texts.usingPlan)
+    Assert.Equal("Serviço de resumo", Texts.summaryProviderTitle)
+    Assert.Equal("Outro serviço compatível", Texts.customProviderLabel)
 
 [<Fact; Trait("Task", "T009")>]
 let ``project and library failures have Portuguese messages and unknown codes are generic`` () =
@@ -38,8 +38,11 @@ let ``project and library failures have Portuguese messages and unknown codes ar
 
 [<Fact; Trait("Task", "T010")>]
 let ``summary failures are Portuguese and unknown details are never shown`` () =
-    let failures = [ Summary.Unavailable; Summary.NoText; Summary.NotEnoughText; Summary.TooManyPages; Summary.ServiceFailed None; Summary.ServiceFailed (Some "technical details"); Summary.RequestFailed; Summary.UsageLimitReached; Summary.SignedOut; Summary.NoPlanAccess; Summary.ConfirmationRequired (Summary.Plan "name") ]
+    let target : Summary.ConfirmTarget = { ProviderLabel = "Google Gemini"; ServiceHost = "generativelanguage.googleapis.com"; Model = "gemini-3.5-flash-lite" }
+    let failures = [ Summary.Unavailable; Summary.NoText; Summary.NotEnoughText; Summary.TooManyPages; Summary.NotConfigured; Summary.RateLimited; Summary.ProviderChanged; Summary.ServiceFailed None; Summary.ServiceFailed (Some "technical details"); Summary.RequestFailed; Summary.ConfirmationRequired target ]
     for failure in failures do Assert.False(String.IsNullOrWhiteSpace(FailureTexts.summary failure))
     Assert.Equal(Texts.genericFailure, FailureTexts.summary (Summary.ServiceFailed (Some "technical details")))
     Assert.Equal(Texts.genericFailure, SummaryStatus.failureOfCode "unknown" |> FailureTexts.summary)
-    Assert.Equal("Limite de uso atingido. Consulte seu plano ou o limite deste aplicativo nas configurações do ChatGPT.", FailureTexts.summary Summary.UsageLimitReached)
+    Assert.Equal(Texts.summaryRateLimited, FailureTexts.summary Summary.RateLimited)
+    Assert.Equal(Texts.summaryProviderChanged, FailureTexts.summary Summary.ProviderChanged)
+    Assert.Equal(Texts.summaryNotConfigured, FailureTexts.summary Summary.NotConfigured)
