@@ -15,11 +15,11 @@
     <Compile Include="PdfValidator.fs" />
     <Compile Include="DocumentStore.fs" />
     <Compile Include="LibraryRepository.fs" />
+    <Compile Include="SummaryProviderStore.fs" />
     <Compile Include="StorageCleanup.fs" />
     <Compile Include="VerifiedDocumentContent.fs" />
     <Compile Include="PdfText.fs" />
     <Compile Include="ChatCompletions.fs" />
-    <Compile Include="SummaryProviderStore.fs" />
     <Compile Include="SummaryRepository.fs" />
     <Compile Include="LibraryExportSnapshot.fs" />
     <Compile Include="LibraryExport.fs" />

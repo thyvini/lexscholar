@@ -3,10 +3,18 @@ module LexScholar.Server.Tests.SummaryProviderContractTests
 
 open System
 open System.IO
+open System.IO.Compression
 open System.Net
 open System.Net.Http
 open System.Text
 open System.Text.Json
+open Microsoft.AspNetCore.Hosting.Server
+open Microsoft.AspNetCore.Hosting.Server.Features
+open Microsoft.Extensions.DependencyInjection
+open Microsoft.Extensions.Logging
+open LexScholar.Domain
+open LexScholar.Infrastructure
+open LexScholar.Server
 open Xunit
 
 let private csrfToken (client: HttpClient) =
@@ -165,3 +173,142 @@ let ``PUT supports custom clearApiKey true to remove a saved optional key`` () =
     Assert.Equal(HttpStatusCode.OK, s2)
     use d2 = JsonDocument.Parse b2
     Assert.False(d2.RootElement.GetProperty("active").GetProperty("hasApiKey").GetBoolean())
+
+[<Fact; Trait("Task", "T007")>]
+let ``startup deletes legacy ChatGPT files and warns sanitized without blocking when cleanup is incomplete`` () = task {
+    use workspace = TemporaryWorkspace.Create()
+    let secret = "LEGACY-OAUTH-REFRESH-SENTINEL-T007"
+    let signinPath = Path.Combine(workspace.Root, "chatgpt-signin.json")
+    let signinTmpPath = Path.Combine(workspace.Root, "chatgpt-signin.json.deadbeef.tmp")
+    let welcomePath = Path.Combine(workspace.Root, "chatgpt-welcome-shown")
+    File.WriteAllText(signinPath, $"""{{"refreshToken":"{secret}"}}""")
+    File.WriteAllText(signinTmpPath, secret)
+    File.WriteAllText(welcomePath, "shown")
+    SummaryJobsAccess.seedLocalProvider workspace.Root
+
+    do! task {
+        let logs = new ServerTestHelpers.CapturingProvider()
+        let builder = HostSetup.builder workspace.Root []
+        builder.Logging.AddProvider(logs) |> ignore
+        use app =
+            match Program.create builder false with
+            | Ok host -> host
+            | Error err -> failwithf "Unexpected startup failure: %A" err
+        do! app.StartAsync()
+        try
+            Assert.False(File.Exists signinPath)
+            Assert.False(File.Exists signinTmpPath)
+            Assert.False(File.Exists welcomePath)
+            Assert.True(File.Exists(Path.Combine(workspace.Root, "summary-provider.json")))
+            Assert.DoesNotContain(logs.Lines, fun line -> line.Contains("legacy sign-in"))
+            Assert.DoesNotContain(logs.Lines, fun line -> line.Contains(secret))
+            let address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses |> Seq.exactlyOne
+            use client = new HttpClient(BaseAddress = Uri(address))
+            let status, body = sendJson client HttpMethod.Get "/api/summary/provider" None None None
+            Assert.Equal(HttpStatusCode.OK, status)
+            use doc = JsonDocument.Parse body
+            Assert.Equal("ollama", doc.RootElement.GetProperty("active").GetProperty("provider").GetString())
+        finally
+            app.StopAsync().GetAwaiter().GetResult()
+    }
+
+    // Now arrange an unremovable legacy entry and verify sanitized warning + normal startup
+    Directory.CreateDirectory(signinPath) |> ignore
+    File.WriteAllText(welcomePath, "shown-again")
+    let warningLogs = new ServerTestHelpers.CapturingProvider()
+    let builder2 = HostSetup.builder workspace.Root []
+    builder2.Logging.AddProvider(warningLogs) |> ignore
+    use app2 =
+        match Program.create builder2 false with
+        | Ok host -> host
+        | Error err -> failwithf "Startup should not be blocked by incomplete legacy cleanup: %A" err
+    do! app2.StartAsync()
+    try
+        Assert.False(File.Exists welcomePath)
+        let warning =
+            warningLogs.Lines
+            |> List.filter (fun line -> line.Contains("legacy sign-in"))
+            |> Assert.Single
+        Assert.Equal("Could not remove all legacy sign-in files; cleanup will be retried at next startup.", warning)
+        Assert.DoesNotContain(workspace.Root, warning)
+        Assert.DoesNotContain("chatgpt-signin.json", warning)
+        let address = app2.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses |> Seq.exactlyOne
+        use client = new HttpClient(BaseAddress = Uri(address))
+        let status, _ = sendJson client HttpMethod.Get "/api/summary/provider" None None None
+        Assert.Equal(HttpStatusCode.OK, status)
+    finally
+        app2.StopAsync().GetAwaiter().GetResult()
+}
+
+[<Fact; Trait("Task", "T007")>]
+let ``removed F005 ChatGPT and legacy destination routes return 404`` () =
+    use harness = TestHarness.Start()
+    let token = csrfToken harness.Client
+    let origin = sameOrigin harness.Client
+
+    let routes =
+        [ HttpMethod.Get, "/api/summary/destinations", None, None, None
+          HttpMethod.Post, "/api/chatgpt/sign-in", None, Some token, origin
+          HttpMethod.Get, "/auth/callback?code=abc&state=xyz", None, None, None
+          HttpMethod.Post, "/api/chatgpt/sign-out", None, Some token, origin
+          HttpMethod.Post, "/api/chatgpt/welcome/dismiss", None, Some token, origin ]
+
+    for method, path, body, csrf, orig in routes do
+        let status, _ = sendJson harness.Client method path body csrf orig
+        Assert.Equal(HttpStatusCode.NotFound, status)
+
+[<Fact; Trait("Task", "T007")>]
+let ``historical ChatGPT plan summaries remain readable and exported in ZIP archives`` () = task {
+    use harness = TestHarness.Start()
+    let summaryPath = ServerTestHelpers.documentPath harness
+    let segments = summaryPath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+    let projectId = Guid.Parse segments.[2]
+    let documentId = Guid.Parse segments.[4]
+    let generatedAt = DateTimeOffset(2026, 4, 1, 12, 0, 0, TimeSpan.Zero)
+    let historical : DocumentSummary =
+        { DocumentId = documentId
+          Points = [ { Text = "Ponto histórico preservado após remoção do ChatGPT."; Pages = [ 1 ] } ]
+          PagesCovered = [ 1 ]
+          UnreadablePages = []
+          OmittedPoints = 0
+          GeneratedAt = generatedAt
+          ServiceHost = "ChatGPT plan"
+          Model = "gpt-5.4-mini" }
+    SummaryRepository.save harness.Root { Project = projectId; Document = documentId } historical
+
+    let getStatus, getBody = sendJson harness.Client HttpMethod.Get summaryPath None None None
+    Assert.Equal(HttpStatusCode.OK, getStatus)
+    use getDoc = JsonDocument.Parse getBody
+    Assert.Equal("finished", getDoc.RootElement.GetProperty("status").GetString())
+    let summary = getDoc.RootElement.GetProperty("summary")
+    Assert.Equal("ChatGPT plan", summary.GetProperty("serviceHost").GetString())
+    Assert.Equal("gpt-5.4-mini", summary.GetProperty("model").GetString())
+    Assert.Equal(
+        "Ponto histórico preservado após remoção do ChatGPT.",
+        summary.GetProperty("points").[0].GetProperty("text").GetString())
+
+    let token = csrfToken harness.Client
+    use request = new HttpRequestMessage(HttpMethod.Post, "/api/library/export")
+    request.Headers.Add("Origin", harness.Client.BaseAddress.GetLeftPart(UriPartial.Authority))
+    request.Headers.Add("X-CSRF-TOKEN", token)
+    use! exportResp = harness.Client.SendAsync(request)
+    Assert.Equal(HttpStatusCode.OK, exportResp.StatusCode)
+    use! content = exportResp.Content.ReadAsStreamAsync()
+    use zip = new ZipArchive(content, ZipArchiveMode.Read)
+
+    let expectedTextPath = $"summaries/{projectId:D}/{documentId:D}.txt"
+    use manifestStream = zip.GetEntry("manifest.json").Open()
+    use manifestDoc = JsonDocument.Parse(manifestStream)
+    let assoc = manifestDoc.RootElement.GetProperty("associations").[0]
+    let exportedSummary = assoc.GetProperty("summary")
+    Assert.Equal("ChatGPT plan", exportedSummary.GetProperty("serviceHost").GetString())
+    Assert.Equal("gpt-5.4-mini", exportedSummary.GetProperty("model").GetString())
+    Assert.Equal(expectedTextPath, exportedSummary.GetProperty("textPath").GetString())
+
+    use txtStream = zip.GetEntry(expectedTextPath).Open()
+    use reader = new StreamReader(txtStream)
+    let txt = reader.ReadToEnd()
+    Assert.Contains("Serviço: ChatGPT plan", txt)
+    Assert.Contains("Modelo: gpt-5.4-mini", txt)
+    Assert.Contains("Ponto histórico preservado após remoção do ChatGPT.", txt)
+}
