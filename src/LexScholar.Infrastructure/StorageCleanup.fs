@@ -14,7 +14,8 @@ type CleanupReport =
       Quarantined: string list
       Conflicting: string list
       ExportCleanupIncomplete: bool
-      DeletionJournalReadFailed: bool }
+      DeletionJournalReadFailed: bool
+      LegacyCredentialCleanupIncomplete: bool }
 
 let private sameContent (left: string) (right: string) =
     use leftStream = File.OpenRead(left)
@@ -52,6 +53,7 @@ let run (dataDirectory: string) : CleanupReport =
         if Directory.Exists(entry) then Directory.Delete(entry, true) else File.Delete(entry)
     // No transfer can be active while startup holds the workspace lock.
     let exportCleanupIncomplete = cleanupExports (DocumentStore.exportDirectory dataDirectory)
+    let legacyCredentialCleanupIncomplete = not (SummaryProviderStore.cleanupLegacyChatGpt dataDirectory)
     let referenced = LibraryRepository.storageKeys dataDirectory
     // The retained journal is authority even after the library row is gone.
     // Query failure skips ALL orphan cleanup rather than guessing which files
@@ -88,4 +90,5 @@ let run (dataDirectory: string) : CleanupReport =
       Quarantined = moves |> List.choose (function Ok key -> Some key | Error _ -> None)
       Conflicting = moves |> List.choose (function Error key -> Some key | Ok _ -> None)
       ExportCleanupIncomplete = exportCleanupIncomplete
-      DeletionJournalReadFailed = deleting.IsNone }
+      DeletionJournalReadFailed = deleting.IsNone
+      LegacyCredentialCleanupIncomplete = legacyCredentialCleanupIncomplete }

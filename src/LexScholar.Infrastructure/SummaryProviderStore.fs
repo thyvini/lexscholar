@@ -125,7 +125,8 @@ let cleanupLegacyChatGpt (dataDirectory: string) : bool =
     let mutable complete = true
     let tryDeleteFile (path: string) =
         try
-            if File.Exists path then File.Delete path
+            if Directory.Exists path then complete <- false
+            elif File.Exists path then File.Delete path
         with _ -> complete <- false
     tryDeleteFile (Path.Combine(dataDirectory, "chatgpt-signin.json"))
     tryDeleteFile (Path.Combine(dataDirectory, "chatgpt-welcome-shown"))
