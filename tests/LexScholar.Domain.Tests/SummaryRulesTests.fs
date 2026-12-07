@@ -4,6 +4,26 @@ module LexScholar.Domain.Tests.SummaryRulesTests
 open LexScholar.Domain
 open Xunit
 
+[<Theory; Trait("Task", "T001")>]
+[<InlineData("localhost")>]
+[<InlineData("LOCALHOST")>]
+[<InlineData("127.0.0.1")>]
+[<InlineData("127.0.1.5")>]
+[<InlineData("::1")>]
+[<InlineData("[::1]")>]
+let ``loopback names and addresses are classified as Local`` (host: string) =
+    Assert.Equal(Local, ServiceLocation.classify host)
+
+[<Theory; Trait("Task", "T001")>]
+[<InlineData("api.openai.com")>]
+[<InlineData("generativelanguage.googleapis.com")>]
+[<InlineData("192.168.1.10")>]
+[<InlineData("10.0.0.2")>]
+[<InlineData("0.0.0.0")>]
+[<InlineData("localhost.localdomain")>]
+let ``non-loopback and private network addresses are classified as Elsewhere`` (host: string) =
+    Assert.Equal(Elsewhere, ServiceLocation.classify host)
+
 let private page number (text: string) : PageText = { Number = number; Text = text }
 let private long = System.String('a', 250)
 

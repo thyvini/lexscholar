@@ -10,6 +10,26 @@ module SummaryInstruction =
     let normalize (value: string) =
         if System.String.IsNullOrWhiteSpace value then None else Some (value.Trim())
 
+/// Whether a summary service runs on this machine or elsewhere (F013 FR-007).
+type ServiceLocation =
+    | Local
+    | Elsewhere
+
+module ServiceLocation =
+    /// Local only for `localhost` (case-insensitive) or a loopback IP literal (127.0.0.0/8, ::1);
+    /// everything else, including private network addresses and 0.0.0.0, is elsewhere.
+    /// A bracketed IPv6 host, as `Uri.Host` gives it, is accepted.
+    let classify (host: string) : ServiceLocation =
+        if System.String.IsNullOrWhiteSpace host then
+            Elsewhere
+        else
+            let name = host.Trim().Trim('[', ']')
+            if name.Equals("localhost", System.StringComparison.OrdinalIgnoreCase) then Local
+            else
+                match System.Net.IPAddress.TryParse name with
+                | true, address when System.Net.IPAddress.IsLoopback address -> Local
+                | _ -> Elsewhere
+
 /// Text of one page; `Number` is the page position, first page = 1.
 type PageText = { Number: int; Text: string }
 
