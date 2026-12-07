@@ -312,3 +312,138 @@ let ``historical ChatGPT plan summaries remain readable and exported in ZIP arch
     Assert.Contains("Modelo: gpt-5.4-mini", txt)
     Assert.Contains("Ponto histórico preservado após remoção do ChatGPT.", txt)
 }
+
+[<Fact; Trait("Task", "T009")>]
+let ``updating only model on a confirmed cloud preset retains saved API key and resets ordinary consent`` () = task {
+    use fake = new FakeChatService(ChatScript.Reply """{"points":[{"text":"Resumo preservando chave","pages":[1]}]}""")
+    use harness = TestHarness.Start(summaryHandler = fake)
+    let token = csrfToken harness.Client
+    let origin = sameOrigin harness.Client
+    let secret = "sk-gemini-retained-T009"
+
+    let s1, _ =
+        sendJson harness.Client HttpMethod.Put "/api/summary/provider"
+            (Some $"""{{"provider":"gemini","model":"gemini-3.5-flash-lite","apiKey":"{secret}"}}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, s1)
+
+    let summaryPath = ServerTestHelpers.documentPath harness
+    let segments = summaryPath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+    let projectId, documentId = Guid.Parse segments.[2], Guid.Parse segments.[4]
+
+    // First confirmed summary sets confirmed = true
+    let post1, _ = ServerTestHelpers.sendJson harness summaryPath """{"confirmSend":true}"""
+    Assert.Equal(HttpStatusCode.Accepted, post1)
+    do! SummaryJobsAccess.settled harness.App projectId documentId
+    Assert.Equal(Some $"Bearer {secret}", (Assert.Single fake.Requests).Authorization)
+
+    // Update ONLY the model without re-pasting the API key
+    let s2, b2 =
+        sendJson harness.Client HttpMethod.Put "/api/summary/provider"
+            (Some """{"provider":"gemini","model":"gemini-3.5-pro"}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, s2)
+    Assert.DoesNotContain(secret, b2)
+    use d2 = JsonDocument.Parse b2
+    let active2 = d2.RootElement.GetProperty("active")
+    Assert.True(active2.GetProperty("hasApiKey").GetBoolean())
+    Assert.False(active2.GetProperty("confirmed").GetBoolean())
+    Assert.Equal("gemini-3.5-pro", active2.GetProperty("model").GetString())
+
+    // Deleting previous summary and requesting without confirmSend must now require fresh consent
+    let delStatus, _ = sendJson harness.Client HttpMethod.Delete summaryPath None (Some token) origin
+    Assert.Equal(HttpStatusCode.NoContent, delStatus)
+
+    let conflictStatus, conflictBody = ServerTestHelpers.sendJson harness summaryPath """{"confirmSend":false}"""
+    Assert.Equal(HttpStatusCode.Conflict, conflictStatus)
+    use conflictDoc = JsonDocument.Parse conflictBody
+    Assert.Equal("confirmation_required", conflictDoc.RootElement.GetProperty("code").GetString())
+    Assert.Equal("gemini-3.5-pro", conflictDoc.RootElement.GetProperty("model").GetString())
+
+    // Confirming uses the retained saved API key with the updated model
+    let post2, _ = ServerTestHelpers.sendJson harness summaryPath """{"confirmSend":true}"""
+    Assert.Equal(HttpStatusCode.Accepted, post2)
+    do! SummaryJobsAccess.settled harness.App projectId documentId
+    Assert.Equal(2, fake.Requests.Length)
+    Assert.Equal(Some $"Bearer {secret}", fake.Requests.[1].Authorization)
+    Assert.Contains("gemini-3.5-pro", fake.Requests.[1].Body)
+}
+
+[<Fact; Trait("Task", "T009")>]
+let ``custom HTTPS and loopback HTTP services drop key on host change and reject insecure remote HTTP without overwriting`` () = task {
+    use fake = new FakeChatService(ChatScript.Reply """{"points":[{"text":"Resumo customizado","pages":[1]}]}""")
+    use harness = TestHarness.Start(summaryHandler = fake)
+    let token = csrfToken harness.Client
+    let origin = sameOrigin harness.Client
+    let secret = "sk-custom-host-a-T009"
+
+    let s1, b1 =
+        sendJson harness.Client HttpMethod.Put "/api/summary/provider"
+            (Some $"""{{"provider":"custom","endpoint":"https://custom-a.example.org/v1","model":"custom-m1","apiKey":"{secret}"}}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, s1)
+    Assert.DoesNotContain(secret, b1)
+
+    let summaryPath = ServerTestHelpers.documentPath harness
+    let segments = summaryPath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+    let projectId, documentId = Guid.Parse segments.[2], Guid.Parse segments.[4]
+
+    // Remote custom HTTPS requires consent before sending
+    let cStatus, cBody = ServerTestHelpers.sendJson harness summaryPath """{"confirmSend":false}"""
+    Assert.Equal(HttpStatusCode.Conflict, cStatus)
+    use cDoc = JsonDocument.Parse cBody
+    Assert.Equal("confirmation_required", cDoc.RootElement.GetProperty("code").GetString())
+    Assert.Equal("custom-a.example.org", cDoc.RootElement.GetProperty("serviceHost").GetString())
+
+    let p1, _ = ServerTestHelpers.sendJson harness summaryPath """{"confirmSend":true}"""
+    Assert.Equal(HttpStatusCode.Accepted, p1)
+    do! SummaryJobsAccess.settled harness.App projectId documentId
+    Assert.Equal(Some $"Bearer {secret}", fake.Requests.[0].Authorization)
+
+    // Insecure remote HTTP is rejected without overwriting saved custom-a config
+    let badStatus, badBody =
+        sendJson harness.Client HttpMethod.Put "/api/summary/provider"
+            (Some """{"provider":"custom","endpoint":"http://custom-b.example.org/v1","model":"m2"}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.BadRequest, badStatus)
+    use badDoc = JsonDocument.Parse badBody
+    Assert.Equal("insecure_remote_endpoint", badDoc.RootElement.GetProperty("reason").GetString())
+
+    let _, stillBody = sendJson harness.Client HttpMethod.Get "/api/summary/provider" None None None
+    use stillDoc = JsonDocument.Parse stillBody
+    Assert.Equal("custom-a.example.org", stillDoc.RootElement.GetProperty("active").GetProperty("host").GetString())
+    Assert.True(stillDoc.RootElement.GetProperty("active").GetProperty("hasApiKey").GetBoolean())
+    Assert.True(stillDoc.RootElement.GetProperty("active").GetProperty("confirmed").GetBoolean())
+
+    // Switching to a different HTTPS host without supplying a key drops the previous host's key and resets consent
+    let s2, b2 =
+        sendJson harness.Client HttpMethod.Put "/api/summary/provider"
+            (Some """{"provider":"custom","endpoint":"https://custom-b.example.org/v1","model":"m2"}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, s2)
+    use d2 = JsonDocument.Parse b2
+    let active2 = d2.RootElement.GetProperty("active")
+    Assert.Equal("custom-b.example.org", active2.GetProperty("host").GetString())
+    Assert.False(active2.GetProperty("hasApiKey").GetBoolean())
+    Assert.False(active2.GetProperty("confirmed").GetBoolean())
+
+    // Loopback custom HTTP requires no key and summarizes without off-machine consent
+    let s3, b3 =
+        sendJson harness.Client HttpMethod.Put "/api/summary/provider"
+            (Some """{"provider":"custom","endpoint":"http://127.0.0.1:1234/v1","model":"local-m"}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, s3)
+    use d3 = JsonDocument.Parse b3
+    let active3 = d3.RootElement.GetProperty("active")
+    Assert.True(active3.GetProperty("isLocal").GetBoolean())
+    Assert.False(active3.GetProperty("hasApiKey").GetBoolean())
+
+    let delStatus, _ = sendJson harness.Client HttpMethod.Delete summaryPath None (Some token) origin
+    Assert.Equal(HttpStatusCode.NoContent, delStatus)
+
+    let p2, _ = ServerTestHelpers.sendJson harness summaryPath """{"confirmSend":false}"""
+    Assert.Equal(HttpStatusCode.Accepted, p2)
+    do! SummaryJobsAccess.settled harness.App projectId documentId
+    Assert.Equal(2, fake.Requests.Length)
+    Assert.Equal(None, fake.Requests.[1].Authorization)
+}
