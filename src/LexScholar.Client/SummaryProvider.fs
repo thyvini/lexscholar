@@ -295,7 +295,11 @@ let update (message: Message) (model: Model) : Model * Effect option =
     | SelectProvider _ -> model, None
     | EditEndpoint value when not model.Busy ->
         let value = if isNull value then "" else value
-        { model with Draft = { model.Draft with Endpoint = value }; Notice = None }, None
+        let updated = { model with Draft = { model.Draft with Endpoint = value }; Notice = None }
+        if updated.Draft.ClearApiKey && not (retainsExistingKey updated) then
+            { updated with Draft = { updated.Draft with ClearApiKey = false } }, None
+        else
+            updated, None
     | EditEndpoint _ -> model, None
     | EditModel value when not model.Busy ->
         let value = if isNull value then "" else value

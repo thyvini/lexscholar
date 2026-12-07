@@ -122,3 +122,77 @@ let ``Portuguese failure and error code texts cover rate_limited, provider_chang
         let text = FailureTexts.providerProblem (problemOfReason (Some reason))
         Assert.False(System.String.IsNullOrWhiteSpace text, $"missing text for {reason}")
         Assert.NotEqual<string>(Texts.genericFailure, text)
+
+[<Fact; Trait("Task", "T009")>]
+let ``custom compatible service validates endpoint locally and submits loopback HTTP without API key`` () =
+    let m = loadWith None |> fun s -> fst (update (SelectProvider "custom") s)
+    Assert.True(showsEndpointField m)
+    Assert.True(showsApiKeyField m)
+    Assert.False(requiresApiKey m)
+
+    // Missing model is checked first, then missing endpoint once model is provided
+    let missingModel, e0 = update Submit m
+    Assert.Equal(None, e0)
+    Assert.Equal(Some (ValidationFailed MissingModel), missingModel.Notice)
+
+    let withModel = fst (update (EditModel "local-m") m)
+    let missingEp, e1 = update Submit withModel
+    Assert.Equal(None, e1)
+    Assert.Equal(Some (ValidationFailed MissingEndpoint), missingEp.Notice)
+
+    // Invalid endpoint
+    let badEp = fst (update (EditEndpoint "not-a-url") withModel)
+    let badRes, e2 = update Submit badEp
+    Assert.Equal(None, e2)
+    Assert.Equal(Some (ValidationFailed InvalidEndpoint), badRes.Notice)
+
+    // Unencrypted remote endpoint
+    let insecure = fst (update (EditEndpoint "http://192.168.1.50:8000/v1") badEp)
+    let insecureRes, e3 = update Submit insecure
+    Assert.Equal(None, e3)
+    Assert.Equal(Some (ValidationFailed InsecureRemoteEndpoint), insecureRes.Notice)
+
+    // Loopback HTTP with no API key succeeds locally
+    let localCustom = fst (update (EditEndpoint "http://127.0.0.1:8080/v1/") badEp)
+    let submitting, e4 = update Submit localCustom
+    Assert.True(submitting.Busy)
+    match e4 with
+    | Some (SaveProvider req) ->
+        Assert.Equal("custom", req.Provider)
+        Assert.Equal(Some "http://127.0.0.1:8080/v1", req.Endpoint)
+        Assert.Equal("local-m", req.Model)
+        Assert.Equal(None, req.ApiKey)
+        Assert.False(req.ClearApiKey)
+    | other -> failwith $"expected SaveProvider, got {other}"
+
+[<Fact; Trait("Task", "T009")>]
+let ``custom service toggles clearApiKey on same host and resets clearApiKey when switching custom host`` () =
+    let activeCustom : Active =
+        { Provider = "custom"
+          Label = "Outro serviço compatível"
+          Endpoint = "https://llm-a.example.org/v1"
+          Host = "llm-a.example.org"
+          Model = "m1"
+          IsLocal = false
+          HasApiKey = true
+          Confirmed = true }
+    let m = loadWith (Some activeCustom) |> fun s -> fst (update OpenPanel s)
+    Assert.True(retainsExistingKey m)
+    Assert.True(canClearApiKey m)
+
+    // Typing a new key clears ClearApiKey; toggling ClearApiKey wipes Draft.ApiKey
+    let cleared = fst (update (ToggleClearApiKey true) m)
+    Assert.True(cleared.Draft.ClearApiKey)
+    let retyped = fst (update (EditApiKey "sk-replacement") cleared)
+    Assert.False(retyped.Draft.ClearApiKey)
+    Assert.Equal("sk-replacement", retyped.Draft.ApiKey)
+
+    let clearedAgain = fst (update (ToggleClearApiKey true) retyped)
+    Assert.True(clearedAgain.Draft.ClearApiKey)
+    Assert.Equal("", clearedAgain.Draft.ApiKey)
+
+    // Changing endpoint to a different host resets ClearApiKey so the key input does not stay disabled
+    let otherHost = fst (update (EditEndpoint "https://llm-b.example.org/v1") clearedAgain)
+    Assert.False(retainsExistingKey otherHost)
+    Assert.False(canClearApiKey otherHost)
+    Assert.False(otherHost.Draft.ClearApiKey)

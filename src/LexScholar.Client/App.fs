@@ -993,6 +993,7 @@ module private Ui =
                     }
                 | _ ->
                     form {
+                        "novalidate" => true
                         on.submit (fun _ -> dispatch SummaryProvider.Submit)
                         "onsubmit:preventDefault" => true
                         div {
