@@ -10,11 +10,14 @@ open Xunit
 open LexScholar.Server.Tests
 open LexScholar.Client
 
-/// Shares one IPlaywright and at most one headless IBrowser per engine across
-/// the test assembly, and sets Playwright's default expectation timeout once
-/// (WebAssembly boot can exceed the 5-second default, especially in Firefox).
-/// Per-engine semaphores allow Chromium and Firefox journeys to run in parallel
-/// without two contexts competing for focus or events in the same browser process.
+/// Shares one IPlaywright and reuses one headless Chromium IBrowser across the test
+/// assembly, setting Playwright's default expectation timeout once (WebAssembly boot
+/// can exceed the 5-second default, especially in Firefox). Per-engine semaphores
+/// allow Chromium and Firefox journeys to run in parallel without two contexts
+/// competing for focus or events in the same browser process. Firefox launches a
+/// fresh browser per journey (still sharing the IPlaywright driver and running
+/// concurrently with Chromium) because reusing one Playwright Firefox process across
+/// sequential contexts intermittently drops form-submit clicks on Linux and macOS.
 type SharedBrowsers() as this =
     static let mutable current: SharedBrowsers option = None
     let gate = new SemaphoreSlim(1, 1)
@@ -23,7 +26,7 @@ type SharedBrowsers() as this =
     let browsers = Dictionary<string, IBrowser>(StringComparer.Ordinal)
     let mutable disposed = false
 
-    let launch (name: string) : Task<IBrowser> = task {
+    let launchBrowser (name: string) : Task<IBrowser> = task {
         let! pw =
             match playwright with
             | Some existing -> Task.FromResult(existing)
@@ -32,12 +35,14 @@ type SharedBrowsers() as this =
                 playwright <- Some created
                 return created
             }
-        let! browser = task {
-            try
-                return! pw.[name].LaunchAsync(BrowserTypeLaunchOptions(Headless = true))
-            with :? PlaywrightException as error ->
-                return failwithf "Could not launch %s. Install the Playwright browsers with scripts/install-browsers.sh.\n%s" name error.Message
-        }
+        try
+            return! pw.[name].LaunchAsync(BrowserTypeLaunchOptions(Headless = true))
+        with :? PlaywrightException as error ->
+            return failwithf "Could not launch %s. Install the Playwright browsers with scripts/install-browsers.sh.\n%s" name error.Message
+    }
+
+    let launchCached (name: string) : Task<IBrowser> = task {
+        let! browser = launchBrowser name
         browsers.[name] <- browser
         return browser
     }
@@ -77,9 +82,19 @@ type SharedBrowsers() as this =
             | true, stale ->
                 browsers.Remove(name) |> ignore
                 try do! stale.DisposeAsync().AsTask() with _ -> ()
-                return! launch name
+                return! launchCached name
             | false, _ ->
-                return! launch name
+                return! launchCached name
+        finally
+            gate.Release() |> ignore
+    }
+
+    member private _.LaunchFreshBrowser(name: string) : Task<IBrowser> = task {
+        do! gate.WaitAsync()
+        try
+            if disposed then
+                raise (ObjectDisposedException(nameof SharedBrowsers))
+            return! launchBrowser name
         finally
             gate.Release() |> ignore
     }
@@ -88,8 +103,23 @@ type SharedBrowsers() as this =
         let! engineGate = getEngineGate name
         do! engineGate.WaitAsync()
         try
-            let! browser = this.GetBrowser(name)
-            do! journey browser
+            let reuse = not (String.Equals(name, "firefox", StringComparison.Ordinal))
+            if reuse then
+                let! browser = this.GetBrowser(name)
+                do! journey browser
+            else
+                let! browser = this.LaunchFreshBrowser(name)
+                let mutable bodyFailure: exn option = None
+                try
+                    do! journey browser
+                with ex ->
+                    bodyFailure <- Some ex
+                try
+                    do! browser.DisposeAsync().AsTask()
+                with _ when bodyFailure.IsSome -> ()
+                match bodyFailure with
+                | Some ex -> ExceptionDispatchInfo.Capture(ex).Throw()
+                | None -> ()
         finally
             engineGate.Release() |> ignore
     }
@@ -154,6 +184,7 @@ let enterWorkspace (page: IPage) = task {
 let withPage (browser: IBrowser) (harness: TestHarness) (action: IPage -> Task) : Task =
     withBaseContext browser harness.Client.BaseAddress (fun context -> task {
         let! page = context.NewPageAsync()
+        do! page.BringToFrontAsync()
         let! _ = page.GotoAsync("/")
         do! enterWorkspace page
         do! action page
