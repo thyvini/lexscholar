@@ -29,6 +29,7 @@
     <Compile Include="PublishedWorkspaceJourneyTests.fs" />
     <Compile Include="MissingFileJourneyTests.fs" />
     <Compile Include="ChatGptStateTests.fs" />
+    <Compile Include="SummaryProviderStateTests.fs" />
     <Compile Include="ChatGptJourneyTests.fs" />
     <Compile Include="SummaryStatusStateTests.fs" />
     <Compile Include="BackgroundSummaryJourneyTests.fs" />
