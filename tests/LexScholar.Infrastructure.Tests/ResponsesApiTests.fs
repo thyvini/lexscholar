@@ -393,3 +393,25 @@ let ``an unreadable model list and a refusal are failures`` () = task {
     use refused = new HttpClient(new FixedHandler(HttpStatusCode.Unauthorized, "application/json", """{"error":{"code":"subscription_sharing_invalid_user"}}"""))
     let! signedOut = ResponsesApi.listModels refused "t" none
     Assert.Equal(Error Summarize.ServiceError.SignedOut, signedOut) }
+
+[<Fact; Trait("Task", "T013")>]
+let ``errorMessage sanitizes control characters, caps length, redacts echoed tokens and rejects blank Unicode`` () =
+    let raw msg = Encoding.UTF8.GetBytes(JsonSerializer.Serialize({| error = {| message = msg; code = "secret-code" |} |}))
+    let messy = ResponsesApi.errorMessage None (raw "line one\r\nline\ttwo\u0007\u001b[31m <b>bold</b>")
+    Assert.True(messy.IsSome)
+    Assert.True(messy.Value |> Seq.forall (Char.IsControl >> not), messy.Value)
+    Assert.Contains("line one line two", messy.Value)
+    Assert.Contains("<b>bold</b>", messy.Value)
+    Assert.DoesNotContain("secret-code", messy.Value)
+
+    let capped = ResponsesApi.errorMessage None (raw (String('m', 5000)))
+    Assert.Equal(Some (String('m', 300)), capped)
+
+    let token = "KEY-SENTINEL-6602"
+    let redacted = ResponsesApi.errorMessage (Some token) (raw $"Incorrect token provided: {token}.")
+    Assert.True(redacted.IsSome)
+    Assert.DoesNotContain(token, redacted.Value)
+    Assert.Contains("[key]", redacted.Value)
+
+    for blank in [ "\u00a0\u00a0"; "\u2028\u2029"; "\u200b\u00a0" ] do
+        Assert.Equal(None, ResponsesApi.errorMessage None (raw blank))

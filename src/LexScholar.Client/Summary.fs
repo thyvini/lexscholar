@@ -23,7 +23,6 @@ type Progress =
     | Combining
 
 type Failure =
-    | NotConfigured
     | Unavailable
     | NoText
     | NotEnoughText
@@ -37,22 +36,18 @@ type Failure =
     | SignedOut
     /// The account's plan cannot be used by apps; she is signed out.
     | NoPlanAccess
-    /// Two destinations exist and none was named.
-    | DestinationRequired
     /// What is about to leave this machine and has not been confirmed.
     | ConfirmationRequired of ConfirmTarget
 
-/// Where the text would go: the configured service (host and model) or her ChatGPT plan (account name).
+/// Where the text would go: her ChatGPT plan (account name).
 and ConfirmTarget =
-    | Service of host: string * model: string
     | Plan of account: string
 
 type Destination =
     | UsePlan
-    | UseConfigured
 
-/// Which destinations the host offers right now, and the one she chose when there are two.
-type Available = { Plan: bool; Configured: bool }
+/// Whether the ChatGPT plan is currently signed in and available.
+type Available = { Plan: bool }
 
 /// What the server's job registry holds for the open document (`SummaryState` of the contract).
 type Remote =
@@ -88,8 +83,6 @@ type Model =
       Document: Guid option
       State: State
       Available: Available
-      /// Her choice when both destinations are available.
-      Choice: Destination option
       /// The latest progress of the running request, if any.
       Progress: Progress option
       /// The latest request; only its result is used.
@@ -137,7 +130,6 @@ type Message =
     | ConfirmSend
     | CancelSend
     | DestinationsChanged of Available
-    | Choose of Destination
     | Responded of request: int * Result<Generated, Failure>
     /// The POST was answered with a job's state (202, or 200 when one already exists).
     | Accepted of request: int * project: Guid * document: Guid * Remote
@@ -150,7 +142,6 @@ type Message =
 
 /// What the researcher confirmed, as the dialog showed it.
 type Confirmed =
-    | ConfirmedService of host: string * model: string
     | ConfirmedPlan
 
 type Effect =
@@ -164,7 +155,7 @@ type Effect =
     /// Dismissing a finished or failed summary deletes it on the server (F004 FR-010): otherwise asking again returns the old one.
     | DeleteSummary of project: Guid * document: Guid
 
-let initial = { Project = None; Document = None; State = Idle; Available = { Plan = false; Configured = false }; Choice = None; Progress = None; Request = 0; Watch = 0; Claim = 0; DismissFailed = false; Pending = []; Draining = []; Failures = []; Instruction = ""; Feedback = ""; Replacement = None; CancelledReplacements = []; ReplacementCancels = Map.empty; Submissions = []; UncertainReplacements = [] }
+let initial = { Project = None; Document = None; State = Idle; Available = { Plan = false }; Progress = None; Request = 0; Watch = 0; Claim = 0; DismissFailed = false; Pending = []; Draining = []; Failures = []; Instruction = ""; Feedback = ""; Replacement = None; CancelledReplacements = []; ReplacementCancels = Map.empty; Submissions = []; UncertainReplacements = [] }
 
 /// Pending admission/cancellation belongs to a pair, never to the currently displayed view.
 let replacementBusy (model: Model) =
@@ -281,17 +272,7 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
         | Confirming _ -> reset model, None
         | _ -> model, None
     | DestinationsChanged available ->
-        // A destination that is no longer offered cannot stay chosen.
-        let choice =
-            match model.Choice with
-            | Some UsePlan when not available.Plan -> None
-            | Some UseConfigured when not available.Configured -> None
-            | choice -> choice
-        { model with Available = available; Choice = choice }, None
-    // A failure belongs to the previous destination; choosing another lets her ask again.
-    | Choose choice ->
-        let state = match model.State with Failed _ -> Idle | state -> state
-        { model with Choice = Some choice; State = state }, None
+        { model with Available = available }, None
     // The POST of a dismissed request answered, with a job or with a failure: a failure does not prove that no job
     // was created (the answer may be lost after the server started it), so the pair is deleted again either way.
     | Accepted (request, _, _, _) | Responded (request, Error _) when drainingOf model request |> Option.isSome ->
@@ -443,47 +424,14 @@ let followOpened (library: Library.Model) (model: Model) : Model * Effect list =
     let refreshed, fetch = if moved = model then moved, None else update Refresh moved
     refreshed, List.choose id [ cancel; fetch ]
 
-/// Page numbers as ranges for the context line: "pages 1–3, 5" (a single page is "page 5").
-let pageRanges (pages: int list) : string =
-    let ranges =
-        pages
-        |> List.distinct
-        |> List.sort
-        |> List.fold (fun ranges page ->
-            match ranges with
-            | (first, last) :: rest when page = last + 1 -> (first, page) :: rest
-            | _ -> (page, page) :: ranges) []
-        |> List.rev
-        |> List.map (fun (first, last) -> if first = last then string first else $"{first}–{last}")
-    match pages |> List.distinct |> List.length with
-    | 1 -> $"page {ranges.Head}"
-    | _ -> "pages " + String.Join(", ", ranges)
-
-/// What the researcher reads for a failure.
-let failureText (failure: Failure) : string =
-    match failure with
-    | NotConfigured -> "Entre no ChatGPT para gerar resumos."
-    | Unavailable ->
-        "This document's stored file is missing, unreadable or not the recorded size. Its library record and project associations are unchanged."
-    | NoText -> "This document has no readable text to summarize (for example, a scanned PDF without a text layer). Nothing was sent."
-    | NotEnoughText -> "This document doesn't contain enough readable text for a summary."
-    | TooManyPages -> "Documents of more than 100 pages aren't supported yet. Nothing was sent."
-    | ServiceFailed (Some detail) -> detail
-    | ServiceFailed None -> "The summary could not be produced. Please try again."
-    | UsageLimitReached -> "Usage limit reached. Review your plan or this app's limit in ChatGPT settings."
-    | SignedOut -> "You are signed out of ChatGPT. Sign in again to summarize with your plan."
-    | NoPlanAccess -> "This ChatGPT account's plan can't be used by apps, so you are signed out."
-    | DestinationRequired -> "Choose where to send the text, then try again."
-    | RequestFailed | ConfirmationRequired _ -> "The request failed. Please try again."
-
 /// Whether a failure means the ChatGPT sign-in is gone, so the destinations must be loaded again.
 let reloadsDestinations (failure: Failure) : bool =
     match failure with
-    | NotConfigured | SignedOut | NoPlanAccess -> true
+    | SignedOut | NoPlanAccess -> true
     | _ -> false
 
 /// Whether the failure is answered by offering the ChatGPT sign-in.
 let offersSignIn (failure: Failure) : bool =
     match failure with
-    | NotConfigured | SignedOut | NoPlanAccess -> true
+    | SignedOut | NoPlanAccess -> true
     | _ -> false

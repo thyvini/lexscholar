@@ -26,7 +26,6 @@ let project = function
     | Projects.RequestFailed -> Texts.genericFailure
 
 let summary = function
-    | Summary.NotConfigured -> Texts.summaryNotConfigured
     | Summary.Unavailable -> Texts.summaryUnavailable
     | Summary.NoText -> Texts.summaryNoText
     | Summary.NotEnoughText -> Texts.summaryNotEnoughText
@@ -34,5 +33,4 @@ let summary = function
     | Summary.UsageLimitReached -> Texts.summaryUsageLimit
     | Summary.SignedOut -> Texts.summarySignedOut
     | Summary.NoPlanAccess -> Texts.summaryNoPlan
-    | Summary.DestinationRequired -> Texts.summaryDestination
     | Summary.ServiceFailed _ | Summary.RequestFailed | Summary.ConfirmationRequired _ -> Texts.genericFailure

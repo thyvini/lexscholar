@@ -1,13 +1,14 @@
 # Review guidelines
 
-What a reviewer checks on a LexScholar pull request. `scripts/gpt-review.sh` gives this file to GPT; any other reviewer (a person, Greptile's custom instructions) can use it too. AGENTS.md and `docs/agents/codebase.md` are the background.
+What a reviewer checks on a LexScholar pull request. `scripts/gpt-review.sh` gives this file to the reviewer agent (`agy` or Codex); any other reviewer (a person, Greptile's custom instructions) can use it too. AGENTS.md and `docs/agents/codebase.md` are the background.
 
 ## What to check, in this order
 
 1. **Correctness, especially partial failures.** What happens if the process stops between two steps, or an operation is retried after such a stop? Startup must never be able to block the app permanently.
 2. **Scope.** Does the PR do what its tasks ask and nothing more (constitution Principle V)? Extra safeguards, options or abstractions the spec doesn't ask for are findings too.
 3. **Tests.** They check behavior, not implementation details; the RED failed on assertions; a test for behavior that already existed has a sensitivity check; no sleeps or polling for readiness.
-4. **Conventions in AGENTS.md.** Dependency direction, host security untouched, functional-first F# as described below.
+4. **Proportionality (single-researcher local app).** Keep the test suite lean and bottom-heavy. Do **not** demand synthetic multi-request UI race harnesses, extra Playwright journeys for UI state edge cases already covered by `*StateTests.fs`, or duplicate subprocess tests unless there is a concrete data-loss or security risk.
+5. **Conventions in AGENTS.md.** Dependency direction, host security untouched, functional-first F# as described below.
 
 ## F# style: functional-first, pragmatic
 

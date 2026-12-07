@@ -1,6 +1,6 @@
 # Specification index
 
-The feature specifications are a historical record, not six independent descriptions of the current interface. Read a feature's spec with its later, explicitly identified replacements below; do not silently rewrite the older requirements. Plans, contracts, task evidence and release history explain delivery and verification, but a checked task is not proof of behavior outside its recorded evidence.
+The feature specifications are a historical record, not independent descriptions of the current interface. Read a feature's spec with its later, explicitly identified replacements below; do not silently rewrite the older requirements. Plans, contracts, task evidence and release history explain delivery and verification, but a checked task is not proof of behavior outside its recorded evidence.
 
 | Feature | Specification | Delivery provenance |
 |---|---|---|
@@ -10,6 +10,7 @@ The feature specifications are a historical record, not six independent descript
 | F004 — Background summaries | [Spec](../specs/004-background-summaries/spec.md) · [Tasks](../specs/004-background-summaries/tasks.md) | v0.3.0; summary export and full library deletion delivered later in F002. |
 | F005 — ChatGPT sign-in | [Spec](../specs/005-chatgpt-sign-in/spec.md) · [Tasks](../specs/005-chatgpt-sign-in/tasks.md) | v0.2.0; new-request interface changed by F006. |
 | F006 — Summary first, in Portuguese | [Spec](../specs/006-summary-first-portuguese/spec.md) · [Tasks](../specs/006-summary-first-portuguese/tasks.md) | v0.4.0, including owner-directed T016 and T023–T025 extensions. |
+| F012 — Local workspace on Linux and Mac | [Spec](../specs/012-extend-platform-support/spec.md) · [Tasks](../specs/012-extend-platform-support/tasks.md) | Delivered on `release/0.5.3` (pending release); [T008 dual-lane CI](../specs/012-extend-platform-support/evidence/t008-dual-lane-ci.md) (Ubuntu 24.04.5 LTS x86-64 and macOS 15.8.2 ARM64) is recorded separately from [T009 owner physical Mac smoke](../specs/012-extend-platform-support/evidence/t009-owner-smoke.md) (macOS 26.6.2 ARM64). |
 
 The version references identify release history, not a claim that every historical scenario remains current. See each feature's tasks and linked evidence for the actual verification and limitations.
 
@@ -17,7 +18,7 @@ The version references identify release history, not a claim that every historic
 
 - [F006 FR-001](../specs/006-summary-first-portuguese/spec.md) replaces F001 FR-008's in-app reader with summary-first opening; FR-003 replaces F003 FR-005's citation navigation with a new tab at the cited page.
 - F004 replaces F003 FR-009's abandonment on navigation with background generation. Its [FR-010](../specs/004-background-summaries/spec.md) originally deferred full export and deletion; [F002](../specs/002-shared-library-export-deletion/spec.md) subsequently includes stored summaries in library export and deletion. F004's historical statement that these did not exist is not a current limitation.
-- F006 FR-005 replaces F003 FR-010 and F005 FR-002 **only for new requests in the interface**: the interface offers the ChatGPT plan, while settings-file backend support and historical summary provenance remain. F006 FR-006 replaces F003 FR-006's dismissal wording for finished summaries, with confirmation and storage deletion under F004 FR-009. F006 FR-012 and FR-013 replace F005 FR-006's English label and FR-010's help link respectively.
+- F006 FR-005 replaced F003 FR-010 and F005 FR-002 in the interface with the ChatGPT plan, and owner-directed cleanup on `release/0.5.3` subsequently removed the unused backend settings-file chat-completions service as well; historical stored-summary provenance (`serviceHost` / `model`) remains readable and exportable. F006 FR-006 replaces F003 FR-006's dismissal wording for finished summaries, with confirmation and storage deletion under F004 FR-009. F006 FR-012 and FR-013 replace F005 FR-006's English label and FR-010's help link respectively.
 - F006 FR-016 replaces F003 FR-002's source/majority-language rule for **new** summaries with Brazilian Portuguese; existing stored summaries are not translated or regenerated. F006 FR-014 preserves the other F003–F005 decisions except where F006 explicitly changes them.
 - F006's owner-directed T023 instruction and owner-approved T025 feedback extensions supersede the earlier F007 deferrals **only for those fields and regeneration**. The [F006 spec](../specs/006-summary-first-portuguese/spec.md) retains the original scope wording as historical context; ratings, flags and history remain outside those extensions.
 

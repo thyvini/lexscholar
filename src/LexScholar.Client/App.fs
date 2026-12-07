@@ -316,14 +316,7 @@ module ChatGptApi =
                         Some { ChatGpt.Name = (if chatgpt.TryGetProperty("account", &name) then name.GetString() else "your ChatGPT account")
                                ChatGpt.Confirmed = chatgpt.TryGetProperty("confirmed", &confirmed) && confirmed.GetBoolean() }
                     else None
-                let configured =
-                    match root.TryGetProperty "configured" with
-                    | true, value when value.ValueKind = JsonValueKind.Object ->
-                        Some { ChatGpt.Host = value.GetProperty("serviceHost").GetString()
-                               ChatGpt.Model = value.GetProperty("model").GetString()
-                               ChatGpt.Local = value.GetProperty("local").GetBoolean() }
-                    | _ -> None
-                return Ok { ChatGpt.Account = account; ChatGpt.Configured = configured; ChatGpt.WelcomePending = root.GetProperty("welcomePending").GetBoolean() }
+                return Ok { ChatGpt.Account = account; ChatGpt.WelcomePending = root.GetProperty("welcomePending").GetBoolean() }
         with _ -> return Error () }
 
     /// Unsafe request with a fresh antiforgery token; the status and body, or None when it could not be sent.
@@ -602,10 +595,9 @@ module private Ui =
             | _ -> SummaryStatus.followView before (viewOf state) state.Statuses
         let state = { state with Statuses = statuses }
         let command = Cmd.batch [ command; statusCommand http statusEffect ]
-        // The summary knows which destinations exist from the sign-in state and the configured service.
+        // The summary knows whether the ChatGPT plan is available from the sign-in state.
         let available =
-            { Summary.Plan = (match state.ChatGpt.Status with ChatGpt.SignedIn _ -> true | _ -> false)
-              Summary.Configured = state.ChatGpt.Configured.IsSome }
+            { Summary.Plan = (match state.ChatGpt.Status with ChatGpt.SignedIn _ -> true | _ -> false) }
         let summary, _ = Summary.update (Summary.DestinationsChanged available) state.Summary
         let state = { state with Summary = summary }
         let summary, effects = Summary.followOpened state.Library state.Summary
@@ -896,22 +888,17 @@ module private Ui =
             "role" => "alertdialog"
             "aria-label" => Texts.confirmationTitle
             "aria-modal" => "true"
-            "aria-describedby" =>
-                (match target with
-                 | Summary.Service _ -> "send-disclosure"
-                 | Summary.Plan _ -> "send-disclosure send-information")
+            "aria-describedby" => "send-disclosure send-information"
             on.event "cancel" (fun _ -> dispatch Summary.CancelSend)
             h3 { text Texts.confirmationTitle }
-            match target with
-            | Summary.Service (host, model) -> p { attr.id "send-disclosure"; text (Texts.confirmationService document.FileName host model) }
-            | Summary.Plan account ->
-                p {
-                    attr.id "send-disclosure"
-                    text (Texts.confirmationPlan document.FileName document.PageCount account)
-                    if replacement then text Texts.feedbackPrivacy
-                }
-                a { attr.href Texts.confirmationHelpUrl; "target" => "_blank"; "rel" => "noopener noreferrer"; text Texts.confirmationHelp }
-                p { attr.id "send-information"; attr.``class`` "send-info"; text Texts.confirmationNote }
+            let (Summary.Plan account) = target
+            p {
+                attr.id "send-disclosure"
+                text (Texts.confirmationPlan document.FileName document.PageCount account)
+                if replacement then text Texts.feedbackPrivacy
+            }
+            a { attr.href Texts.confirmationHelpUrl; "target" => "_blank"; "rel" => "noopener noreferrer"; text Texts.confirmationHelp }
+            p { attr.id "send-information"; attr.``class`` "send-info"; text Texts.confirmationNote }
             div {
                 attr.``class`` "send-actions"
                 button {

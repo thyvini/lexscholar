@@ -21,7 +21,9 @@ type Startup =
       ErrorType: string
       Message: string }
 
-let private deadline = TimeSpan.FromSeconds(10.0)
+let private deadline = TimeSpan.FromSeconds(30.0)
+let private deadlineMs = int deadline.TotalMilliseconds
+let private childWatchdog = TimeSpan.FromSeconds(90.0)
 
 let private emit kind address errorType message =
     let result =
@@ -34,7 +36,6 @@ let private startupErrorCode = function
     | Program.ConfigurationFailure (InvalidLimit (name, _)) -> "InvalidLimit:" + name
     | Program.ConfigurationFailure (NonPositiveLimit name) -> "NonPositiveLimit:" + name
     | Program.ConfigurationFailure (InvalidDataDirectory _) -> "InvalidDataDirectory"
-    | Program.ConfigurationFailure (InvalidSummarySetting (key, _)) -> "InvalidSummarySetting:" + key
     | Program.LockFailure (DirectoryAlreadyInUse _) -> "DirectoryAlreadyInUse"
     | Program.InvalidPort _ -> "InvalidPort"
 
@@ -64,7 +65,7 @@ let runChild (args: string array) =
             emit "ready" address "" ""
             // EOF also stops the child if its parent disappears. Watchdog bounds an
             // abandoned pipe; no sleeps or port-readiness polling are used.
-            Console.In.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(45.0)).GetAwaiter().GetResult() |> ignore
+            Console.In.ReadLineAsync().WaitAsync(childWatchdog).GetAwaiter().GetResult() |> ignore
             app.StopAsync().WaitAsync(deadline).GetAwaiter().GetResult()
             0
     with error ->
@@ -85,14 +86,14 @@ type HostProcess private (child: Process, startup: Startup, errors: Task<string>
         if not child.HasExited then
             child.StandardInput.WriteLine("stop")
             child.StandardInput.Flush()
-        if not (child.WaitForExit(10_000)) then
-            failwith "Test child did not stop within 10 seconds."
+        if not (child.WaitForExit(deadlineMs)) then
+            failwithf "Test child did not stop within %d seconds." (int deadline.TotalSeconds)
         if startup.Kind = "ready" && child.ExitCode <> 0 then
             failwithf "Test child shutdown failed: %s" (errors.WaitAsync(deadline).GetAwaiter().GetResult())
 
     member _.Terminate() =
         if not child.HasExited then child.Kill(entireProcessTree = true)
-        if not (child.WaitForExit(10_000)) then
+        if not (child.WaitForExit(deadlineMs)) then
             failwith "Test child could not be reaped after termination."
 
     static member Start(root: string, overrides: (string * string) list) =
@@ -115,13 +116,13 @@ type HostProcess private (child: Process, startup: Startup, errors: Task<string>
             let startup = JsonSerializer.Deserialize<Startup>(line)
             if startup.Pid <> child.Id || not (List.contains startup.Kind [ "ready"; "rejected" ]) then
                 failwithf "Invalid child startup message: %s" line
-            if startup.Kind = "rejected" && not (child.WaitForExit(10_000)) then
+            if startup.Kind = "rejected" && not (child.WaitForExit(deadlineMs)) then
                 failwith "Rejected test child did not exit."
             new HostProcess(child, startup, errors)
         with _ ->
             if launched && not child.HasExited then
                 child.Kill(entireProcessTree = true)
-                child.WaitForExit(10_000) |> ignore
+                child.WaitForExit(deadlineMs) |> ignore
             child.Dispose()
             reraise()
 

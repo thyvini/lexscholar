@@ -1,7 +1,7 @@
 /// Client for ChatGPT's Responses API and the account's model list (F005, research.md
-/// sections 8 and 9). Same shape as `ChatCompletions.complete`; the event stream and every
-/// error body are untrusted: only named fields are read, the whole thing is capped, and
-/// nothing here logs text, prompts, output or the token.
+/// sections 8 and 9). The event stream and every error body are untrusted: only named
+/// fields are read, the whole thing is capped, and nothing here logs text, prompts,
+/// output or the token.
 module LexScholar.Infrastructure.ResponsesApi
 
 open System
@@ -23,9 +23,34 @@ type Settings = { Model: string; AccessToken: string }
 let private responsesUri = Uri "https://api.openai.com/v1/responses"
 let private modelsUri = Uri "https://api.openai.com/v1/models"
 
+/// A response larger than this is a failure.
+let maximumResponseBytes = 1_048_576
+
+/// The longest service message shown to the researcher.
+let maximumMessageCharacters = 300
+
+/// The standard OpenAI-style `error.message` of an error body as one short line of plain text, or None.
+/// The body is untrusted: nothing else is read from it, control characters (newlines included) become
+/// spaces, the token is replaced if echoed, and the result is capped.
+let errorMessage (secret: string option) (bytes: byte array) : string option =
+    try
+        use document = JsonDocument.Parse bytes
+        let message = document.RootElement.GetProperty("error").GetProperty("message")
+        if message.ValueKind <> JsonValueKind.String then None
+        else
+            let raw =
+                match secret with
+                | Some key when key <> "" -> message.GetString().Replace(key, "[key]")
+                | _ -> message.GetString()
+            let line = String(raw.ToCharArray() |> Array.map (fun c -> if Char.IsControl c || Char.IsWhiteSpace c || Char.GetUnicodeCategory c = Globalization.UnicodeCategory.Format then ' ' else c))
+            let collapsed = String.Join(" ", line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            let capped = if collapsed.Length > maximumMessageCharacters then collapsed.Substring(0, maximumMessageCharacters) else collapsed
+            if capped = "" then None else Some capped
+    with _ -> None
+
 /// The outgoing handler: never follows redirects.
 let createHandler () : HttpMessageHandler =
-    ChatCompletions.createHandler (Uri "https://api.openai.com") :> HttpMessageHandler
+    new SocketsHttpHandler(AllowAutoRedirect = false) :> HttpMessageHandler
 
 let private mapCode (code: string) : Summarize.ServiceError option =
     match code with
@@ -50,7 +75,7 @@ let private failure (token: string) (status: int) (error: JsonElement option) : 
     | None ->
         let message =
             error
-            |> Option.bind (fun element -> ChatCompletions.errorMessage (Some token) (Encoding.UTF8.GetBytes("{\"error\":" + element.GetRawText() + "}")))
+            |> Option.bind (fun element -> errorMessage (Some token) (Encoding.UTF8.GetBytes("{\"error\":" + element.GetRawText() + "}")))
         Summarize.ServiceError.ErrorStatus(status, message)
 
 let private failureOfBody (token: string) (status: int) (bytes: byte array option) : Summarize.ServiceError =
@@ -75,7 +100,7 @@ let private readLimited (stream: Stream) (cancellation: CancellationToken) : Tas
         if read = 0 then finished <- true
         else
             buffer.Write(chunk, 0, read)
-            if buffer.Length > int64 ChatCompletions.maximumResponseBytes then over <- true
+            if buffer.Length > int64 maximumResponseBytes then over <- true
     return if over then None else Some(buffer.ToArray()) }
 
 let private body (settings: Settings) (messages: Summarize.ChatMessage list) =
@@ -199,7 +224,7 @@ let private readStream (token: string) (stream: Stream) (cancellation: Cancellat
             if outcome.IsNone then outcome <- Some(Error Summarize.ServiceError.UnusableOutput)
         else
             total <- total + read
-            if total > ChatCompletions.maximumResponseBytes then outcome <- Some(Error Summarize.ServiceError.UnusableOutput)
+            if total > maximumResponseBytes then outcome <- Some(Error Summarize.ServiceError.UnusableOutput)
             else
                 let count = decoder.GetChars(chunk, 0, read, chars, 0)
                 pending.Append(chars, 0, count) |> ignore

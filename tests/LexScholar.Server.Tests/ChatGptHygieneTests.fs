@@ -62,29 +62,24 @@ let private callbackObserved (harness: TestHarness) (path: string) =
 let private answerJson = """{"points":[{"text":"Main idea","pages":[1,2]}]}"""
 
 [<Theory; Trait("Task", "T023")>]
-[<InlineData("configured", 400, "", false, "service_failed")>]
-[<InlineData("configured", 429, "", false, "service_failed")>]
-[<InlineData("chatgpt", 400, "unknown_error", false, "service_failed")>]
-[<InlineData("chatgpt", 500, "unknown_error", true, "service_failed")>]
-[<InlineData("chatgpt", 429, "subscription_sharing_usage_limit_exceeded", false, "usage_limit_reached")>]
-[<InlineData("chatgpt", 401, "subscription_sharing_invalid_user", false, "signed_out")>]
-[<InlineData("chatgpt", 403, "subscription_sharing_user_not_eligible", true, "no_plan_access")>]
-let ``service error echo cannot retain an instruction in status or logs`` destination status code stream expectedCode =
+[<InlineData(400, "unknown_error", false, "service_failed")>]
+[<InlineData(500, "unknown_error", true, "service_failed")>]
+[<InlineData(429, "subscription_sharing_usage_limit_exceeded", false, "usage_limit_reached")>]
+[<InlineData(401, "subscription_sharing_invalid_user", false, "signed_out")>]
+[<InlineData(403, "subscription_sharing_user_not_eligible", true, "no_plan_access")>]
+let ``service error echo cannot retain an instruction in status or logs`` status code stream expectedCode =
     let secret = "PRIVATE-INSTRUCTION-ERROR-T023"
     let lines = new Lines()
-    use configured = new FakeChatService(StatusWithBody(status, JsonSerializer.Serialize({| error = {| message = "Refused focus: " + secret |} |})))
     use plan = new FakeOpenAi(if stream then ResponsesScript.Failed code else ResponsesScript.Status(status, code))
     plan.SummaryErrorMessage <- "Refused focus: " + secret
-    let handler : HttpMessageHandler = if destination = "configured" then configured else plan
     use harness =
         TestHarness.Start(
-            summaryHandler = handler,
-            settings = [ "LexScholar:Summary:Endpoint", "http://127.0.0.1:9/v1"; "LexScholar:Summary:Model", "m" ],
+            summaryHandler = plan,
             configure = fun host -> host.Services.GetRequiredService<ILoggerFactory>().AddProvider lines)
     let path = documentPath harness
-    if destination = "chatgpt" then signInThrough harness plan "" |> ignore
+    signInThrough harness plan "" |> ignore
     let postStatus, response =
-        sendJson harness path (JsonSerializer.Serialize({| destination = destination; confirmSend = true; instruction = secret |}))
+        sendJson harness path (JsonSerializer.Serialize({| confirmSend = true; instruction = secret |}))
     Assert.Equal(HttpStatusCode.Accepted, postStatus)
     Assert.DoesNotContain(secret, response)
     let parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries)

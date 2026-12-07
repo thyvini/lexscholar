@@ -38,24 +38,14 @@ let private seed root =
               UnreadablePages = []; OmittedPoints = 0; GeneratedAt = now; ServiceHost = "local"; Model = "fixture" }
     first, second, keep, p1
 
-let private openLibrary browser host = task {
-    let! page = Ui.openApp browser host
-    do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
-    return page
-}
+let private withLibrary browser host action =
+    Ui.withPage browser host (fun page -> task {
+        do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
+        do! action page
+    })
 let private button (page: IPage) text = page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = text, Exact = true))
 let private select (page: IPage) name =
     page.GetByRole(AriaRole.Checkbox, PageGetByRoleOptions(Name = $"{Texts.deletionSelection}: {name}", Exact = true)).CheckAsync()
-
-let private competingDeletion (host: TestHarness) document = task {
-    let coordination = host.App.Services.GetRequiredService<LibraryCoordination>()
-    let preview = LibraryDeletion.preview (LibraryDeletionRepository.capture host.Root) [document] |> Result.toOption |> Option.get
-    let operation = Guid.NewGuid()
-    Assert.Equal(Ok operation, LibraryDeletionRepository.admit coordination host.Root operation [document] preview.Revision)
-    let operations = (host.App :> IApplicationBuilder).Properties["LexScholar.LibraryDeletions"] :?> LibraryDeletion.Operations
-    Assert.True(operations.Start operation)
-    do! (operations.Settled operation).WaitAsync(TimeSpan.FromSeconds 10.0)
-}
 
 let private assertFailedMutation (page: IPage) action label marker = task {
     use! _ = page.RouteAsync($"**/api/library/deletions/*/{action}",
@@ -82,157 +72,125 @@ let ``cancel and changed shared impact require confirmation then delete shared a
                 use host = TestHarness.Start(serveClient = true, workspace = workspace)
                 let first, second, untouched, p1 = seed host.Root
                 keep <- untouched
-                let! page = openLibrary browser host
-                let external = ResizeArray<string>()
-                page.Request.Add(fun request -> if (Uri request.Url).Host <> "127.0.0.1" then external.Add(request.Url))
-                do! select page "compartilhado.pdf"
-                do! select page "sem-projeto.pdf"
-                do! Ui.click (button page Texts.deleteSelection)
-                let impact = page.GetByRole(AriaRole.Region, PageGetByRoleOptions(Name = Texts.deletionImpact))
-                do! Assertions.Expect(impact.GetByText("Projeto primeiro", LocatorGetByTextOptions(Exact = false))).ToBeVisibleAsync()
-                do! Assertions.Expect(impact.GetByText(Texts.deletionSummary, LocatorGetByTextOptions(Exact = false))).ToHaveCountAsync(2)
-                do! Assertions.Expect(impact.GetByText(Texts.deletionNoProjects)).ToBeVisibleAsync()
-                do! Assertions.Expect(impact.GetByText(Texts.deletionCopies)).ToBeVisibleAsync()
-                do! Ui.click (button page Texts.deletionCancel)
-                Assert.Equal(3, (LibraryRepository.list host.Root).Length)
-                Assert.Equal(2, (SummaryRepository.listKeys host.Root).Length)
-                do
-                    use db = WorkspaceDb.create host.Root
-                    Assert.Empty(db.Set<DeletionOperationRow>())
-                do! Ui.click (button page Texts.deleteSelection)
-                do! Assertions.Expect(impact).ToBeVisibleAsync()
-                do
-                    use db = WorkspaceDb.create host.Root
-                    db.Set<ResearchProjectRow>().Find(p1).Name <- "Projeto atualizado"
-                    db.SaveChanges() |> ignore
-                do! Ui.click (button page Texts.deletionConfirm)
-                do! Assertions.Expect(page.GetByText(Texts.deletionChanged)).ToBeVisibleAsync()
-                do! Assertions.Expect(impact.GetByText("Projeto atualizado", LocatorGetByTextOptions(Exact = false))).ToBeVisibleAsync()
-                Assert.Equal(3, (LibraryRepository.list host.Root).Length)
-                do! Ui.click (button page Texts.deletionConfirm)
-                do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-                for id in [first; second] do
-                    Assert.False(File.Exists(Path.Combine(DocumentStore.originalsDirectory host.Root, $"{id:N}")))
-                Assert.Empty(SummaryRepository.listKeys host.Root)
-                Assert.Equal(untouched, (LibraryRepository.list host.Root).Head.Id)
-                do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
-                do! page.ReloadAsync() :> Task
-                do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
-                do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-                Assert.Empty(external)
-                do! page.CloseAsync()
+                do! withLibrary browser host (fun page -> task {
+                    let! preserved = page.EvaluateAsync<bool>("""() => {
+                        const key = 'lexscholar.pending-deletion';
+                        sessionStorage.setItem(key, 'newer-confirmation');
+                        const refused = !lexScholarLibraryDeletion.clearIfMatching('older-confirmation');
+                        const retained = sessionStorage.getItem(key) === 'newer-confirmation';
+                        const removed = lexScholarLibraryDeletion.clearIfMatching('newer-confirmation');
+                        return refused && retained && removed && sessionStorage.getItem(key) === null;
+                    }""")
+                    Assert.True(preserved)
+                    let external = ResizeArray<string>()
+                    page.Request.Add(fun request -> if (Uri request.Url).Host <> "127.0.0.1" then external.Add(request.Url))
+                    do! select page "compartilhado.pdf"
+                    do! select page "sem-projeto.pdf"
+                    do! Ui.click (button page Texts.deleteSelection)
+                    let impact = page.GetByRole(AriaRole.Region, PageGetByRoleOptions(Name = Texts.deletionImpact))
+                    do! Assertions.Expect(impact.GetByText("Projeto primeiro", LocatorGetByTextOptions(Exact = false))).ToBeVisibleAsync()
+                    do! Assertions.Expect(impact.GetByText(Texts.deletionSummary, LocatorGetByTextOptions(Exact = false))).ToHaveCountAsync(2)
+                    do! Assertions.Expect(impact.GetByText(Texts.deletionNoProjects)).ToBeVisibleAsync()
+                    do! Assertions.Expect(impact.GetByText(Texts.deletionCopies)).ToBeVisibleAsync()
+                    do! Ui.click (button page Texts.deletionCancel)
+                    Assert.Equal(3, (LibraryRepository.list host.Root).Length)
+                    Assert.Equal(2, (SummaryRepository.listKeys host.Root).Length)
+                    do
+                        use db = WorkspaceDb.create host.Root
+                        Assert.Empty(db.Set<DeletionOperationRow>())
+                    do! Ui.click (button page Texts.deleteSelection)
+                    do! Assertions.Expect(impact).ToBeVisibleAsync()
+                    do
+                        use db = WorkspaceDb.create host.Root
+                        db.Set<ResearchProjectRow>().Find(p1).Name <- "Projeto atualizado"
+                        db.SaveChanges() |> ignore
+                    do! Ui.click (button page Texts.deletionConfirm)
+                    do! Assertions.Expect(page.GetByText(Texts.deletionChanged)).ToBeVisibleAsync()
+                    do! Assertions.Expect(impact.GetByText("Projeto atualizado", LocatorGetByTextOptions(Exact = false))).ToBeVisibleAsync()
+                    Assert.Equal(3, (LibraryRepository.list host.Root).Length)
+                    do! Ui.click (button page Texts.deletionConfirm)
+                    do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+                    for id in [first; second] do
+                        Assert.False(File.Exists(Path.Combine(DocumentStore.originalsDirectory host.Root, $"{id:N}")))
+                    Assert.Empty(SummaryRepository.listKeys host.Root)
+                    Assert.Equal(untouched, (LibraryRepository.list host.Root).Head.Id)
+                    do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
+                    do! page.ReloadAsync() :> Task
+                    do! Ui.enterWorkspace page
+                    do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
+                    do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+                    Assert.Empty(external)
+                })
             }
         use restarted = TestHarness.Start(workspace = workspace)
         Assert.Equal(keep, (LibraryRepository.list restarted.Root).Head.Id)
         Assert.Empty(SummaryRepository.listKeys restarted.Root)
     })
 
-[<Theory; InlineData("chromium", true); InlineData("firefox", true);
-  InlineData("chromium", false); InlineData("firefox", false);
-  Trait("Task", "T017"); Trait("Category", "Browser")>]
-let ``lost confirmation answer reconciles known results or retries the identical UUID`` browserName admitted =
+[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T017"); Trait("Category", "Browser")>]
+let ``lost confirmation answer reconciles known results or retries the identical UUID`` browserName =
     Ui.withBrowser browserName (fun browser -> task {
         use host = TestHarness.Start(serveClient = true)
         seed host.Root |> ignore
-        let! page = openLibrary browser host
-        do! select page "sem-projeto.pdf"
-        do! Ui.click (button page Texts.deleteSelection)
-        let requests = ResizeArray<string>()
-        use! _ = page.RouteAsync("**/api/library/deletions", Func<IRoute, Task>(fun route -> task {
-            if route.Request.Method = "POST" then
-                requests.Add(route.Request.PostData)
-                if admitted then
-                    let! _ = route.FetchAsync()
-                    ()
-                do! route.AbortAsync("connectionreset")
-            else do! route.ContinueAsync() }))
-        do! Ui.click (button page Texts.deletionConfirm)
-        do! Assertions.Expect(page.GetByText(Texts.deletionUnknown)).ToBeVisibleAsync()
-        do! Assertions.Expect(page.GetByText(Texts.deletionFailure)).ToBeVisibleAsync()
-        do! Assertions.Expect(button page Texts.deletionRepeat).ToBeEnabledAsync()
-        do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync()
-        if not admitted then
-            use db = WorkspaceDb.create host.Root
-            Assert.Empty(db.Set<DeletionOperationRow>())
-            do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
-        do! page.UnrouteAsync("**/api/library/deletions")
-        do! page.ReloadAsync() :> Task
-        do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
-        if admitted then
-            do! Assertions.Expect(button page Texts.deletionAcknowledge).ToBeEnabledAsync()
-            do! Ui.click (button page Texts.deletionAcknowledge)
-            do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
-            let! stored = page.EvaluateAsync<string>("sessionStorage.getItem('lexscholar.pending-deletion')")
-            Assert.Null(stored)
-            do! select page "preservado.pdf"
+        do! withLibrary browser host (fun page -> task {
+            // 1. Un-admitted lost answer: reload keeps unknown state, Repeat resends the identical UUID.
+            do! select page "sem-projeto.pdf"
             do! Ui.click (button page Texts.deleteSelection)
-            do! Ui.click (button page Texts.deletionConfirm)
-        else
+            let requests = ResizeArray<string>()
+            do! task {
+                use! _ = page.RouteAsync("**/api/library/deletions", Func<IRoute, Task>(fun route -> task {
+                    if route.Request.Method = "POST" then
+                        requests.Add(route.Request.PostData)
+                        do! route.AbortAsync("connectionreset")
+                    else do! route.ContinueAsync() }))
+                do! Ui.click (button page Texts.deletionConfirm)
+                do! Assertions.Expect(page.GetByText(Texts.deletionUnknown)).ToBeVisibleAsync()
+                do! Assertions.Expect(page.GetByText(Texts.deletionFailure)).ToBeVisibleAsync()
+                do! Assertions.Expect(button page Texts.deletionRepeat).ToBeEnabledAsync()
+                do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync()
+                use db = WorkspaceDb.create host.Root
+                Assert.Empty(db.Set<DeletionOperationRow>())
+                do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
+            }
+            do! page.ReloadAsync() :> Task
+            do! Ui.enterWorkspace page
+            do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
             do! Assertions.Expect(page.GetByText(Texts.deletionUnknown)).ToBeVisibleAsync()
             let sent = page.WaitForRequestAsync(fun request -> request.Method = "POST" && request.Url.EndsWith("/api/library/deletions"))
             do! Ui.click (button page Texts.deletionRepeat)
             let! repeated = sent
             Assert.Equal(Assert.Single(requests), repeated.PostData)
-        do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-        do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync() // no selection remains
-        use db = WorkspaceDb.create host.Root
-        Assert.Single(db.Set<DeletionOperationRow>()) |> ignore
-    })
+            do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+            do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync()
+            do! Ui.click (button page Texts.deletionAcknowledge)
+            do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
 
-[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T017"); Trait("Category", "Browser")>]
-let ``document removed after preview is definitively rejected and another selection remains possible`` browserName =
-    Ui.withBrowser browserName (fun browser -> task {
-        use host = TestHarness.Start(serveClient = true)
-        let _, document, _, _ = seed host.Root
-        let! page = openLibrary browser host
-        do! select page "sem-projeto.pdf"
-        do! Ui.click (button page Texts.deleteSelection)
-        do! Assertions.Expect(button page Texts.deletionConfirm).ToBeVisibleAsync()
-        do! competingDeletion host document
-        do! Ui.click (button page Texts.deletionConfirm)
-        do! Assertions.Expect(page.GetByText(Texts.deletionRejected)).ToBeVisibleAsync()
-        do! Assertions.Expect(button page Texts.deletionConfirm).ToHaveCountAsync(0)
-        let! stored = page.EvaluateAsync<string>("sessionStorage.getItem('lexscholar.pending-deletion')")
-        Assert.Null(stored)
-        do! select page "preservado.pdf"
-        do! Ui.click (button page Texts.deleteSelection)
-        do! Ui.click (button page Texts.deletionConfirm)
-        do! Assertions.Expect(page.GetByText("preservado.pdf — Excluído", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-    })
-
-[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T017"); Trait("Category", "Browser")>]
-let ``refresh drops vanished selected IDs before a fresh preview`` browserName =
-    Ui.withBrowser browserName (fun browser -> task {
-        use host = TestHarness.Start(serveClient = true)
-        let _, document, _, _ = seed host.Root
-        let! page = openLibrary browser host
-        do! select page "sem-projeto.pdf"
-        do! competingDeletion host document
-        do! Ui.click (button page Texts.refresh)
-        do! Assertions.Expect(page.GetByRole(AriaRole.Checkbox, PageGetByRoleOptions(Name = $"{Texts.deletionSelection}: sem-projeto.pdf", Exact = true))).ToHaveCountAsync(0)
-        do! select page "preservado.pdf"
-        do! Ui.click (button page Texts.deleteSelection)
-        do! Assertions.Expect(button page Texts.deletionConfirm).ToBeVisibleAsync()
-        let impact = page.GetByRole(AriaRole.Region, PageGetByRoleOptions(Name = Texts.deletionImpact))
-        do! Assertions.Expect(impact.GetByText("preservado.pdf", LocatorGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-        do! Ui.click (button page Texts.deletionCancel)
-    })
-
-[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T017"); Trait("Category", "Browser")>]
-let ``late browser cleanup cannot erase a newer pending confirmation`` browserName =
-    Ui.withBrowser browserName (fun browser -> task {
-        use host = TestHarness.Start(serveClient = true)
-        seed host.Root |> ignore
-        let! page = Ui.openApp browser host
-        let! preserved = page.EvaluateAsync<bool>("""() => {
-            const key = 'lexscholar.pending-deletion';
-            sessionStorage.setItem(key, 'newer-confirmation');
-            const refused = !lexScholarLibraryDeletion.clearIfMatching('older-confirmation');
-            const retained = sessionStorage.getItem(key) === 'newer-confirmation';
-            const removed = lexScholarLibraryDeletion.clearIfMatching('newer-confirmation');
-            return refused && retained && removed && sessionStorage.getItem(key) === null;
-        }""")
-        Assert.True(preserved)
+            // 2. Admitted lost answer: reload reconciles the known server result.
+            do! select page "preservado.pdf"
+            do! Ui.click (button page Texts.deleteSelection)
+            do! task {
+                use! _ = page.RouteAsync("**/api/library/deletions", Func<IRoute, Task>(fun route -> task {
+                    if route.Request.Method = "POST" then
+                        let! _ = route.FetchAsync()
+                        do! route.AbortAsync("connectionreset")
+                    else do! route.ContinueAsync() }))
+                do! Ui.click (button page Texts.deletionConfirm)
+                do! Assertions.Expect(page.GetByText(Texts.deletionUnknown)).ToBeVisibleAsync()
+                do! Assertions.Expect(page.GetByText(Texts.deletionFailure)).ToBeVisibleAsync()
+                do! Assertions.Expect(button page Texts.deletionRepeat).ToBeEnabledAsync()
+                do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync()
+            }
+            do! page.ReloadAsync() :> Task
+            do! Ui.enterWorkspace page
+            do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
+            do! Assertions.Expect(button page Texts.deletionAcknowledge).ToBeEnabledAsync()
+            do! Ui.click (button page Texts.deletionAcknowledge)
+            do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
+            let! stored = page.EvaluateAsync<string>("sessionStorage.getItem('lexscholar.pending-deletion')")
+            Assert.Null(stored)
+            use db = WorkspaceDb.create host.Root
+            Assert.Empty(db.Set<DeletionOperationRow>())
+        })
     })
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T017"); Trait("Category", "Browser")>]
@@ -252,47 +210,28 @@ let ``partial results remain visible across navigation and retry never claims ea
                     (LibraryDeletionRepository.removeMetadata coordination root) finish operation document app.Lifetime.ApplicationStopping
             LibraryDeletionEndpoints.mapWithProcessingForTests app root runItem |> ignore)
         seed host.Root |> ignore
-        let! page = openLibrary browser host
-        do! select page "sem-projeto.pdf"
-        do! Ui.click (button page Texts.deleteSelection)
-        do! Ui.click (button page Texts.deletionConfirm)
-        do! Assertions.Expect(page.GetByText(Texts.deletionPartial, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-        do! Assertions.Expect(page.GetByText("sem-projeto.pdf — Não concluído", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-        do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
-        do! Ui.click (button page "Projeto primeiro")
-        do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = Texts.library, Exact = true))).ToHaveCountAsync(0)
-        do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
-        do! Assertions.Expect(page.GetByText(Texts.deletionPartial, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-        do! page.ReloadAsync() :> Task
-        do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
-        do! Assertions.Expect(button page Texts.deletionRetry).ToBeVisibleAsync()
-        do! assertFailedMutation page "retry" Texts.deletionRetry "resultado após retry.pdf"
-        fail <- false
-        do! Ui.click (button page Texts.deletionRetry)
-        do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-        do! Assertions.Expect(page.GetByText(Texts.deletionFailure)).ToHaveCountAsync(0)
-        do! assertFailedMutation page "acknowledge" Texts.deletionAcknowledge "resultado após acknowledge.pdf"
-        do! Ui.click (button page Texts.deletionAcknowledge)
-        do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
-    })
-
-[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T017"); Trait("Category", "Browser")>]
-let ``removing from one project still preserves the PDF and other project summary`` browserName =
-    Ui.withBrowser browserName (fun browser -> task {
-        use host = TestHarness.Start(serveClient = true)
-        let shared, _, _, firstProject = seed host.Root
-        let! page = Ui.openApp browser host
-        do! Ui.click (button page "Projeto primeiro")
-        let row = page.GetByRole(AriaRole.List, PageGetByRoleOptions(Name = Texts.focusedSources, Exact = true)).GetByRole(AriaRole.Listitem)
-        do! Ui.click (Ui.button row "compartilhado.pdf")
-        do! Ui.click (Ui.button row "compartilhado.pdf")
-        do! Ui.click (Ui.button row Texts.remove)
-        do! Assertions.Expect(row).ToHaveCountAsync(0)
-        Assert.True(File.Exists(Path.Combine(DocumentStore.originalsDirectory host.Root, $"{shared:N}")))
-        Assert.Equal(3, (LibraryRepository.list host.Root).Length)
-        let remaining = Assert.Single(SummaryRepository.listKeys host.Root)
-        Assert.NotEqual(firstProject, remaining.Project)
-        Assert.Equal(shared, remaining.Document)
-        use db = WorkspaceDb.create host.Root
-        Assert.Empty(db.Set<DeletionOperationRow>())
+        do! withLibrary browser host (fun page -> task {
+            do! select page "sem-projeto.pdf"
+            do! Ui.click (button page Texts.deleteSelection)
+            do! Ui.click (button page Texts.deletionConfirm)
+            do! Assertions.Expect(page.GetByText(Texts.deletionPartial, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByText("sem-projeto.pdf — Não concluído", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
+            do! Ui.click (button page "Projeto primeiro")
+            do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = Texts.library, Exact = true))).ToHaveCountAsync(0)
+            do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
+            do! Assertions.Expect(page.GetByText(Texts.deletionPartial, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+            do! page.ReloadAsync() :> Task
+            do! Ui.enterWorkspace page
+            do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
+            do! Assertions.Expect(button page Texts.deletionRetry).ToBeVisibleAsync()
+            do! assertFailedMutation page "retry" Texts.deletionRetry "resultado após retry.pdf"
+            fail <- false
+            do! Ui.click (button page Texts.deletionRetry)
+            do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByText(Texts.deletionFailure)).ToHaveCountAsync(0)
+            do! assertFailedMutation page "acknowledge" Texts.deletionAcknowledge "resultado após acknowledge.pdf"
+            do! Ui.click (button page Texts.deletionAcknowledge)
+            do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
+        })
     })

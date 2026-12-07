@@ -1,5 +1,6 @@
-# Builds LexScholar and runs the full test suite, including the Playwright
-# browser tests in Chromium and Firefox, with the same commands as CLAUDE.md.
+# Builds LexScholar and runs the full test suite on both native Linux x86-64
+# and native macOS ARM64, including the Playwright browser tests in Chromium
+# and Firefox against each lane's published candidate archive.
 # The SC-002 corpus tests are outside LexScholar.sln and are not run here.
 name: CI
 
@@ -17,29 +18,201 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
+  changes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      run_suite: ${{ steps.classify.outputs.run_suite }}
     steps:
       - uses: actions/checkout@v6
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+
+      - name: Classify changed paths (fail-closed)
+        id: classify
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "Non-PR event (${{ github.event_name }}): running full dual-lane suite."
+            echo "run_suite=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify -q HEAD^2 >/dev/null; then
+            echo "Checkout is not a PR merge commit: failing closed to full suite."
+            echo "run_suite=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          run_suite=false
+          count=0
+          while IFS= read -r -d '' file; do
+            count=$((count + 1))
+            case "$file" in
+              docs/*.md|specs/*.md) ;;
+              *.md)
+                if [[ "$file" == */* ]]; then
+                  run_suite=true
+                fi
+                ;;
+              *)
+                run_suite=true
+                ;;
+            esac
+          done < <(git -c core.quotepath=false diff --no-renames -z --name-only HEAD^1 HEAD)
+          if [ "$count" -eq 0 ]; then
+            echo "Empty diff: failing closed to full suite."
+            run_suite=true
+          fi
+          echo "Changed files: $count -> run_suite=$run_suite"
+          echo "run_suite=$run_suite" >> "$GITHUB_OUTPUT"
+
+  native-suite:
+    needs: [changes]
+    if: needs.changes.outputs.run_suite == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: linux-x64
+            os: ubuntu-24.04
+            expected_os: Linux
+            expected_arch: x86_64
+            playwright_args: --with-deps chromium firefox
+          - lane: macos-arm64
+            os: macos-15
+            expected_os: Darwin
+            expected_arch: arm64
+            playwright_args: chromium firefox
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Verify native OS and architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_os="$(uname -s)"
+          actual_arch="$(uname -m)"
+          echo "lane=${{ matrix.lane }} os=$actual_os arch=$actual_arch revision=$GITHUB_SHA"
+          test "$actual_os" = "${{ matrix.expected_os }}"
+          test "$actual_arch" = "${{ matrix.expected_arch }}"
+          uname -a
+          if [ "$actual_os" = Darwin ]; then sw_vers; else cat /etc/os-release; fi
+
+      - name: OpenCode permission and package path regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/test_opencode_permissions.py
+          bash tests/scripts/package-workspace-tests.sh
 
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
 
+      - name: Record .NET runtime and SDK versions
+        shell: bash
+        run: dotnet --info
+
       - name: Restore
+        shell: bash
         run: dotnet restore LexScholar.sln -warnaserror
 
       - name: Build
+        shell: bash
         run: dotnet build LexScholar.sln -c Release --no-restore -warnaserror
 
-      - name: Install Playwright browsers
-        run: scripts/install-browsers.sh --with-deps chromium firefox
+      - name: Install Playwright browsers and record versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/install-browsers.sh ${{ matrix.playwright_args }}
+          if [ "$(uname -s)" = Darwin ]; then
+            pw_cache="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/Library/Caches/ms-playwright}"
+          else
+            pw_cache="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+          fi
+          test -d "$pw_cache"
+          chromium_dir="$(find "$pw_cache" -maxdepth 2 -type d -name 'chromium-*' | sort | head -1)"
+          firefox_dir="$(find "$pw_cache" -maxdepth 2 -type d -name 'firefox-*' | sort | head -1)"
+          echo "Playwright chromium: ${chromium_dir:-MISSING}"
+          echo "Playwright firefox: ${firefox_dir:-MISSING}"
+          test -n "$chromium_dir"
+          test -n "$firefox_dir"
 
-      - name: Test
-        run: dotnet test --solution LexScholar.sln --configuration Release --no-build
+      - name: Publish candidate archive once and record digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive_dir="$RUNNER_TEMP/candidate-${{ matrix.lane }}"
+          mkdir -p "$archive_dir"
+          archive="$(bash scripts/package-workspace.sh "$archive_dir/lexscholar-${{ matrix.lane }}-${GITHUB_SHA}.tar.gz")"
+          test -s "$archive"
+          digest="$(shasum -a 256 "$archive" | awk '{print $1}')"
+          printf '%s  %s\n' "$digest" "$(basename "$archive")" > "${archive}.sha256"
+          cat "${archive}.sha256"
+          printf 'LEXSCHOLAR_CANDIDATE_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+          printf 'CANDIDATE_SHA256=%s\n' "$digest" >> "$GITHUB_ENV"
+
+      - name: Upload candidate archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: lexscholar-candidate-${{ matrix.lane }}
+          path: |
+            ${{ runner.temp }}/candidate-${{ matrix.lane }}/*.tar.gz
+            ${{ runner.temp }}/candidate-${{ matrix.lane }}/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Test full solution against candidate archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${LEXSCHOLAR_CANDIDATE_ARCHIVE:-}"
+          test -f "$LEXSCHOLAR_CANDIDATE_ARCHIVE"
+          log="$RUNNER_TEMP/test-${{ matrix.lane }}.log"
+          dotnet test --solution LexScholar.sln --configuration Release --no-build 2>&1 | tee "$log"
+          esc="$(printf '\033')"
+          read -r total failed skipped < <(LC_ALL=C sed -E "s/${esc}\[[0-9;?]*[A-Za-z]//g" "$log" | awk '
+            /^[[:space:]]+total: [0-9]+/   { t += $2 }
+            /^[[:space:]]+failed: [0-9]+/  { f += $2 }
+            /^[[:space:]]+skipped: [0-9]+/ { s += $2 }
+            END { print t + 0, f + 0, s + 0 }')
+          echo "Lane ${{ matrix.lane }} summary: total=$total failed=$failed skipped=$skipped revision=$GITHUB_SHA sha256=$CANDIDATE_SHA256"
+          test "$total" -gt 0
+          test "$failed" -eq 0
+          test "$skipped" -eq 0
 
       # Keeps the agents' quiet check script working against real test output
-      # (a task whose tests span two projects).
+      # (a task whose tests span two projects) on both Linux and macOS.
       - name: Agent check script
+        shell: bash
         run: scripts/check.sh T022
+
+  build-and-test:
+    needs: [changes, native-suite]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require path classification and native lanes when applicable
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          RUN_SUITE: ${{ needs.changes.outputs.run_suite }}
+          NATIVE_RESULT: ${{ needs.native-suite.result }}
+        run: |
+          set -euo pipefail
+          echo "event=$EVENT_NAME changes=$CHANGES_RESULT run_suite=$RUN_SUITE native-suite=$NATIVE_RESULT"
+          test "$CHANGES_RESULT" = "success"
+          if [ "$RUN_SUITE" = "true" ]; then
+            test "$NATIVE_RESULT" = "success"
+          elif [ "$RUN_SUITE" = "false" ]; then
+            test "$EVENT_NAME" = "pull_request"
+            test "$NATIVE_RESULT" = "skipped"
+          else
+            echo "Unexpected run_suite output: $RUN_SUITE" >&2
+            exit 1
+          fi
