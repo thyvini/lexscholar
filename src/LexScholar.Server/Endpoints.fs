@@ -29,5 +29,6 @@ module Endpoints =
         LibraryEndpoints.map app configuration jobs coordination
         DocumentEndpoints.map app configuration coordination
         let vault = ChatGptEndpoints.map app configuration
+        SummaryProviderEndpoints.map app configuration |> ignore
         SummaryEndpoints.map app configuration vault jobs
         LibraryDeletionEndpoints.mapProduction app directory
