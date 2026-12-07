@@ -130,13 +130,18 @@ let ``custom compatible service validates endpoint locally and submits loopback 
     Assert.True(showsApiKeyField m)
     Assert.False(requiresApiKey m)
 
-    // Missing endpoint
-    let missingEp, e1 = update Submit m
+    // Missing model is checked first, then missing endpoint once model is provided
+    let missingModel, e0 = update Submit m
+    Assert.Equal(None, e0)
+    Assert.Equal(Some (ValidationFailed MissingModel), missingModel.Notice)
+
+    let withModel = fst (update (EditModel "local-m") m)
+    let missingEp, e1 = update Submit withModel
     Assert.Equal(None, e1)
     Assert.Equal(Some (ValidationFailed MissingEndpoint), missingEp.Notice)
 
     // Invalid endpoint
-    let badEp = fst (update (EditEndpoint "not-a-url") m) |> fun s -> fst (update (EditModel "local-m") s)
+    let badEp = fst (update (EditEndpoint "not-a-url") withModel)
     let badRes, e2 = update Submit badEp
     Assert.Equal(None, e2)
     Assert.Equal(Some (ValidationFailed InvalidEndpoint), badRes.Notice)
