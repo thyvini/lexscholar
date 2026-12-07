@@ -10,6 +10,7 @@
     <Compile Include="../RunnerSmoke.fs" Link="RunnerSmoke.fs" />
     <Compile Include="PortsTests.fs" />
     <Compile Include="SummarizeTests.fs" />
+    <Compile Include="SummaryProviderAccessTests.fs" />
     <Compile Include="ChatGptAccessTests.fs" />
     <Compile Include="SummaryJobsTests.fs" />
     <Compile Include="LibraryCoordinationTests.fs" />
