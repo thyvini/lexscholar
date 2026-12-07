@@ -203,18 +203,27 @@ let click (control: ILocator) = task {
     do! control.ClickAsync()
 }
 
-let signInWithChatGpt (page: IPage) (_harness: TestHarness) (fake: FakeOpenAi) = task {
-    let authorization = TaskCompletionSource<Uri>()
-    let intercept (route: IRoute) : Task =
-        authorization.TrySetResult(Uri route.Request.Url) |> ignore
-        route.FulfillAsync(RouteFulfillOptions(Status = 200, ContentType = "text/html", Body = "<html><body>OpenAI</body></html>"))
-    use! _ = page.RouteAsync("https://auth.openai.com/**", Func<IRoute, Task>(intercept))
-    do! click (page.Locator("button[data-oai-siwc-button]").First)
-    let! url = authorization.Task
-    let query = System.Web.HttpUtility.ParseQueryString url.Query
-    fake.Nonce <- query["nonce"]
-    let state = Uri.EscapeDataString query["state"]
-    let callback = query["redirect_uri"]
-    let! _ = page.GotoAsync($"{callback}?state={state}&code=code-1&client_id={fake.ClientId}")
-    return ()
+/// Configures a cloud preset (Google Gemini) via the top-bar "Serviço de resumo" panel.
+let configureCloudProvider (page: IPage) = task {
+    let toggle = page.Locator(".top-bar button.provider-toggle")
+    do! click toggle
+    let panel = page.Locator(".provider-panel")
+    do! Assertions.Expect(panel).ToBeVisibleAsync()
+    let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "gemini" |])
+    do! panel.GetByLabel(Texts.providerApiKeyLabel).FillAsync("test-api-key")
+    do! click (button panel Texts.providerSave)
+    do! Assertions.Expect(panel).ToHaveCountAsync(0)
+    do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Google Gemini")
+}
+
+/// Configures local Ollama (no API key) via the top-bar "Serviço de resumo" panel.
+let configureLocalOllama (page: IPage) = task {
+    let toggle = page.Locator(".top-bar button.provider-toggle")
+    do! click toggle
+    let panel = page.Locator(".provider-panel")
+    do! Assertions.Expect(panel).ToBeVisibleAsync()
+    let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "ollama" |])
+    do! click (button panel Texts.providerSave)
+    do! Assertions.Expect(panel).ToHaveCountAsync(0)
+    do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Ollama (local)")
 }

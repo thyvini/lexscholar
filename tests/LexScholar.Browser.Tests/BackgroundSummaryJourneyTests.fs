@@ -64,7 +64,7 @@ let private expectCitation (page: IPage) = task {
 let ``deleting a finished summary requires confirmation and survives restart`` (browserName: string) =
     Ui.withBrowser browserName (fun browser -> task {
         use workspace = TemporaryWorkspace.Create()
-        use fake = new FakeOpenAi(ResponsesScript.Completed answer)
+        use fake = new FakeChatService(ChatScript.Reply answer)
         do!
             task {
                 use harness = TestHarness.Start(serveClient = true, summaryHandler = fake, workspace = workspace)
@@ -72,16 +72,13 @@ let ``deleting a finished summary requires confirmation and survives restart`` (
                     do! createProject page "Alpha"
                     do! importAndAdd page "article-en.pdf"
                     do! openDocument page "article-en.pdf"
-                    do! Ui.signInWithChatGpt page harness fake
-                    do! openDocument page "article-en.pdf"
+                    do! Ui.configureCloudProvider page
                     do! click (summarizeButton page)
                     do! click (button (page.GetByRole(AriaRole.Alertdialog)) Texts.sendAndSummarize)
                     do! expectCitation page
                     do! click (button (panel page) LexScholar.Client.Texts.delete)
                     let dialog = page.GetByRole(AriaRole.Alertdialog)
                     do! Assertions.Expect(dialog).ToContainTextAsync(LexScholar.Client.Texts.confirmDelete)
-                    do! Assertions.Expect(page.Locator(".summary-using-plan")).ToContainTextAsync(LexScholar.Client.Texts.usingPlan)
-                    do! Assertions.Expect(page.Locator(".summary-using-plan").GetByRole(AriaRole.Link)).ToBeVisibleAsync()
                     do! click (button dialog LexScholar.Client.Texts.cancel)
                     do! Assertions.Expect(panel page).ToContainTextAsync("Main idea")
                     do! click (button (panel page) LexScholar.Client.Texts.delete)
@@ -100,15 +97,14 @@ let ``deleting a finished summary requires confirmation and survives restart`` (
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T004"); Trait("Task", "T010"); Trait("Task", "T007"); Trait("Category", "Browser")>]
 let ``returning to a running summary shows progress, updates markers live and displays the finished summary`` (browserName: string) =
     Ui.withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi(ResponsesScript.Hold answer)
+        use fake = new FakeChatService(ChatScript.Hold answer)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! Ui.withPage browser harness (fun page -> task {
             do! createProject page "Alpha"
             do! importAndAdd page "article-en.pdf"
             do! importAndAdd page "article-pt.pdf"
             do! openDocument page "article-en.pdf"
-            do! Ui.signInWithChatGpt page harness fake
-            do! openDocument page "article-en.pdf"
+            do! Ui.configureCloudProvider page
             do! click (summarizeButton page)
             do! click (button (page.GetByRole(AriaRole.Alertdialog)) Texts.sendAndSummarize)
             do! fake.Waiting.WaitAsync(TimeSpan.FromSeconds 30.)
@@ -132,21 +128,20 @@ let ``returning to a running summary shows progress, updates markers live and di
             do! expectCitation page
             do! Assertions.Expect(page.GetByTestId("main").Locator("iframe")).ToHaveCountAsync(0)
             Assert.False(fake.Cancelled.IsCompleted)
-            Assert.Equal(1, (fake.RequestsTo("api.openai.com", "/v1/responses")).Length)
+            Assert.Equal(1, fake.Requests.Length)
         })
     })
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T008"); Trait("Task", "T007"); Trait("Category", "Browser")>]
 let ``Stop clears a running summary, the held call is cancelled and she can ask again`` (browserName: string) =
     Ui.withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi(fun call -> if call = 1 then ResponsesScript.Hold answer else ResponsesScript.Completed answer)
+        use fake = new FakeChatService(fun call -> if call = 1 then ChatScript.Hold answer else ChatScript.Reply answer)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! Ui.withPage browser harness (fun page -> task {
             do! createProject page "Alpha"
             do! importAndAdd page "article-en.pdf"
             do! openDocument page "article-en.pdf"
-            do! Ui.signInWithChatGpt page harness fake
-            do! openDocument page "article-en.pdf"
+            do! Ui.configureCloudProvider page
             do! click (summarizeButton page)
             do! click (button (page.GetByRole(AriaRole.Alertdialog)) Texts.sendAndSummarize)
             do! fake.Waiting.WaitAsync(TimeSpan.FromSeconds 30.)
@@ -154,24 +149,23 @@ let ``Stop clears a running summary, the held call is cancelled and she can ask 
             do! fake.Cancelled.WaitAsync(TimeSpan.FromSeconds 30.)
             do! Assertions.Expect(summarizeButton page).ToBeVisibleAsync()
             do! Assertions.Expect(page.GetByRole(AriaRole.Status).Filter(LocatorFilterOptions(HasText = "Gerando resumo"))).ToHaveCountAsync(0)
-            Assert.Equal(1, (fake.RequestsTo("api.openai.com", "/v1/responses")).Length)
+            Assert.Equal(1, fake.Requests.Length)
             do! click (summarizeButton page)
             do! expectCitation page
-            Assert.Equal(2, (fake.RequestsTo("api.openai.com", "/v1/responses")).Length)
+            Assert.Equal(2, fake.Requests.Length)
         })
     })
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T013"); Trait("Task", "T007"); Trait("Category", "Browser")>]
 let ``dismissing while the ask is still in flight stops the job that the late POST creates`` (browserName: string) =
     Ui.withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi(fun call -> if call = 1 then ResponsesScript.Hold answer else ResponsesScript.Completed answer)
+        use fake = new FakeChatService(fun call -> if call = 1 then ChatScript.Hold answer else ChatScript.Reply answer)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! Ui.withPage browser harness (fun page -> task {
             do! createProject page "Alpha"
             do! importAndAdd page "article-en.pdf"
             do! openDocument page "article-en.pdf"
-            do! Ui.signInWithChatGpt page harness fake
-            do! openDocument page "article-en.pdf"
+            do! Ui.configureCloudProvider page
             do! click (summarizeButton page)
             do! Assertions.Expect(page.GetByRole(AriaRole.Alertdialog)).ToBeVisibleAsync()
             // Hold the POST in the browser: the DELETE reaches the server before any job exists, then the POST lands.
@@ -193,7 +187,7 @@ let ``dismissing while the ask is still in flight stops the job that the late PO
             let! route = intercepted.Task.WaitAsync(TimeSpan.FromSeconds 30.)
             do! click (button (page.GetByRole(AriaRole.Status).Filter(LocatorFilterOptions(HasText = "Gerando resumo"))) Texts.close)
             do! deleted.Task.WaitAsync(TimeSpan.FromSeconds 30.)
-            Assert.Equal(0, (fake.RequestsTo("api.openai.com", "/v1/responses")).Length)
+            Assert.Equal(0, fake.Requests.Length)
             do! route.ContinueAsync()
             // The POST creates the job after the first DELETE; the second DELETE stops it (whether or not its call reached the fake yet).
             do! secondDeleted.Task.WaitAsync(TimeSpan.FromSeconds 30.)

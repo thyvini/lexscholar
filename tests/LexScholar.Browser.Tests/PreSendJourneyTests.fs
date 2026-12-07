@@ -24,19 +24,18 @@ let ``feedback replacement is atomic across navigation failure and non destructi
     Ui.withBrowser browserName (fun browser -> task {
         let newer = """{"points":[{"text":"Nova tese","pages":[2]},{"text":"Invalid citation","pages":[999]}]}"""
         let fourth = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        use fake = new FakeOpenAi(fun number ->
+        use fake = new FakeChatService(fun number ->
             match number with
-            | 1 -> ResponsesScript.Completed answer
-            | 2 -> ResponsesScript.Hold newer
-            | 3 -> ResponsesScript.Failed "server_error"
-            | _ -> fourth.TrySetResult() |> ignore; ResponsesScript.WaitUntilCancelled)
+            | 1 -> ChatScript.Reply answer
+            | 2 -> ChatScript.Hold newer
+            | 3 -> ChatScript.Status 500
+            | _ -> fourth.TrySetResult() |> ignore; ChatScript.WaitUntilCancelled)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! Ui.withPage browser harness (fun page -> task {
             let deletes = System.Collections.Concurrent.ConcurrentBag<string>()
             page.Request.Add(fun request -> if request.Method = "DELETE" then deletes.Add(request.Url))
             do! SummaryJourneyTests.arrange page
-            do! Ui.signInWithChatGpt page harness fake
-            do! openDocument page "article-en.pdf"
+            do! Ui.configureCloudProvider page
             do! click (button (page.Locator("body")) Texts.summarize)
             do! click (button (page.GetByRole(AriaRole.Alertdialog)) Texts.sendAndSummarize)
             do! Assertions.Expect(page.Locator(".summary-points")).ToContainTextAsync("Main idea")
@@ -44,7 +43,7 @@ let ``feedback replacement is atomic across navigation failure and non destructi
             do! page.GetByLabel(Texts.feedbackLabel).FillAsync(feedback)
             do! click (button (page.Locator("body")) Texts.regenerate)
             let dialog = page.GetByRole(AriaRole.Alertdialog)
-            do! Assertions.Expect(dialog).ToContainTextAsync(Texts.feedbackPrivacy)
+            do! Assertions.Expect(dialog).ToContainTextAsync(Texts.providerFeedbackPrivacy "Google Gemini" "generativelanguage.googleapis.com" "gemini-3.5-flash-lite")
             do! click (button dialog Texts.sendAndSummarize)
             do! fake.Waiting
             do! Assertions.Expect(page.Locator(".summary-points")).ToContainTextAsync("Main idea")
@@ -57,7 +56,7 @@ let ``feedback replacement is atomic across navigation failure and non destructi
             do! Assertions.Expect(page.Locator(".summary-points")).Not.ToContainTextAsync("Main idea")
             do! Assertions.Expect(page.Locator(".summary-points")).Not.ToContainTextAsync("Invalid citation")
             do! Assertions.Expect(page.Locator(".summary-points a.citation")).ToHaveAttributeAsync("href", System.Text.RegularExpressions.Regex("#page=2$"))
-            Assert.Contains(fake.RequestsTo("api.openai.com", "/v1/responses"), fun request -> request.Body.Contains(feedback))
+            Assert.Contains(fake.Requests, fun request -> request.Body.Contains(feedback))
             do! click (button (page.Locator("body")) Texts.regenerate)
             do! click (button (page.GetByRole(AriaRole.Alertdialog)) Texts.sendAndSummarize)
             do! Assertions.Expect(page.GetByText(Texts.replacementFailed, PageGetByTextOptions(Exact = false))).ToBeVisibleAsync()
@@ -80,21 +79,20 @@ let ``feedback replacement is atomic across navigation failure and non destructi
     })
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T023"); Trait("Category", "Browser")>]
-let ``optional first summary instruction survives cancelled consent and is sent through the plan`` (browserName: string) =
+let ``optional first summary instruction survives cancelled consent and is sent through the provider`` (browserName: string) =
     Ui.withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi(ResponsesScript.Completed answer)
+        use fake = new FakeChatService(ChatScript.Reply answer)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! Ui.withPage browser harness (fun page -> task {
             do! SummaryJourneyTests.arrange page
-            do! Ui.signInWithChatGpt page harness fake
-            do! openDocument page "article-en.pdf"
+            do! Ui.configureCloudProvider page
             let field = page.GetByLabel(Texts.instructionLabel)
             do! Assertions.Expect(field).ToHaveAttributeAsync("maxlength", "2000")
             do! field.FillAsync("Quero comparar as teses do autor.")
             do! click (button (page.Locator("body")) Texts.summarize)
             let dialog = page.GetByRole(AriaRole.Alertdialog)
-            do! Assertions.Expect(dialog).ToContainTextAsync("sua instrução opcional")
-            Assert.Empty(fake.RequestsTo("api.openai.com", "/v1/responses"))
+            do! Assertions.Expect(dialog).ToContainTextAsync("instrução opcional")
+            Assert.Empty(fake.Requests)
             do! click (button dialog Texts.cancel)
             do! Assertions.Expect(field).ToHaveValueAsync("Quero comparar as teses do autor.")
             let instruction = "Quero os fundamentos e limites da tese."
@@ -102,12 +100,12 @@ let ``optional first summary instruction survives cancelled consent and is sent 
             do! click (button (page.Locator("body")) Texts.summarize)
             do! click (button dialog Texts.sendAndSummarize)
             do! Assertions.Expect(page.Locator(".summary-points")).ToContainTextAsync("Main idea")
-            use outgoing = System.Text.Json.JsonDocument.Parse((Assert.Single(fake.RequestsTo("api.openai.com", "/v1/responses"))).Body)
-            Assert.DoesNotContain(instruction, outgoing.RootElement.GetProperty("instructions").GetString())
-            let input = outgoing.RootElement.GetProperty("input")
-            Assert.Equal(2, input.GetArrayLength())
-            Assert.Equal("user", input.[1].GetProperty("role").GetString())
-            Assert.Contains(instruction, input.[1].GetProperty("content").GetString())
+            use outgoing = System.Text.Json.JsonDocument.Parse((Assert.Single(fake.Requests)).Body)
+            let messages = outgoing.RootElement.GetProperty("messages")
+            Assert.Equal(3, messages.GetArrayLength())
+            Assert.DoesNotContain(instruction, messages.[0].GetProperty("content").GetString())
+            Assert.Equal("user", messages.[2].GetProperty("role").GetString())
+            Assert.Contains(instruction, messages.[2].GetProperty("content").GetString())
             do! Assertions.Expect(page.GetByText(instruction, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
             do! Assertions.Expect(field).ToHaveCountAsync(0)
         })
@@ -116,13 +114,12 @@ let ``optional first summary instruction survives cancelled consent and is sent 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T020"); Trait("Category", "Browser")>]
 let ``send confirmation is a centered modal with keyboard cancellation and deliberate send`` (browserName: string) =
     Ui.withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi(ResponsesScript.Completed answer)
+        use fake = new FakeChatService(ChatScript.Reply answer)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! Ui.withPage browser harness (fun page -> task {
             do! page.SetViewportSizeAsync(1440, 900)
             do! SummaryJourneyTests.arrange page
-            do! Ui.signInWithChatGpt page harness fake
-            do! openDocument page "article-en.pdf"
+            do! Ui.configureCloudProvider page
             let summarize = button (page.Locator("body")) Texts.summarize
             do! click summarize
             let dialog = page.GetByRole(AriaRole.Alertdialog)
@@ -130,8 +127,10 @@ let ``send confirmation is a centered modal with keyboard cancellation and delib
             let! disclosure = dialog.Locator("#send-disclosure").InnerTextAsync()
             let! information = dialog.Locator("#send-information").InnerTextAsync()
             Assert.Contains("article-en.pdf", disclosure)
-            Assert.Contains("researcher@example.test", disclosure)
-            Assert.Equal(Texts.confirmationNote, information)
+            Assert.Contains("Google Gemini", disclosure)
+            Assert.Contains("generativelanguage.googleapis.com", disclosure)
+            Assert.Contains("gemini-3.5-flash-lite", disclosure)
+            Assert.Equal(Texts.providerConfirmPrivacyNote, information)
             do! Assertions.Expect(dialog).ToHaveAccessibleDescriptionAsync($"{disclosure} {information}")
             do! Assertions.Expect(dialog).ToHaveCSSAsync("position", "fixed")
             do! Assertions.Expect(dialog).ToHaveAttributeAsync("aria-modal", "true")
@@ -152,14 +151,12 @@ let ``send confirmation is a centered modal with keyboard cancellation and delib
             do! Assertions.Expect(cancel).ToBeFocusedAsync()
             do! page.Mouse.ClickAsync(20.0f, 80.0f)
             do! Assertions.Expect(dialog).ToBeVisibleAsync()
-            Assert.Empty(fake.RequestsTo("api.openai.com", "/v1/responses"))
+            Assert.Empty(fake.Requests)
             do! cancel.FocusAsync()
             do! page.Keyboard.PressAsync("Tab")
             do! Assertions.Expect(send).ToBeFocusedAsync()
-            do! page.Keyboard.PressAsync("Tab")
-            do! Assertions.Expect(dialog.GetByRole(AriaRole.Link)).ToBeFocusedAsync()
             do! page.Keyboard.PressAsync("Shift+Tab")
-            do! Assertions.Expect(send).ToBeFocusedAsync()
+            do! Assertions.Expect(cancel).ToBeFocusedAsync()
             do! page.SetViewportSizeAsync(480, 700)
             let! narrow = dialog.BoundingBoxAsync()
             Assert.InRange(float narrow.X, 15.0, 17.0)
@@ -168,18 +165,18 @@ let ``send confirmation is a centered modal with keyboard cancellation and delib
             do! page.Keyboard.PressAsync("Escape")
             do! Assertions.Expect(dialog).ToHaveCountAsync(0)
             do! Assertions.Expect(summarize).ToBeFocusedAsync()
-            Assert.Empty(fake.RequestsTo("api.openai.com", "/v1/responses"))
+            Assert.Empty(fake.Requests)
             do! page.Keyboard.PressAsync("Enter")
             do! Assertions.Expect(cancel).ToBeFocusedAsync()
             do! page.Keyboard.PressAsync("Enter")
             do! Assertions.Expect(dialog).ToHaveCountAsync(0)
             do! Assertions.Expect(summarize).ToBeFocusedAsync()
-            Assert.Empty(fake.RequestsTo("api.openai.com", "/v1/responses"))
+            Assert.Empty(fake.Requests)
             do! page.Keyboard.PressAsync("Enter")
             do! Assertions.Expect(cancel).ToBeFocusedAsync()
             do! page.Keyboard.PressAsync("Tab")
             do! page.Keyboard.PressAsync("Enter")
             do! Assertions.Expect(page.Locator(".summary-points")).ToContainTextAsync("Main idea")
-            Assert.Single(fake.RequestsTo("api.openai.com", "/v1/responses")) |> ignore
+            Assert.Single(fake.Requests) |> ignore
         })
     })

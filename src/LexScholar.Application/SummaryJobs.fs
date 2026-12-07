@@ -31,7 +31,7 @@ type private Job =
     { Id: Guid
       Regeneration: bool
       Source: CancellationTokenSource
-      /// The token the job's service calls receive and `Complete` checks: the source's own, or a plan run's (cancelled by sign-out).
+      /// The token the job's service calls receive and `Complete` checks: the source's own, or a provider run's (cancelled on provider change/removal).
       Effective: CancellationToken
       mutable State: JobState
       mutable Run: Task }
@@ -178,7 +178,7 @@ type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoo
             match current key id with
             | Some job when (match job.State with JobState.Running _ -> true | _ -> false) ->
                 if job.Effective.IsCancellationRequested then
-                    end' job (JobState.Failed ("signed_out", Summarize.failureDetail Summarize.ServiceError.SignedOut, None))
+                    end' job (JobState.Failed ("provider_changed", "The summary stopped because the summary provider configuration changed or was removed.", None))
                     false
                 else
                     // Saved inside the lock, before the job is dropped: a `Dismiss` or a restart sees the row or the job, never neither.

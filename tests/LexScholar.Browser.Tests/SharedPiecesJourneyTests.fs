@@ -10,9 +10,9 @@ open LexScholar.Server.Tests
 open LexScholar.Browser.Tests.Ui
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T001"); Trait("Category", "Browser")>]
-let ``fonts are served locally and fake sign-in shows the current account`` (browserName: string) =
+let ``fonts are served locally and in-app provider setup shows the active provider`` (browserName: string) =
     withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi()
+        use fake = new FakeChatService(ChatScript.Reply """{"points":[]}""")
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! withBaseContext browser harness.Client.BaseAddress (fun context -> task {
             let! page = context.NewPageAsync()
@@ -41,8 +41,7 @@ let ``fonts are served locally and fake sign-in shows the current account`` (bro
             do! click (button document Texts.addFocused)
             let associated = page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = "valid.pdf"))
             do! click (button associated Texts.openDocument)
-            do! signInWithChatGpt page harness fake
-            do! click (button associated Texts.openDocument)
-            do! Assertions.Expect(page.Locator(".chatgpt-account")).ToContainTextAsync(Texts.chatGptAccount "researcher@example.test")
+            do! configureCloudProvider page
+            do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Google Gemini")
         })
     })

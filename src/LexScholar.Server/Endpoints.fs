@@ -28,7 +28,6 @@ module Endpoints =
                 isPending = LibraryDeletionRepository.isPending directory)
         LibraryEndpoints.map app configuration jobs coordination
         DocumentEndpoints.map app configuration coordination
-        let vault = ChatGptEndpoints.map app configuration
-        SummaryProviderEndpoints.map app configuration |> ignore
+        let vault = SummaryProviderEndpoints.map app configuration
         SummaryEndpoints.map app configuration vault jobs
         LibraryDeletionEndpoints.mapProduction app directory

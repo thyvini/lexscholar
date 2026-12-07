@@ -1,5 +1,4 @@
-/// The state of a background summary and the status list behind the list markers (F004).
-/// 
+/// The state of a background summary and the status list behind the list markers (F004/F013).
 module LexScholar.Client.SummaryStatus
 
 open System.Text.Json
@@ -20,14 +19,10 @@ type StatusEffect = FetchStatuses of watch: int * delay: bool
 
 let initialStatuses = { Entries = []; Watch = 0; Failures = 0 }
 
-/// How many times in a row a failed fetch is tried again when no summary is known to run (the first fetch after a POST
-/// must not lose a new summary's marker to one bad answer).
 let private retries = 3
 
 let private anyRunning (entries: StatusEntry list) = entries |> List.exists (fun entry -> entry.Status = Status.Running)
 
-/// A refresh starts a new polling loop (its number is `Watch`); a loop whose number is no longer current ends at its next answer.
-/// While any summary runs, the loop asks again after the polling delay; when none runs it stops (research §4).
 let updateStatuses (message: StatusMessage) (model: Statuses) : Statuses * StatusEffect option =
     match message with
     | Refresh ->
@@ -43,12 +38,9 @@ let updateStatuses (message: StatusMessage) (model: Statuses) : Statuses * Statu
             let model = { model with Failures = model.Failures + 1 }
             model, (if anyRunning model.Entries || model.Failures <= retries then Some (FetchStatuses (watch, true)) else None)
 
-/// A change of the active project or the open document fetches the statuses again (AR 4: a tab that polls nothing
-/// catches up here).
 let followView (before: System.Guid option * System.Guid option) (after: System.Guid option * System.Guid option) (model: Statuses) : Statuses * StatusEffect option =
     if before = after then model, None else updateStatuses Refresh model
 
-/// The status list of `GET /api/summaries`; None for a body that is not one.
 let parseStatuses (body: string) : StatusEntry list option =
     try
         use json = JsonDocument.Parse body
@@ -70,9 +62,6 @@ let documentStatus (entries: StatusEntry list) (project: System.Guid) (document:
 let projectStatus (entries: StatusEntry list) (project: System.Guid) : Status option =
     entries |> List.filter (fun entry -> entry.ProjectId = project) |> List.map (fun entry -> entry.Status) |> LexScholar.Domain.Summaries.rollUp
 
-// Reading the summary endpoint's JSON (error bodies, job states) and writing its request, moved here from the
-// NDJSON reader (F004 T003). Pure parsing, no HTTP.
-
 let private intList (element: JsonElement) =
     element.EnumerateArray() |> Seq.map (fun value -> value.GetInt32()) |> Seq.toList
 
@@ -82,22 +71,28 @@ let failureOfCode (code: string) : Summary.Failure =
     | "no_text" -> Summary.NoText
     | "not_enough_text" -> Summary.NotEnoughText
     | "too_many_pages" -> Summary.TooManyPages
+    | "summary_not_configured" -> Summary.NotConfigured
+    | "rate_limited" -> Summary.RateLimited
+    | "provider_changed" -> Summary.ProviderChanged
     | "service_failed" -> Summary.ServiceFailed None
-    | "usage_limit_reached" -> Summary.UsageLimitReached
-    // The problem and the event mean the same: the sign-in is gone.
-    | "signed_out" | "chatgpt_signed_out" -> Summary.SignedOut
-    | "no_plan_access" -> Summary.NoPlanAccess
     | _ -> Summary.RequestFailed
 
-/// An error response's failure. A 409 `confirmation_required` carries the ChatGPT account
-/// to show; anything else maps by its `code`. An unreadable body is a plain failure.
+/// An error response's failure. A 409 `confirmation_required` carries the active provider label,
+/// service host, and model; anything else maps by its `code`. An unreadable body is a plain failure.
 let failureOfBody (body: string) : Summary.Failure =
     try
         use json = JsonDocument.Parse(body)
         let root = json.RootElement
         match root.GetProperty("code").GetString() with
         | "confirmation_required" ->
-            Summary.ConfirmationRequired (Summary.Plan (root.GetProperty("account").GetString()))
+            let text name =
+                match root.TryGetProperty (name: string) with
+                | true, value when value.ValueKind = JsonValueKind.String -> value.GetString()
+                | _ -> ""
+            Summary.ConfirmationRequired
+                { ProviderLabel = text "providerLabel"
+                  ServiceHost = text "serviceHost"
+                  Model = text "model" }
         | code -> failureOfCode code
     with _ -> Summary.RequestFailed
 
@@ -114,21 +109,12 @@ let generated (element: JsonElement) : Summary.Generated =
       ServiceHost = element.GetProperty("serviceHost").GetString()
       Model = element.GetProperty("model").GetString() }
 
-let requestBodyWithInstruction (destination: Summary.Destination option) (confirmed: Summary.Confirmed option) (instruction: string option) : string =
-    let destinationName =
-        match destination with
-        | Some Summary.UsePlan -> Some "chatgpt"
-        | None -> None
+let requestBodyWithInstruction (confirmSend: bool) (instruction: string option) : string =
     let fields =
         [ yield! instruction |> Option.bind LexScholar.Domain.SummaryInstruction.normalize |> Option.map (fun value -> "instruction", box value) |> Option.toList
-          yield! destinationName |> Option.map (fun name -> "destination", box name) |> Option.toList
-          match confirmed with
-          | Some Summary.ConfirmedPlan -> yield "confirmSend", box true
-          | None -> yield "confirmSend", box false ]
+          yield "confirmSend", box confirmSend ]
     JsonSerializer.Serialize(dict fields)
 
-/// The job state of `GET .../summary` or of an answered POST (`SummaryState` of the contract), as the open
-/// document's summary reads it; None for a body that is not one.
 let parseRemote (body: string) : Summary.Remote option =
     try
         use json = System.Text.Json.JsonDocument.Parse body
