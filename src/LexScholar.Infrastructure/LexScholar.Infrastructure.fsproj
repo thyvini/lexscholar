@@ -19,6 +19,7 @@
     <Compile Include="VerifiedDocumentContent.fs" />
     <Compile Include="PdfText.fs" />
     <Compile Include="ChatCompletions.fs" />
+    <Compile Include="SummaryProviderStore.fs" />
     <Compile Include="ChatGptCredentials.fs" />
     <Compile Include="OpenAiAuth.fs" />
     <Compile Include="ResponsesApi.fs" />
