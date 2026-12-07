@@ -10,14 +10,14 @@ open Xunit
 open LexScholar.Server.Tests
 open LexScholar.Client
 
-/// Shares one IPlaywright and, where stable, at most one headless IBrowser per
-/// engine across the test assembly, and sets Playwright's default expectation timeout
-/// once (WebAssembly boot can exceed the 5-second default, especially in Firefox).
-/// Per-engine semaphores allow Chromium and Firefox journeys to run in parallel
-/// without two contexts competing for focus or events in the same browser process.
-/// On macOS, reusing one Firefox browser process across many contexts intermittently
-/// drops form-submit clicks, so macOS Firefox launches a fresh browser per journey
-/// while still sharing the IPlaywright driver and running concurrently with Chromium.
+/// Shares one IPlaywright and reuses one headless Chromium IBrowser across the test
+/// assembly, setting Playwright's default expectation timeout once (WebAssembly boot
+/// can exceed the 5-second default, especially in Firefox). Per-engine semaphores
+/// allow Chromium and Firefox journeys to run in parallel without two contexts
+/// competing for focus or events in the same browser process. Firefox launches a
+/// fresh browser per journey (still sharing the IPlaywright driver and running
+/// concurrently with Chromium) because reusing one Playwright Firefox process across
+/// sequential contexts intermittently drops form-submit clicks on Linux and macOS.
 type SharedBrowsers() as this =
     static let mutable current: SharedBrowsers option = None
     let gate = new SemaphoreSlim(1, 1)
@@ -103,7 +103,7 @@ type SharedBrowsers() as this =
         let! engineGate = getEngineGate name
         do! engineGate.WaitAsync()
         try
-            let reuse = not (OperatingSystem.IsMacOS() && String.Equals(name, "firefox", StringComparison.Ordinal))
+            let reuse = not (String.Equals(name, "firefox", StringComparison.Ordinal))
             if reuse then
                 let! browser = this.GetBrowser(name)
                 do! journey browser
