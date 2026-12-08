@@ -36,8 +36,7 @@ LexScholar creates the folder if it does not exist, readable only by your user a
 | `staging/` | Uploads in progress. Anything left here is deleted the next time LexScholar starts. |
 | `quarantine/` | Stored PDFs that ended up without a library record because an import was interrupted (for example by a crash). LexScholar moves them here when it starts and logs a warning; it never deletes them. You can inspect or delete them yourself. |
 | `exports/` | Temporary export archives. LexScholar cleans up abandoned archives on startup; cleanup can fail, leaving files for a later attempt. |
-| `chatgpt-signin.json` | When signed in, account information, tokens and the send-confirmation record. The file is created with owner-only permissions (`0600`); treat it as a secret. |
-| `chatgpt-welcome-shown` | A marker recording that the ChatGPT welcome message was dismissed. |
+| `summary-provider.json` | When a summary provider is configured, your selected provider, base URL, model, optional API key, and cloud send-confirmation record. Created with owner-only permissions (`0600`); treat it as a secret. Legacy ChatGPT sign-in files (`chatgpt-signin.json`, `chatgpt-signin.json.*.tmp`, `chatgpt-welcome-shown`) are deleted automatically at startup. |
 | `.lexscholar.lock` | Marks the folder as in use. Only one running LexScholar can use a data directory at a time; a second one refuses to start. Several browser tabs can use the same running LexScholar. |
 
 ## How your data is handled
@@ -50,17 +49,23 @@ LexScholar creates the folder if it does not exist, readable only by your user a
 - **Removing a document from a project keeps it in the library.** The PDF and its other project associations stay, but the removed association's saved summary is deleted.
 - **Unavailable documents keep their records.** When you open a document, LexScholar checks that its stored file exists, can be read and has the recorded size. If not, you get a clear "document unavailable" error, and the library record and project associations are left as they are. LexScholar does not re-check file contents when opening, so a change made outside LexScholar that keeps the same file size is not detected.
 
-## Summaries, sign-in and consent
+## Summaries, provider setup and consent
 
-In the app, generating a new summary uses your ChatGPT plan. Signing in opens the ChatGPT authorization flow; LexScholar stores the resulting credentials locally so you can stay signed in. Signing in alone does not send a document for summarization.
+To generate new summaries, configure a summary service inside the app through **Serviço de resumo** (in the top bar or step 3 of first-run onboarding). LexScholar provides six ready-to-use presets plus a custom compatible option:
 
-Before the first summary send for a login, LexScholar asks you to confirm sending the document's extracted text and any optional instruction to OpenAI through your ChatGPT account. Cancel if you do not want to send them. After confirmation, later ordinary summaries can be sent without asking again until you sign out. Regenerating an existing summary with feedback asks for confirmation each time. Stopping a request cannot recall data already sent.
+- **Cloud presets (API key required):** **Google Gemini**, **OpenAI (GPT)**, **Anthropic Claude**, **Groq**, and **OpenRouter**, each with a trusted endpoint and an editable default model.
+- **Local preset (no API key):** **Ollama (local)** at `http://127.0.0.1:11434/v1` with an editable default model.
+- **Outro serviço compatível:** any OpenAI-compatible remote `https://` endpoint or local loopback `http://` endpoint (`localhost`, `127.0.0.0/8`, `::1`), with an editable model and optional API key. Unencrypted remote `http://` addresses are rejected.
 
-An optional initial instruction or regeneration feedback is sent along with document text, including in multi-part summary requests. LexScholar does not separately save the instruction or feedback, but the generated summary may reflect it and is saved locally. Summaries are generated for your review and are not verified. How an external service uses or retains sent data is governed by that service and your account settings; local deletion cannot control it. See OpenAI's [data controls guidance](https://help.openai.com/en/articles/7730893-data-controls-in-chatgpt) for information about ChatGPT account settings.
+Saving a provider validates the configuration locally without making external network requests and stores it in `summary-provider.json` (`0600`). API keys are never returned in HTTP responses, displayed back in the interface, stored in browser storage, or included in library exports. Updating only the model on the same cloud preset or custom host keeps the saved key; changing to a different provider or custom host requires a new key (when applicable) and clears any previous host's key.
 
-To sign out, use **Conta → Sair**. LexScholar removes the local sign-in record and asks OpenAI to revoke it. Revocation is best effort: if OpenAI does not confirm it, the app says so and you can also disconnect LexScholar in your ChatGPT settings. Signing out does not delete saved summaries or data already sent.
+Before the first ordinary summary sent to a cloud or remote custom `(service, model)` pair, LexScholar asks you to confirm sending the document's extracted text and any optional instruction to the named provider, host, and model, and reminds you that free tiers may enforce tighter rate limits or different data-retention policies. Cancel if you do not want to send them. After confirmation, later ordinary summaries for that same saved `(service, model)` pair can run without re-prompting; changing the provider, host, or model resets confirmation, and regenerating an existing summary with feedback asks for confirmation every time. **Ollama (local)** and custom loopback `http://` services connect only to loopback with proxies disabled and summarize without off-machine confirmation prompts.
 
-The browser uses session storage for onboarding state and, when applicable, a pending library-deletion confirmation used for retry and reconciliation. These are separate from the workspace folder.
+Rate limits (`HTTP 429`) fail immediately with a Portuguese rate-limit notice and no automatic retries. An optional initial instruction or regeneration feedback is sent along with document text, including in multi-part summary requests. LexScholar does not separately save the instruction or feedback, but the generated summary may reflect it and is saved locally. Summaries are generated for your review and are not verified. Stopping a request cannot recall data already sent, and how an external service uses or retains sent data is governed by that provider's terms and account settings.
+
+To remove your saved configuration and key, open **Serviço de resumo** and choose **Remover configuração**. LexScholar cancels any running summary, deletes `summary-provider.json`, and keeps all previously saved summaries (including historical `"ChatGPT plan"` summaries) readable and exportable.
+
+The browser uses session storage for onboarding state and, when applicable, a pending library-deletion confirmation used for retry and reconciliation. These are separate from the workspace folder and never hold API keys.
 
 ## Exporting and deleting
 
@@ -70,7 +75,7 @@ To delete library documents, use **Selecionar para exclusão**, review the impac
 
 LexScholar retains a local deletion journal in `workspace.sqlite`, including original filenames, document and operation IDs, storage keys and deletion status, to track and recover the request. Even after the documents are deleted, the journal remains until you dismiss the completed result with **Dispensar resultado**. A result can only be dismissed after all documents in that request have been deleted; incomplete requests remain available for retry. Dismissing removes the journal records, but does not guarantee secure physical erasure.
 
-Deleting a summary, library document, or the data directory does not remove original files you imported, downloads, exports, backups, other copies, or data already sent to external services. Deletion does not guarantee secure physical erasure. To back up, move or remove the entire local workspace, stop LexScholar and copy, move or delete its data directory yourself; protect any copies, especially sign-in credentials.
+Deleting a summary, library document, or the data directory does not remove original files you imported, downloads, exports, backups, other copies, or data already sent to external services. Deletion does not guarantee secure physical erasure. To back up, move or remove the entire local workspace, stop LexScholar and copy, move or delete its data directory yourself; protect any copies, especially `summary-provider.json`.
 
 ## Supported platforms and browsers
 
