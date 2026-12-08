@@ -59,3 +59,43 @@ let providerNotice = function
     | SummaryProvider.LoadFailed -> Texts.providerLoadFailed
     | SummaryProvider.RemoveFailed -> Texts.providerRemoveFailed
     | SummaryProvider.ValidationFailed problem -> providerProblem problem
+
+let googleClientProblem = function
+    | GoogleDocs.ClientProblem.MissingClientId -> Texts.googleDocsClientMissingId
+    | GoogleDocs.ClientProblem.InvalidClientId -> Texts.googleDocsClientInvalidId
+    | GoogleDocs.ClientProblem.MissingClientSecret -> Texts.googleDocsClientMissingSecret
+    | GoogleDocs.ClientProblem.InvalidClientSecret -> Texts.googleDocsClientInvalidSecret
+    | GoogleDocs.ClientProblem.RequestTooLarge -> Texts.googleDocsClientRequestTooLarge
+    | GoogleDocs.ClientProblem.RequestFailed -> Texts.genericFailure
+
+let googleConnectionNotice = function
+    | GoogleDocs.ConnectionNotice.ClientSaved -> Texts.googleDocsClientSaved
+    | GoogleDocs.ConnectionNotice.ReturnConnected -> Texts.googleDocsReturnConnected
+    | GoogleDocs.ConnectionNotice.ReturnDenied -> Texts.googleDocsReturnDenied
+    | GoogleDocs.ConnectionNotice.ReturnFailed -> Texts.googleDocsReturnFailed
+    | GoogleDocs.ConnectionNotice.Disconnected true -> Texts.googleDocsDisconnectedRevoked
+    | GoogleDocs.ConnectionNotice.Disconnected false -> Texts.googleDocsDisconnectedUnconfirmed
+    | GoogleDocs.ConnectionNotice.ConnectFailed -> Texts.googleDocsConnectFailed
+    | GoogleDocs.ConnectionNotice.DisconnectFailed -> Texts.googleDocsDisconnectFailed
+    | GoogleDocs.ConnectionNotice.LoadFailed -> Texts.googleDocsLoadFailed
+    | GoogleDocs.ConnectionNotice.ClientValidationFailed problem -> googleClientProblem problem
+
+let googleLinkProblem = function
+    | GoogleDocs.LinkProblem.EmptyUrl -> Texts.googleDocsLinkEmpty
+    | GoogleDocs.LinkProblem.UnsupportedUrl -> Texts.googleDocsLinkUnsupported
+    | GoogleDocs.LinkProblem.InvalidDocumentId -> Texts.googleDocsLinkInvalidId
+    | GoogleDocs.LinkProblem.ProjectNotFound -> Texts.missingProject
+    | GoogleDocs.LinkProblem.RequestTooLarge -> Texts.googleDocsLinkRequestTooLarge
+    | GoogleDocs.LinkProblem.RequestFailed -> Texts.genericFailure
+
+let googleReadProblem = function
+    | GoogleDocs.ReadProblem.NotLinked -> Texts.googleDocsErrorNotLinked
+    | GoogleDocs.ReadProblem.NotConnected -> Texts.googleDocsErrorNotConnected
+    | GoogleDocs.ReadProblem.AuthorizationExpired -> Texts.googleDocsErrorAuthExpired
+    | GoogleDocs.ReadProblem.AccessDenied -> Texts.googleDocsErrorAccessDenied
+    | GoogleDocs.ReadProblem.DocumentNotFound -> Texts.googleDocsErrorDocNotFound
+    | GoogleDocs.ReadProblem.UnsupportedDocument -> Texts.googleDocsErrorUnsupportedDoc
+    | GoogleDocs.ReadProblem.RateLimited -> Texts.googleDocsErrorRateLimited
+    | GoogleDocs.ReadProblem.Disconnected -> Texts.googleDocsErrorDisconnected
+    | GoogleDocs.ReadProblem.Unreachable -> Texts.googleDocsErrorUnreachable
+    | GoogleDocs.ReadProblem.RequestFailed -> Texts.genericFailure

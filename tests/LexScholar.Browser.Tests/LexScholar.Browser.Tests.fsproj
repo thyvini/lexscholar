@@ -29,6 +29,7 @@
     <Compile Include="PublishedWorkspaceJourneyTests.fs" />
     <Compile Include="MissingFileJourneyTests.fs" />
     <Compile Include="SummaryProviderStateTests.fs" />
+    <Compile Include="GoogleDocsStateTests.fs" />
     <Compile Include="SummaryProviderJourneyTests.fs" />
     <Compile Include="SummaryStatusStateTests.fs" />
     <Compile Include="BackgroundSummaryJourneyTests.fs" />
