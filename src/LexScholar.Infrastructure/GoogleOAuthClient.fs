@@ -1,0 +1,175 @@
+/// Google OAuth 2.0 token exchange, refresh, and best-effort revocation adapter (F007 T004).
+/// Disables HTTP redirects, bounds response size and timeout, and never logs tokens or secrets.
+module LexScholar.Infrastructure.GoogleOAuthClient
+
+open System
+open System.Collections.Generic
+open System.IO
+open System.Net
+open System.Net.Http
+open System.Text.Json
+open System.Threading
+open System.Threading.Tasks
+open LexScholar.Application
+open LexScholar.Domain
+
+[<Literal>]
+let maximumResponseBytes = 1_048_576
+
+let private requestTimeout = TimeSpan.FromSeconds(30.0)
+
+let createHandler () : HttpMessageHandler =
+    new SocketsHttpHandler(AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(15.0))
+
+let private readBounded (content: HttpContent) (limit: int) (ct: CancellationToken) : Task<byte array option> = task {
+    let! stream = content.ReadAsStreamAsync(ct)
+    use _ = stream
+    use buffer = new MemoryStream()
+    let chunk = Array.zeroCreate<byte> 4096
+    let mutable total = 0
+    let mutable over = false
+    let mutable finished = false
+    while not over && not finished do
+        let! read = stream.ReadAsync(chunk.AsMemory(), ct)
+        if read = 0 then finished <- true
+        else
+            total <- total + read
+            if total > limit then over <- true
+            else buffer.Write(chunk, 0, read)
+    return if over then None else Some (buffer.ToArray()) }
+
+let private parseErrorCode (bytes: byte array) : string option =
+    try
+        use doc = JsonDocument.Parse bytes
+        if doc.RootElement.ValueKind = JsonValueKind.Object then
+            match doc.RootElement.TryGetProperty "error" with
+            | true, v when v.ValueKind = JsonValueKind.String -> Some (v.GetString())
+            | _ -> None
+        else None
+    with _ -> None
+
+let private parseTokenResponse (nowUtc: DateTimeOffset) (fallbackRefreshToken: string option) (fallbackScope: string option) (bytes: byte array) : GoogleTokens option =
+    try
+        use doc = JsonDocument.Parse bytes
+        let root = doc.RootElement
+        if root.ValueKind <> JsonValueKind.Object then None
+        else
+            let tryStr (name: string) =
+                match root.TryGetProperty name with
+                | true, v when v.ValueKind = JsonValueKind.String ->
+                    let s = v.GetString()
+                    if String.IsNullOrWhiteSpace s then None else Some s
+                | _ -> None
+            let expiresIn =
+                match root.TryGetProperty "expires_in" with
+                | true, v when v.ValueKind = JsonValueKind.Number ->
+                    match v.TryGetInt32() with
+                    | true, secs when secs > 0 -> Some secs
+                    | _ -> None
+                | _ -> None
+            match tryStr "access_token", (tryStr "refresh_token" |> Option.orElse fallbackRefreshToken), expiresIn, (tryStr "scope" |> Option.orElse fallbackScope) with
+            | Some accessToken, Some refreshToken, Some secs, Some scope ->
+                let tokens : GoogleTokens =
+                    { AccessToken = accessToken
+                      RefreshToken = refreshToken
+                      ExpiresAtUtc = nowUtc.AddSeconds(float secs)
+                      Scope = scope }
+                if GoogleOAuth.validateTokens tokens then Some tokens else None
+            | _ -> None
+    with _ -> None
+
+let private classifyTokenResponse
+    (nowUtc: DateTimeOffset)
+    (fallbackRefreshToken: string option)
+    (fallbackScope: string option)
+    (status: HttpStatusCode)
+    (bodyBytes: byte array option)
+    : Result<GoogleTokens, GoogleDocsAccess.GoogleOAuthError> =
+    match bodyBytes with
+    | None -> Error GoogleDocsAccess.GoogleOAuthError.Unreachable
+    | Some bytes ->
+        if status = HttpStatusCode.OK then
+            match parseTokenResponse nowUtc fallbackRefreshToken fallbackScope bytes with
+            | Some tokens -> Ok tokens
+            | None -> Error GoogleDocsAccess.GoogleOAuthError.Rejected
+        else
+            match parseErrorCode bytes with
+            | Some code when String.Equals(code, "invalid_grant", StringComparison.OrdinalIgnoreCase) ->
+                Error GoogleDocsAccess.GoogleOAuthError.InvalidGrant
+            | _ when int status >= 400 && int status < 500 ->
+                Error GoogleDocsAccess.GoogleOAuthError.Rejected
+            | _ ->
+                Error GoogleDocsAccess.GoogleOAuthError.Unreachable
+
+let private postTokenForm
+    (client: HttpClient)
+    (clock: unit -> DateTimeOffset)
+    (fields: (string * string) list)
+    (fallbackRefreshToken: string option)
+    (fallbackScope: string option)
+    (ct: CancellationToken)
+    : Task<Result<GoogleTokens, GoogleDocsAccess.GoogleOAuthError>> = task {
+    use timeout = CancellationTokenSource.CreateLinkedTokenSource ct
+    timeout.CancelAfter requestTimeout
+    use request = new HttpRequestMessage(HttpMethod.Post, GoogleOAuth.tokenEndpoint)
+    request.Headers.Accept.ParseAdd("application/json")
+    request.Content <- new FormUrlEncodedContent(fields |> List.map KeyValuePair)
+    try
+        let! response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+        use response = response
+        let! bodyBytes = readBounded response.Content maximumResponseBytes timeout.Token
+        return classifyTokenResponse (clock ()) fallbackRefreshToken fallbackScope response.StatusCode bodyBytes
+    with
+    | :? OperationCanceledException when ct.IsCancellationRequested ->
+        return raise (OperationCanceledException(ct))
+    | _ ->
+        return Error GoogleDocsAccess.GoogleOAuthError.Unreachable }
+
+let exchange
+    (client: HttpClient)
+    (clock: unit -> DateTimeOffset)
+    (cfg: GoogleOAuthClientConfig)
+    (code: string)
+    (verifier: string)
+    (redirectUri: string)
+    (ct: CancellationToken)
+    : Task<Result<GoogleTokens, GoogleDocsAccess.GoogleOAuthError>> =
+    let fields =
+        [ "grant_type", "authorization_code"
+          "code", code
+          "code_verifier", verifier
+          "redirect_uri", redirectUri
+          "client_id", cfg.ClientId
+          "client_secret", cfg.ClientSecret ]
+    postTokenForm client clock fields None None ct
+
+let refresh
+    (client: HttpClient)
+    (clock: unit -> DateTimeOffset)
+    (cfg: GoogleOAuthClientConfig)
+    (refreshToken: string)
+    (ct: CancellationToken)
+    : Task<Result<GoogleTokens, GoogleDocsAccess.GoogleOAuthError>> =
+    let fields =
+        [ "grant_type", "refresh_token"
+          "refresh_token", refreshToken
+          "client_id", cfg.ClientId
+          "client_secret", cfg.ClientSecret ]
+    postTokenForm client clock fields (Some refreshToken) (Some GoogleOAuth.readOnlyScope) ct
+
+let revoke (client: HttpClient) (refreshToken: string) (ct: CancellationToken) : Task<bool> = task {
+    use timeout = CancellationTokenSource.CreateLinkedTokenSource ct
+    timeout.CancelAfter requestTimeout
+    try
+        use request = new HttpRequestMessage(HttpMethod.Post, GoogleOAuth.revocationEndpoint)
+        request.Content <- new FormUrlEncodedContent([ KeyValuePair("token", refreshToken) ])
+        let! response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+        use _ = response
+        return response.StatusCode = HttpStatusCode.OK
+    with _ ->
+        return false }
+
+let clientFor (client: HttpClient) (clock: unit -> DateTimeOffset) : GoogleDocsAccess.GoogleOAuthClient =
+    { Exchange = exchange client clock
+      Refresh = refresh client clock
+      Revoke = revoke client }
