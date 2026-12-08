@@ -447,3 +447,129 @@ let ``custom HTTPS and loopback HTTP services drop key on host change and reject
     Assert.Equal(2, fake.Requests.Length)
     Assert.Equal(None, fake.Requests.[1].Authorization)
 }
+
+[<Fact; Trait("Task", "T010")>]
+let ``PUT switching provider while an ordinary summary is held cancels with provider_changed and leaks no secrets or text`` () = task {
+    use fake = new FakeChatService(ChatScript.WaitUntilCancelled)
+    let logs = new ServerTestHelpers.CapturingProvider()
+    use harness =
+        TestHarness.Start(
+            summaryHandler = fake,
+            configure = fun app -> app.Services.GetRequiredService<ILoggerFactory>().AddProvider(logs))
+    let token = csrfToken harness.Client
+    let origin = sameOrigin harness.Client
+    let secret = "sk-SENTINEL-T010-PUT-SECRET"
+    let instruction = "INSTRUCAO-SENTINEL-T010-CONFIDENCIAL"
+
+    let s1, b1 =
+        sendJson harness.Client HttpMethod.Put "/api/summary/provider"
+            (Some $"""{{"provider":"gemini","model":"gemini-3.5-flash-lite","apiKey":"{secret}"}}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, s1)
+
+    let summaryPath = ServerTestHelpers.documentPath harness
+    let segments = summaryPath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+    let projectId, documentId = Guid.Parse segments.[2], Guid.Parse segments.[4]
+
+    let postStatus, postBody =
+        ServerTestHelpers.sendJson harness summaryPath $"""{{"confirmSend":true,"instruction":"{instruction}"}}"""
+    Assert.Equal(HttpStatusCode.Accepted, postStatus)
+    do! fake.Waiting
+
+    // Switch provider while the summary call is in flight
+    let switchStatus, switchBody =
+        sendJson harness.Client HttpMethod.Put "/api/summary/provider"
+            (Some """{"provider":"ollama","model":"qwen2.5:7b"}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, switchStatus)
+
+    do! fake.Cancelled
+    do! SummaryJobsAccess.settled harness.App projectId documentId
+
+    let stateStatus, stateBody = sendJson harness.Client HttpMethod.Get summaryPath None None None
+    Assert.Equal(HttpStatusCode.OK, stateStatus)
+    use stateDoc = JsonDocument.Parse stateBody
+    Assert.Equal("failed", stateDoc.RootElement.GetProperty("status").GetString())
+    Assert.Equal("provider_changed", stateDoc.RootElement.GetProperty("code").GetString())
+
+    // Secret & prompt hygiene across all HTTP responses and host logs
+    let sentBody = (Assert.Single fake.Requests).Body
+    Assert.Contains(instruction, sentBody)
+    let documentSnippet =
+        use reqDoc = JsonDocument.Parse sentBody
+        let userContent = reqDoc.RootElement.GetProperty("messages").[1].GetProperty("content").GetString()
+        userContent.Substring(0, min 40 userContent.Length).Trim()
+    for canary in [ secret; instruction; documentSnippet ] do
+        if not (String.IsNullOrWhiteSpace canary) then
+            for response in [ b1; postBody; switchBody; stateBody ] do
+                Assert.DoesNotContain(canary, response)
+            Assert.DoesNotContain(logs.Lines, fun line -> line.Contains(canary))
+}
+
+[<Fact; Trait("Task", "T010")>]
+let ``DELETE removing provider while regeneration is held cancels cleanly, removes file, preserves saved summary, and leaks no secrets`` () = task {
+    use fake = new FakeChatService(fun number ->
+        match number with
+        | 1 -> ChatScript.Reply """{"points":[{"text":"Resumo salvo antes da remoção","pages":[1]}]}"""
+        | _ -> ChatScript.WaitUntilCancelled)
+    let logs = new ServerTestHelpers.CapturingProvider()
+    use harness =
+        TestHarness.Start(
+            summaryHandler = fake,
+            configure = fun app -> app.Services.GetRequiredService<ILoggerFactory>().AddProvider(logs))
+    let token = csrfToken harness.Client
+    let origin = sameOrigin harness.Client
+    let secret = "gsk-SENTINEL-T010-DELETE-SECRET"
+    let feedback = "FEEDBACK-SENTINEL-T010-CONFIDENCIAL"
+
+    let s1, b1 =
+        sendJson harness.Client HttpMethod.Put "/api/summary/provider"
+            (Some $"""{{"provider":"groq","model":"qwen/qwen3.8-27b","apiKey":"{secret}"}}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, s1)
+    let providerFile = Path.Combine(harness.Root, "summary-provider.json")
+    Assert.True(File.Exists providerFile)
+
+    let summaryPath = ServerTestHelpers.documentPath harness
+    let segments = summaryPath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+    let projectId, documentId = Guid.Parse segments.[2], Guid.Parse segments.[4]
+
+    let p1, _ = ServerTestHelpers.sendJson harness summaryPath """{"confirmSend":true}"""
+    Assert.Equal(HttpStatusCode.Accepted, p1)
+    do! SummaryJobsAccess.settled harness.App projectId documentId
+
+    // Start regeneration and hold it in flight
+    let regenStatus, regenBody =
+        ServerTestHelpers.sendJson harness (summaryPath + "/regenerate") $"""{{"confirmSend":true,"instruction":"{feedback}"}}"""
+    Assert.Equal(HttpStatusCode.Accepted, regenStatus)
+    do! fake.Waiting
+
+    // Remove provider configuration while regeneration is running
+    let delStatus, delBody = sendJson harness.Client HttpMethod.Delete "/api/summary/provider" None (Some token) origin
+    Assert.Equal(HttpStatusCode.NoContent, delStatus)
+    Assert.False(File.Exists providerFile)
+
+    do! fake.Cancelled
+    do! SummaryJobsAccess.settled harness.App projectId documentId
+
+    let rStateStatus, rStateBody = sendJson harness.Client HttpMethod.Get (summaryPath + "/regenerate") None None None
+    Assert.Equal(HttpStatusCode.OK, rStateStatus)
+    use rStateDoc = JsonDocument.Parse rStateBody
+    Assert.Equal("failed", rStateDoc.RootElement.GetProperty("status").GetString())
+    Assert.Equal("provider_changed", rStateDoc.RootElement.GetProperty("code").GetString())
+
+    // Previously saved summary in SQLite remains completely intact
+    let savedStatus, savedBody = sendJson harness.Client HttpMethod.Get summaryPath None None None
+    Assert.Equal(HttpStatusCode.OK, savedStatus)
+    use savedDoc = JsonDocument.Parse savedBody
+    Assert.Equal("finished", savedDoc.RootElement.GetProperty("status").GetString())
+    Assert.Equal(
+        "Resumo salvo antes da remoção",
+        savedDoc.RootElement.GetProperty("summary").GetProperty("points").[0].GetProperty("text").GetString())
+
+    // Zero leakage in HTTP responses or host logs
+    for canary in [ secret; feedback ] do
+        for response in [ b1; regenBody; delBody; rStateBody; savedBody ] do
+            Assert.DoesNotContain(canary, response)
+        Assert.DoesNotContain(logs.Lines, fun line -> line.Contains(canary))
+}

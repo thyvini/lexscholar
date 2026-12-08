@@ -213,3 +213,58 @@ let ``local Ollama skips off-machine consent and historical ChatGPT plan summari
             Assert.Equal(2, fake.Requests.Length)
         })
     })
+
+[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T010"); Trait("Category", "Browser")>]
+let ``live provider removal while regeneration is held cancels cleanly, removes disk config, preserves saved summary, and leaks no secrets`` (browserName: string) =
+    Ui.withBrowser browserName (fun browser -> task {
+        let secret = "sk-BROWSER-SENTINEL-T010-NEVER-LEAK"
+        use fake = new FakeChatService(fun number ->
+            match number with
+            | 1 -> ChatScript.Reply """{"points":[{"text":"Resumo preservado antes da remoção","pages":[1]}]}"""
+            | _ -> ChatScript.WaitUntilCancelled)
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
+        do! Ui.withPage browser harness (fun page -> task {
+            do! SummaryJourneyTests.arrange page
+
+            // Configure Gemini with a sentinel key
+            do! click (page.Locator(".top-bar button.provider-toggle"))
+            let panel = page.Locator(".provider-panel")
+            do! Assertions.Expect(panel).ToBeVisibleAsync()
+            let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "gemini" |])
+            do! panel.GetByLabel(Texts.providerApiKeyLabel).FillAsync(secret)
+            do! click (button panel Texts.providerSave)
+            do! Assertions.Expect(panel).ToHaveCountAsync(0)
+            let providerFile = Path.Combine(harness.Root, "summary-provider.json")
+            Assert.True(File.Exists providerFile)
+
+            // Produce and persist an initial summary
+            do! click (button (page.Locator("body")) Texts.summarize)
+            do! click (button (page.GetByRole(AriaRole.Alertdialog)) Texts.sendAndSummarize)
+            do! Assertions.Expect(page.Locator(".summary-points")).ToContainTextAsync("Resumo preservado antes da remoção")
+
+            // Start regeneration and hold it in flight
+            do! click (button (page.Locator("body")) Texts.regenerate)
+            do! click (button (page.GetByRole(AriaRole.Alertdialog)) Texts.sendAndSummarize)
+            do! fake.Waiting
+            do! Assertions.Expect(page.GetByText(Texts.replacing, PageGetByTextOptions(Exact = false))).ToBeVisibleAsync()
+
+            // Remove the configured provider while regeneration is active
+            do! click (page.Locator(".top-bar button.provider-toggle"))
+            do! Assertions.Expect(panel).ToBeVisibleAsync()
+            do! click (button panel Texts.providerRemove)
+            do! Assertions.Expect(panel).ToHaveCountAsync(0)
+            do! fake.Cancelled
+
+            // Disk credentials deleted, top-bar status cleared, regeneration fails with provider_changed, saved summary preserved
+            Assert.False(File.Exists providerFile)
+            do! Assertions.Expect(page.Locator(".provider-status")).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByText(FailureTexts.summaryCode "provider_changed", PageGetByTextOptions(Exact = false))).ToBeVisibleAsync()
+            do! Assertions.Expect(page.Locator(".summary-points")).ToContainTextAsync("Resumo preservado antes da remoção")
+
+            // Secret never leaked into DOM or browser storage
+            let! html = page.ContentAsync()
+            Assert.DoesNotContain(secret, html)
+            let! storageDump = page.EvaluateAsync<string>("() => JSON.stringify({ local: Object.entries(localStorage), session: Object.entries(sessionStorage) })")
+            Assert.DoesNotContain(secret, storageDump)
+        })
+    })

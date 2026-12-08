@@ -76,24 +76,25 @@ let private runJob (logger: ILogger) (jobs: SummaryJobs) (key: SummaryKey) (job:
                           box key.Document, pages.Readable.Length, pages.Unreadable.Length)
     try
         let! result = Summarize.summarizeWithInstruction capabilities maxChunkCharacters pages instruction job.Token
-        let cancelled = job.Token.IsCancellationRequested
-        match result with
-        | Error _ when cancelled -> jobs.Fail(key, job.Id, "provider_changed", providerChangedDetail, None) |> ignore
-        | Ok validated ->
-            let summary : StoredSummary =
-                { DocumentId = key.Document
-                  Points = validated.Points
-                  PagesCovered = pages.Readable |> List.map (fun page -> page.Number)
-                  UnreadablePages = pages.Unreadable
-                  OmittedPoints = validated.Omitted
-                  GeneratedAt = DateTimeOffset.UtcNow
-                  ServiceHost = serviceHost
-                  Model = model }
-            jobs.Complete(key, job.Id, summary) |> ignore
-        | Error (Summarize.SummaryFailure.NotEnoughText omitted) ->
-            jobs.Fail(key, job.Id, "not_enough_text", "The service returned no point with valid citations.", Some omitted) |> ignore
-        | Error (Summarize.SummaryFailure.ServiceFailed error) ->
-            jobs.Fail(key, job.Id, failureCode error, Summarize.failureDetail error, None) |> ignore
+        if job.Token.IsCancellationRequested then
+            jobs.Fail(key, job.Id, "provider_changed", providerChangedDetail, None) |> ignore
+        else
+            match result with
+            | Ok validated ->
+                let summary : StoredSummary =
+                    { DocumentId = key.Document
+                      Points = validated.Points
+                      PagesCovered = pages.Readable |> List.map (fun page -> page.Number)
+                      UnreadablePages = pages.Unreadable
+                      OmittedPoints = validated.Omitted
+                      GeneratedAt = DateTimeOffset.UtcNow
+                      ServiceHost = serviceHost
+                      Model = model }
+                jobs.Complete(key, job.Id, summary) |> ignore
+            | Error (Summarize.SummaryFailure.NotEnoughText omitted) ->
+                jobs.Fail(key, job.Id, "not_enough_text", "The service returned no point with valid citations.", Some omitted) |> ignore
+            | Error (Summarize.SummaryFailure.ServiceFailed error) ->
+                jobs.Fail(key, job.Id, failureCode error, Summarize.failureDetail error, None) |> ignore
     with
     | :? OperationCanceledException when job.Token.IsCancellationRequested ->
         logger.LogInformation("Summary of document {DocumentId} ended by cancellation", box key.Document)
