@@ -82,3 +82,10 @@ type WorkspaceDbModelSnapshot() =
         item.HasKey("OperationId", "DocumentId") |> ignore
         item.HasIndex([| "DocumentId" |]).IsUnique().HasFilter("Status <> 'deleted'") |> ignore
         item.HasOne("LexScholar.Infrastructure.DeletionOperationRow", null).WithMany().HasForeignKey("OperationId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let googleDoc = model.Entity("LexScholar.Infrastructure.ProjectGoogleDocRow")
+        googleDoc.ToTable("ProjectGoogleDocs") |> ignore
+        googleDoc.Property<System.Guid>("ProjectId").ValueGeneratedNever().HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        googleDoc.Property<string>("DocumentId").IsRequired().HasColumnType("TEXT") |> ignore
+        googleDoc.Property<System.DateTimeOffset>("LinkedUtc").HasConversion<UtcDateTimeOffsetConverter>().HasColumnType("TEXT") |> ignore
+        googleDoc.HasKey("ProjectId") |> ignore
+        googleDoc.HasOne("LexScholar.Infrastructure.ResearchProjectRow", null).WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore

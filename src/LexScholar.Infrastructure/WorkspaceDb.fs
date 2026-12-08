@@ -88,6 +88,11 @@ type DeletionItemRow() =
     member val Phase = "" with get, set
     member val Reason: string = null with get, set
 
+type ProjectGoogleDocRow() =
+    member val ProjectId = Guid.Empty with get, set
+    member val DocumentId = "" with get, set
+    member val LinkedUtc = DateTimeOffset.MinValue with get, set
+
 type WorkspaceDb(options: DbContextOptions) =
     inherit DbContext(options)
     override _.ConfigureConventions(builder: ModelConfigurationBuilder) =
@@ -148,6 +153,12 @@ type WorkspaceDb(options: DbContextOptions) =
         item.Property<string>("Phase").IsRequired() |> ignore
         item.HasIndex([| "DocumentId" |]).IsUnique().HasFilter("Status <> 'deleted'") |> ignore
         item.HasOne<DeletionOperationRow>().WithMany().HasForeignKey("OperationId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let googleDoc = model.Entity<ProjectGoogleDocRow>()
+        googleDoc.ToTable("ProjectGoogleDocs") |> ignore
+        googleDoc.HasKey("ProjectId") |> ignore
+        googleDoc.Property<Guid>("ProjectId").ValueGeneratedNever() |> ignore
+        googleDoc.Property<string>("DocumentId").IsRequired() |> ignore
+        googleDoc.HasOne<ResearchProjectRow>().WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
 
 module WorkspaceDb =
     let databasePath dataDirectory = Path.Combine(dataDirectory, "workspace.sqlite")
