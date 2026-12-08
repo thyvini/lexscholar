@@ -11,6 +11,7 @@
     <Compile Include="PortsTests.fs" />
     <Compile Include="SummarizeTests.fs" />
     <Compile Include="SummaryProviderAccessTests.fs" />
+    <Compile Include="GoogleDocsAccessTests.fs" />
     <Compile Include="SummaryJobsTests.fs" />
     <Compile Include="LibraryCoordinationTests.fs" />
     <ProjectReference Include="../../src/LexScholar.Application/LexScholar.Application.fsproj" />
