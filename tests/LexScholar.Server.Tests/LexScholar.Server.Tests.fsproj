@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="../RunnerSmoke.fs" Link="RunnerSmoke.fs" />
     <Compile Include="FakeChatService.fs" />
+    <Compile Include="FakeGoogleDocsService.fs" />
     <Compile Include="TestHarness.fs" />
     <Compile Include="ProcessHarness.fs" />
     <Compile Include="ConfigurationTests.fs" />
@@ -31,6 +32,7 @@
     <Compile Include="SummaryContractTests.fs" />
     <Compile Include="BackgroundSummaryContractTests.fs" />
     <Compile Include="SummaryProviderContractTests.fs" />
+    <Compile Include="GoogleDocsContractTests.fs" />
     <Compile Include="LibraryDeletionSummaryRaceTests.fs" />
     <Compile Include="RegenerationReviewTests.fs" />
     <Compile Include="LocalSecurityTests.fs" />
