@@ -12,6 +12,7 @@
     <Compile Include="DocumentTests.fs" />
     <Compile Include="SummaryRulesTests.fs" />
     <Compile Include="SummaryProviderTests.fs" />
+    <Compile Include="GoogleDocsDomainTests.fs" />
     <Compile Include="BackgroundSummaryTests.fs" />
     <ProjectReference Include="../../src/LexScholar.Domain/LexScholar.Domain.fsproj" />
     <PackageReference Include="xunit.v3" />
