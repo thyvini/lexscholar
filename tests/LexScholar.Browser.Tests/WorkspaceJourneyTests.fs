@@ -10,51 +10,46 @@ open LexScholar.Server.Tests
 open LexScholar.Browser.Tests.Ui
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T022"); Trait("Category", "Browser")>]
-let ``account disclosure floats without moving the workspace and retains keyboard sign out`` (browserName: string) =
+let ``provider setup panel floats without moving the workspace and allows removal`` (browserName: string) =
     withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[]}""")
+        use fake = new FakeChatService(ChatScript.Reply """{"points":[]}""")
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! withPage browser harness (fun page -> task {
             do! SummaryJourneyTests.arrange page
-            do! signInWithChatGpt page harness fake
+            do! configureCloudProvider page
             let header = page.Locator(".top-bar")
-            let details = header.Locator("details")
-            let account = details.Locator("summary")
-            let signOut = button details Texts.signOut
-            do! Assertions.Expect(account).ToHaveAccessibleNameAsync(Texts.account)
+            let toggle = header.Locator("button.provider-toggle")
+            let panel = header.Locator(".provider-panel")
             for width in [ 1440; 1000 ] do
                 do! page.SetViewportSizeAsync(width, 900)
-                do! Assertions.Expect(signOut).ToBeHiddenAsync()
+                do! Assertions.Expect(panel).ToHaveCountAsync(0)
                 let! before = header.BoundingBoxAsync()
                 let! mainBefore = page.GetByTestId("main").BoundingBoxAsync()
-                do! click account
-                do! Assertions.Expect(signOut).ToBeVisibleAsync()
+                do! click toggle
+                do! Assertions.Expect(panel).ToBeVisibleAsync()
                 let! after = header.BoundingBoxAsync()
                 let! mainAfter = page.GetByTestId("main").BoundingBoxAsync()
-                Assert.True(abs (before.Height - after.Height) < 1.0f, "Opening Conta must not expand the top bar")
+                Assert.True(abs (before.Height - after.Height) < 1.0f, "Opening provider panel must not expand the top bar")
                 Assert.Equal(mainBefore.Y, mainAfter.Y)
                 Assert.Equal(mainBefore.Height, mainAfter.Height)
-                let panel = details.Locator(".account-panel")
                 do! Assertions.Expect(panel).ToHaveCSSAsync("position", "absolute")
                 do! Assertions.Expect(panel).ToHaveCSSAsync("background-color", "rgb(255, 255, 255)")
                 do! Assertions.Expect(panel).ToHaveCSSAsync("border-top-width", "1px")
                 let! panelBox = panel.BoundingBoxAsync()
-                let! triggerBox = account.BoundingBoxAsync()
+                let! triggerBox = toggle.BoundingBoxAsync()
                 Assert.True(panelBox.Y >= triggerBox.Y + triggerBox.Height)
                 Assert.True(abs (panelBox.X + panelBox.Width - triggerBox.X - triggerBox.Width) < 1.0f)
-                let! unobscured = signOut.EvaluateAsync<bool>("element => { const r = element.getBoundingClientRect(); return element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }")
-                Assert.True(unobscured, "The floating sign-out control must be above workspace content")
-                do! account.FocusAsync()
+                let removeBtn = button panel Texts.providerRemove
+                let! unobscured = removeBtn.EvaluateAsync<bool>("element => { const r = element.getBoundingClientRect(); return element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }")
+                Assert.True(unobscured, "The floating remove control must be above workspace content")
+                do! toggle.FocusAsync()
                 do! page.Keyboard.PressAsync("Enter")
-                do! Assertions.Expect(signOut).ToBeHiddenAsync()
-                do! Assertions.Expect(account).ToBeFocusedAsync()
-            do! page.Keyboard.PressAsync("Space")
-            do! Assertions.Expect(signOut).ToBeVisibleAsync()
-            do! page.Keyboard.PressAsync("Tab")
-            do! Assertions.Expect(signOut).ToBeFocusedAsync()
-            do! page.Keyboard.PressAsync("Enter")
-            do! Assertions.Expect(details).ToHaveCountAsync(0)
-            do! Assertions.Expect(header.Locator(".signed-in")).ToHaveCountAsync(0)
+                do! Assertions.Expect(panel).ToHaveCountAsync(0)
+                do! Assertions.Expect(toggle).ToBeFocusedAsync()
+            do! click toggle
+            do! click (button panel Texts.providerRemove)
+            do! Assertions.Expect(panel).ToHaveCountAsync(0)
+            do! Assertions.Expect(header.Locator(".provider-status")).ToHaveCountAsync(0)
         })
     })
 
@@ -100,12 +95,11 @@ let ``unbroken project names keep the PDF control visible and keyboard reachable
 let ``document heading sits above separate cards, uses interface typography and opens PDF in fresh tabs`` (browserName: string) =
     withBrowser browserName (fun browser -> task {
         let answer = """{"points":[{"text":"Range","pages":[1,2]},{"text":"Single","pages":[3]},{"text":"Separate","pages":[3,5]},{"text":"Last","pages":[12]}]}"""
-        use fake = new FakeOpenAi(ResponsesScript.Completed answer)
+        use fake = new FakeChatService(ChatScript.Reply answer)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! withPage browser harness (fun page -> task {
             do! SummaryJourneyTests.arrange page
-            do! signInWithChatGpt page harness fake
-            do! click (button (page.Locator("ul.project-documents li")) Texts.openDocument)
+            do! configureCloudProvider page
             let main = page.GetByTestId("main")
             let heading = main.Locator(".document-heading")
             do! Assertions.Expect(heading).ToBeVisibleAsync()
@@ -182,7 +176,7 @@ let ``document heading sits above separate cards, uses interface typography and 
                 opened.Add(popup)
                 // Bundled browsers download PDFs; href retains the fragment if navigation aborts.
                 do! Assertions.Expect(summary).ToContainTextAsync(Texts.generated)
-                do! Assertions.Expect(summary.Locator(".summary-context")).ToContainTextAsync("ChatGPT plan")
+                do! Assertions.Expect(summary.Locator(".summary-context")).ToContainTextAsync("generativelanguage.googleapis.com")
                 do! Assertions.Expect(points.Locator("li")).ToHaveCountAsync(4)
             for popup in opened do
                 do! popup.CloseAsync()

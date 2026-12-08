@@ -6,7 +6,7 @@ open System
 
 type Point = { Text: string; Pages: int list }
 
-/// A summary as the endpoint's `summary` event reports it, with the context needed to reproduce it.
+/// A summary as the endpoint reports it, with the context needed to reproduce it.
 type Generated =
     { DocumentId: Guid
       Points: Point list
@@ -22,32 +22,28 @@ type Progress =
     | PagesProcessed of processed: int * total: int
     | Combining
 
+/// Where document text and any optional instruction will be sent for an off-machine provider.
+type ConfirmTarget =
+    { ProviderLabel: string
+      ServiceHost: string
+      Model: string }
+
 type Failure =
     | Unavailable
     | NoText
     | NotEnoughText
     | TooManyPages
+    | NotConfigured
+    | RateLimited
+    | ProviderChanged
     /// The server's own explanation, when it gave one.
     | ServiceFailed of detail: string option
     | RequestFailed
-    /// Her plan's usage limit (or this app's) is reached.
-    | UsageLimitReached
-    /// The ChatGPT sign-in ended (server event `signed_out` or problem `chatgpt_signed_out`).
-    | SignedOut
-    /// The account's plan cannot be used by apps; she is signed out.
-    | NoPlanAccess
     /// What is about to leave this machine and has not been confirmed.
     | ConfirmationRequired of ConfirmTarget
 
-/// Where the text would go: her ChatGPT plan (account name).
-and ConfirmTarget =
-    | Plan of account: string
-
-type Destination =
-    | UsePlan
-
-/// Whether the ChatGPT plan is currently signed in and available.
-type Available = { Plan: bool }
+/// Whether a summary provider is configured and whether it runs locally on loopback.
+type Available = { Configured: bool; IsLocal: bool }
 
 /// What the server's job registry holds for the open document (`SummaryState` of the contract).
 type Remote =
@@ -69,7 +65,7 @@ type State =
     | Dismissing of previous: State
 
 type Replacement =
-    | AwaitingConsent of account: string
+    | AwaitingConsent of ConfirmTarget
     | Submitting of request: int
     | Replacing
     | Cancelling
@@ -78,29 +74,18 @@ type Replacement =
     | ReplacementFailed of Failure
 
 type Model =
-    { /// The open document the summary belongs to.
-      Project: Guid option
+    { Project: Guid option
       Document: Guid option
       State: State
       Available: Available
-      /// The latest progress of the running request, if any.
       Progress: Progress option
-      /// The latest request; only its result is used.
       Request: int
-      /// The latest watch of the open document's job; only its fetches are used.
       Watch: int
-      /// The request whose job answer may still be shown after she left and came back; dismissing voids it (0).
       Claim: int
-      /// The last dismissal was refused or failed: the summary is still there and she is told.
       DismissFailed: bool
-      /// Pairs whose DELETE has not answered yet, also after she left the document: coming back waits for the answer.
       Pending: (Guid * Guid) list
-      /// Requests dismissed while their POST was in flight: when the POST answers, the job it may have created is deleted too.
       Draining: (int * Guid * Guid) list
-      /// Pairs with a failed DELETE not reported yet: the job may still run, so the dismissal ends as a failure however the other answers
-      /// arrive, also after she left the document (reported when she is back).
       Failures: (Guid * Guid) list
-      /// Transient draft for this open document only; never browser storage.
       Instruction: string
       Feedback: string
       Replacement: Replacement option
@@ -111,7 +96,7 @@ type Model =
 
 type Message =
     | EditFeedback of string
-    | Regenerate of account: string
+    | Regenerate of target: ConfirmTarget option
     | ReplacementAnswered of request: int * project: Guid * document: Guid * Result<Remote, Failure>
     | ReplacementPolled of watch: int * Remote option
     | CancelReplacement
@@ -123,39 +108,46 @@ type Message =
     | ConfirmDelete
     | CancelDelete
     | Close
-    /// Stops the running summary on the server.
     | Stop
-    /// The answer to the DELETE of the pair's summary (`DeleteSummary`).
     | Dismissed of project: Guid * document: Guid * succeeded: bool
     | ConfirmSend
     | CancelSend
-    | DestinationsChanged of Available
+    | AvailabilityChanged of Available
     | Responded of request: int * Result<Generated, Failure>
-    /// The POST was answered with a job's state (202, or 200 when one already exists).
     | Accepted of request: int * project: Guid * document: Guid * Remote
-    /// The open document's state was asked for after a view change (`Fetch` effect).
     | Refresh
-    /// A state fetched for the open document by watch number; `None` is 404 (nothing there).
     | Polled of watch: int * Remote option
-    /// The reader's project and open document, after any change.
     | ReaderChanged of project: Guid option * document: Guid option
 
-/// What the researcher confirmed, as the dialog showed it.
-type Confirmed =
-    | ConfirmedPlan
-
 type Effect =
-    | RegenerateSummary of request: int * project: Guid * document: Guid * feedback: string
+    | RegenerateSummary of request: int * project: Guid * document: Guid * feedback: string * confirmSend: bool
     | FetchReplacement of watch: int * project: Guid * document: Guid * delay: bool
     | CancelRegeneration of watch: int * project: Guid * document: Guid
-    | Send of request: int * project: Guid * document: Guid * destination: Destination option * confirmed: Confirmed option
-    | SendWithInstruction of request: int * project: Guid * document: Guid * destination: Destination option * confirmed: Confirmed option * instruction: string
-    /// Fetch the open document's state now (`delay` false) or after the polling interval (`delay` true).
+    | Send of request: int * project: Guid * document: Guid * confirmSend: bool
+    | SendWithInstruction of request: int * project: Guid * document: Guid * confirmSend: bool * instruction: string
     | Fetch of watch: int * project: Guid * document: Guid * delay: bool
-    /// Dismissing a finished or failed summary deletes it on the server (F004 FR-010): otherwise asking again returns the old one.
     | DeleteSummary of project: Guid * document: Guid
 
-let initial = { Project = None; Document = None; State = Idle; Available = { Plan = false }; Progress = None; Request = 0; Watch = 0; Claim = 0; DismissFailed = false; Pending = []; Draining = []; Failures = []; Instruction = ""; Feedback = ""; Replacement = None; CancelledReplacements = []; ReplacementCancels = Map.empty; Submissions = []; UncertainReplacements = [] }
+let initial =
+    { Project = None
+      Document = None
+      State = Idle
+      Available = { Configured = false; IsLocal = false }
+      Progress = None
+      Request = 0
+      Watch = 0
+      Claim = 0
+      DismissFailed = false
+      Pending = []
+      Draining = []
+      Failures = []
+      Instruction = ""
+      Feedback = ""
+      Replacement = None
+      CancelledReplacements = []
+      ReplacementCancels = Map.empty
+      Submissions = []
+      UncertainReplacements = [] }
 
 /// Pending admission/cancellation belongs to a pair, never to the currently displayed view.
 let replacementBusy (model: Model) =
@@ -170,13 +162,8 @@ let private changeCancellation pair delta model =
     { model with ReplacementCancels = if count > 0 then Map.add pair count model.ReplacementCancels else Map.remove pair model.ReplacementCancels }
 
 let private updateCore (message: Message) (model: Model) : Model * Effect option =
-    // A late result is dropped because only `Generating request` accepts its own number,
-    // and every new request takes a fresh one.
-    // Any change of view or dismissal also ends the watch of the server's job: its late fetches are dropped.
     let reset model = { model with State = Idle; Progress = None; Watch = model.Watch + 1 }
-    // Leaving never aborts the POST: the job is the server's (F004), and the answer is kept for `Claim`.
     let abandon model = reset model, None
-    // A DELETE or a POST answer of the pair is still outstanding: she cannot ask again until both have answered.
     let outstanding (model: Model) project document =
         List.contains (project, document) model.Pending
         || model.Draining |> List.exists (fun (_, p, d) -> (p, d) = (project, document))
@@ -186,13 +173,12 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
         match List.tryFindIndex ((=) pair) pending with
         | Some index -> List.removeAt index pending
         | None -> pending
-    // Every request takes a fresh number.
-    let start project document destination confirmed =
+    let start project document confirmSend =
         let request = model.Request + 1
         let effect =
             match LexScholar.Domain.SummaryInstruction.normalize model.Instruction with
-            | None -> Send (request, project, document, destination, confirmed)
-            | Some instruction -> SendWithInstruction (request, project, document, destination, confirmed, instruction)
+            | None -> Send (request, project, document, confirmSend)
+            | Some instruction -> SendWithInstruction (request, project, document, confirmSend, instruction)
         { model with State = Generating request; Progress = None; Request = request; Claim = request }, Some effect
     match message with
     | EditInstruction value when model.State = Idle ->
@@ -202,10 +188,9 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
         else model, None
     | Summarize ->
         match model.Project, model.Document, model.State with
-        | Some project, Some document, (Idle | Shown _ | Failed _) when model.Available.Plan ->
-            start project document (Some UsePlan) None
+        | Some project, Some document, (Idle | Shown _ | Failed _) when model.Available.Configured ->
+            start project document false
         | _ -> model, None
-    // Stopping a running summary is a DELETE like dismissing; she waits for its answer and cannot ask meanwhile.
     | Stop ->
         match model.Project, model.Document, model.State with
         | Some project, Some document, Running ->
@@ -233,12 +218,8 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
     | Dismiss ->
         let abandoned, effect = abandon model
         match model.Project, model.Document, model.State with
-        // A finished or failed summary is the server's too: dismissing deletes it there, or asking again returns the old one.
-        // Until the server answers she sees "Dismissing" and cannot ask, so the old summary can never come back or be
-        // deleted after a new one; a failed DELETE restores the summary and says so.
         | Some project, Some document, Failed _ ->
             { abandoned with State = Dismissing model.State; Claim = 0; DismissFailed = false; Pending = (project, document) :: model.Pending }, Some (DeleteSummary (project, document))
-        // The POST is in flight and the job may not exist yet: the DELETE goes now, and again when the POST answers (`Draining`).
         | Some project, Some document, Generating request ->
             { abandoned with State = Dismissing model.State; Claim = 0; DismissFailed = false; Pending = (project, document) :: model.Pending; Draining = (request, project, document) :: model.Draining }, Some (DeleteSummary (project, document))
         | _ -> { abandoned with Claim = 0 }, effect
@@ -249,14 +230,12 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
                 Failures = if succeeded || List.contains (project, document) model.Failures then model.Failures else (project, document) :: model.Failures }
         let failed = List.contains (project, document) model.Failures
         match model.State with
-        // Another DELETE or the POST answer of this document is still to come: keep waiting.
         | Dismissing _ when (model.Project, model.Document) = (Some project, Some document) && outstanding model project document -> model, None
         | Dismissing previous when (model.Project, model.Document) = (Some project, Some document) ->
             let model = { model with Failures = model.Failures |> List.filter (fun pair -> pair <> (project, document)) }
             if not failed then { model with State = Idle; DismissFailed = false; Instruction = "" }, None
             else
                 match previous with
-                // She left and came back meanwhile (or stopped a running or requested summary): ask the server what is there, which also resumes polling.
                 | Idle | Running | Generating _ ->
                     let watch = model.Watch + 1
                     { model with State = Idle; DismissFailed = true; Watch = watch }, Some (Fetch (watch, project, document, false))
@@ -264,22 +243,17 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
         | _ -> model, None
     | ConfirmSend ->
         match model.Project, model.Document, model.State with
-        | Some project, Some document, Confirming (Plan _) -> start project document (Some UsePlan) (Some ConfirmedPlan)
+        | Some project, Some document, Confirming _ -> start project document true
         | _ -> model, None
-    // Cancelling sends nothing: no effect. A late answer is dropped because only `Generating` accepts one.
     | CancelSend ->
         match model.State with
         | Confirming _ -> reset model, None
         | _ -> model, None
-    | DestinationsChanged available ->
+    | AvailabilityChanged available ->
         { model with Available = available }, None
-    // The POST of a dismissed request answered, with a job or with a failure: a failure does not prove that no job
-    // was created (the answer may be lost after the server started it), so the pair is deleted again either way.
     | Accepted (request, _, _, _) | Responded (request, Error _) when drainingOf model request |> Option.isSome ->
         let project, document = drainingOf model request |> Option.get
         { model with Draining = model.Draining |> List.filter (fun (r, _, _) -> r <> request); Pending = (project, document) :: model.Pending }, Some (DeleteSummary (project, document))
-    // The POST was answered with the job's state: show it, or wait for it by polling (the job is the server's).
-    // Also when she left and came back meanwhile (state Idle): the answer is for the document now open, so it is kept.
     | Accepted (request, project, document, remote) when (model.Project, model.Document) = (Some project, Some document) && (model.State = Generating request || (model.State = Idle && model.Claim = request)) ->
         match remote with
         | RemoteFinished generated -> { model with State = Shown generated; Progress = None; Claim = 0; Instruction = "" }, None
@@ -287,13 +261,10 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
         | RemoteRunning progress ->
             let watch = model.Watch + 1
             { model with State = Running; Progress = progress; Watch = watch; Claim = 0; Instruction = "" }, Some (Fetch (watch, project, document, true))
-    // Back on a document (or asked after a view change): the state of its job, if the server has one.
     | Refresh ->
         match model.Project, model.Document, model.State with
-        // Her delete of this summary has not answered yet: wait for it rather than fetch what is being deleted.
         | Some project, Some document, Idle when outstanding model project document ->
             { model with State = Dismissing Idle }, None
-        // A delete failed while she was away: the job may still run, so say so and ask what is there.
         | Some project, Some document, Idle when List.contains (project, document) model.Failures ->
             let watch = model.Watch + 1
             { model with Watch = watch; DismissFailed = true; Failures = model.Failures |> List.filter (fun pair -> pair <> (project, document)) }, Some (Fetch (watch, project, document, false))
@@ -343,20 +314,26 @@ let update message model =
         | Some (RemoteFailed failure), _, _ ->
             { model with Replacement = Some (if uncertain model then CancellationFailed else ReplacementFailed failure); Progress = None }, None
         | _ -> { model with Replacement = (if uncertain model then Some CancellationFailed else None); Progress = None }, None
+    let startReplacement confirmSend model =
+        match model.Project, model.Document with
+        | Some project, Some document ->
+            let request = model.Request + 1
+            { model with Replacement = Some (Submitting request); Request = request; Watch = model.Watch + 1; Submissions = (request, project, document) :: model.Submissions },
+            Some (RegenerateSummary (request, project, document, model.Feedback, confirmSend))
+        | _ -> model, None
     match message with
     | EditFeedback value when editable model ->
         let value = if isNull value then "" else value
         if value.Length <= LexScholar.Domain.SummaryInstruction.maximumCharacters then { model with Feedback = value }, None
         else model, None
-    | Regenerate account when model.Available.Plan && not (uncertain model) && not (replacementBusy model) && (match model.State, model.Replacement with Shown _, (None | Some (ReplacementFailed _)) -> true | _ -> false) ->
-        { model with Replacement = Some (AwaitingConsent account) }, None
+    | Regenerate target when model.Available.Configured && not (uncertain model) && not (replacementBusy model) && (match model.State, model.Replacement with Shown _, (None | Some (ReplacementFailed _)) -> true | _ -> false) ->
+        match target with
+        | Some info when not model.Available.IsLocal ->
+            { model with Replacement = Some (AwaitingConsent info) }, None
+        | _ ->
+            startReplacement false model
     | ConfirmSend when (match model.Replacement with Some (AwaitingConsent _) -> true | _ -> false) ->
-        match model.Project, model.Document with
-        | Some project, Some document ->
-            let request = model.Request + 1
-            { model with Replacement = Some (Submitting request); Request = request; Watch = model.Watch + 1; Submissions = (request, project, document) :: model.Submissions },
-            Some (RegenerateSummary (request, project, document, model.Feedback))
-        | _ -> model, None
+        startReplacement true model
     | CancelSend when (match model.Replacement with Some (AwaitingConsent _) -> true | _ -> false) ->
         { model with Replacement = None }, None
     | CancelReplacement ->
@@ -374,7 +351,6 @@ let update message model =
         let updated = { model with Submissions = model.Submissions |> List.filter (fun (r, _, _) -> r <> request) }
         let active = (model.Project, model.Document) = (Some project, Some document)
         match result with
-        // A lost response does not prove admission failed. Fence pending registration before any retry.
         | Error RequestFailed ->
             let watch = if active then model.Watch + 1 else model.Watch
             { changeCancellation (project, document) 1 updated with Watch = watch; Replacement = (if active then Some Cancelling else updated.Replacement); UncertainReplacements = (project, document) :: updated.UncertainReplacements },
@@ -384,6 +360,7 @@ let update message model =
             let updated = { updated with Watch = updated.Watch + 1 }
             match updated.State, result with
             | Shown _, Ok remote -> observe updated (Some remote)
+            | Shown _, Error (ConfirmationRequired target) -> { updated with Replacement = Some (AwaitingConsent target) }, None
             | Shown _, Error failure -> { updated with Replacement = Some (ReplacementFailed failure) }, None
             | _ -> { updated with Replacement = None }, Some (Fetch (updated.Watch, project, document, false))
     | ReplacementPolled (watch, remote) when watch = model.Watch && (submission model).IsNone && (match model.State, model.Replacement with Shown _, (None | Some Replacing | Some Reconciling | Some CancellationFailed) -> true | _ -> false) -> observe model remote
@@ -424,14 +401,14 @@ let followOpened (library: Library.Model) (model: Model) : Model * Effect list =
     let refreshed, fetch = if moved = model then moved, None else update Refresh moved
     refreshed, List.choose id [ cancel; fetch ]
 
-/// Whether a failure means the ChatGPT sign-in is gone, so the destinations must be loaded again.
-let reloadsDestinations (failure: Failure) : bool =
+/// Whether a failure means the provider configuration changed or disappeared and should be reloaded.
+let reloadsProvider (failure: Failure) : bool =
     match failure with
-    | SignedOut | NoPlanAccess -> true
+    | NotConfigured | ProviderChanged -> true
     | _ -> false
 
-/// Whether the failure is answered by offering the ChatGPT sign-in.
-let offersSignIn (failure: Failure) : bool =
+/// Whether the failure is answered by offering the summary provider setup control.
+let offersSetup (failure: Failure) : bool =
     match failure with
-    | SignedOut | NoPlanAccess -> true
+    | NotConfigured | ProviderChanged -> true
     | _ -> false

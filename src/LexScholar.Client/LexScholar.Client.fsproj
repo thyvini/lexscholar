@@ -7,7 +7,7 @@
     <Compile Include="Projects.fs" />
     <Compile Include="Library.fs" />
     <Compile Include="Summary.fs" />
-    <Compile Include="ChatGpt.fs" />
+    <Compile Include="SummaryProvider.fs" />
     <Compile Include="SummaryStatus.fs" />
     <Compile Include="FailureTexts.fs" />
     <Compile Include="App.fs" />

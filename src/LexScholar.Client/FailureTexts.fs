@@ -30,7 +30,32 @@ let summary = function
     | Summary.NoText -> Texts.summaryNoText
     | Summary.NotEnoughText -> Texts.summaryNotEnoughText
     | Summary.TooManyPages -> Texts.summaryTooManyPages
-    | Summary.UsageLimitReached -> Texts.summaryUsageLimit
-    | Summary.SignedOut -> Texts.summarySignedOut
-    | Summary.NoPlanAccess -> Texts.summaryNoPlan
+    | Summary.NotConfigured -> Texts.summaryNotConfigured
+    | Summary.RateLimited -> Texts.summaryRateLimited
+    | Summary.ProviderChanged -> Texts.summaryProviderChanged
     | Summary.ServiceFailed _ | Summary.RequestFailed | Summary.ConfirmationRequired _ -> Texts.genericFailure
+
+let summaryCode = function
+    | "summary_not_configured" -> Texts.summaryNotConfigured
+    | "rate_limited" -> Texts.summaryRateLimited
+    | "provider_changed" -> Texts.summaryProviderChanged
+    | _ -> Texts.genericFailure
+
+let providerProblem = function
+    | SummaryProvider.UnknownProvider -> Texts.providerUnknown
+    | SummaryProvider.MissingModel -> Texts.providerMissingModel
+    | SummaryProvider.InvalidModel -> Texts.providerInvalidModel
+    | SummaryProvider.MissingApiKey -> Texts.providerMissingApiKey
+    | SummaryProvider.InvalidApiKey -> Texts.providerInvalidApiKey
+    | SummaryProvider.MissingEndpoint -> Texts.providerMissingEndpoint
+    | SummaryProvider.InvalidEndpoint -> Texts.providerInvalidEndpoint
+    | SummaryProvider.InsecureRemoteEndpoint -> Texts.providerInsecureRemoteEndpoint
+    | SummaryProvider.RequestTooLarge -> Texts.providerRequestTooLarge
+    | SummaryProvider.RequestFailed -> Texts.genericFailure
+
+let providerNotice = function
+    | SummaryProvider.Saved label -> Texts.providerSaved label
+    | SummaryProvider.Removed -> Texts.providerRemoved
+    | SummaryProvider.LoadFailed -> Texts.providerLoadFailed
+    | SummaryProvider.RemoveFailed -> Texts.providerRemoveFailed
+    | SummaryProvider.ValidationFailed problem -> providerProblem problem

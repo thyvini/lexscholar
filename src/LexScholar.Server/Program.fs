@@ -39,8 +39,8 @@ let private createHost (builder: WebApplicationBuilder) (serveClient: bool) port
                 // after a normal stop; SafeFileHandle disposal is idempotent.
                 builder.Services.AddSingleton<DataDirectoryLease>(fun _ -> lease) |> ignore
                 builder.Services.AddSingleton<LibraryCoordination>() |> ignore
-                // The request-start line carries the query string, which on /auth/callback holds
-                // the authorization code and state (F005). Warnings and errors still log.
+                // Suppress routine request-start lines so query strings are never written
+                // to host logs. Warnings and errors still log.
                 builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning) |> ignore
                 let app = builder.Build()
                 try
@@ -67,6 +67,8 @@ let private createHost (builder: WebApplicationBuilder) (serveClient: bool) port
                         app.Logger.LogWarning("Could not read the deletion journal; original-file cleanup was skipped and will be retried at next startup.")
                     if cleanup.ExportCleanupIncomplete then
                         app.Logger.LogWarning("Could not remove all abandoned export files; private leftovers will be retried at next startup.")
+                    if cleanup.LegacyCredentialCleanupIncomplete then
+                        app.Logger.LogWarning("Could not remove all legacy sign-in files; cleanup will be retried at next startup.")
                     for storageKey in cleanup.Quarantined do
                         app.Logger.LogWarning("Moved unreferenced original {StorageKey} to quarantine.", storageKey)
                     for storageKey in cleanup.Conflicting do

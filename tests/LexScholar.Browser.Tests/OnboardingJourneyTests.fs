@@ -20,19 +20,18 @@ let private noMenus (page: IPage) = task {
     do! Assertions.Expect(page.GetByText(Texts.chooseDocument, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
 }
 
-[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T014"); Trait("Task", "T009"); Trait("Category", "Browser")>]
-let ``onboarding stays through project import sign-in and reload until finish`` browserName =
+[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T014"); Trait("Task", "T006"); Trait("Category", "Browser")>]
+let ``onboarding stays through project import provider setup and reload until finish`` browserName =
     Ui.withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi()
+        use fake = new FakeChatService(ChatScript.Reply """{"points":[]}""")
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! withFirstRun browser harness (fun page -> task {
             do! noMenus page
             do! Assertions.Expect(page.GetByText("Boas-vindas ao LexScholar", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
             do! Assertions.Expect(page.GetByText("Crie seu primeiro projeto", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
             do! Assertions.Expect(page.GetByText("Importe seus PDFs", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-            do! Assertions.Expect(page.GetByText("Entre para gerar resumos", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-            do! Assertions.Expect(page.GetByText("Requer um plano ChatGPT Plus ou Pro.", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-            do! Assertions.Expect(Ui.button (page.Locator("body")) Texts.signIn).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByText(Texts.configureSummaryForSummaries, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+            do! Assertions.Expect(page.Locator("button[data-oai-siwc-button]")).ToHaveCountAsync(0)
             do! Assertions.Expect(page.GetByLabel(Texts.choosePdfs)).ToHaveCountAsync(1)
             do! page.GetByLabel(Texts.projectName).FillAsync("Dissertação")
             do! Ui.click (Ui.button (page.Locator("body")) Texts.createProject)
@@ -42,9 +41,11 @@ let ``onboarding stays through project import sign-in and reload until finish`` 
             do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = Texts.welcome, Exact = true))).ToBeVisibleAsync()
             do! page.GetByLabel(Texts.choosePdfs).SetInputFilesAsync(IO.Path.Combine(AppContext.BaseDirectory, "Fixtures", "valid.pdf"))
             do! Assertions.Expect(page.GetByText(Texts.imported "valid.pdf", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-            do! Ui.signInWithChatGpt page harness fake
+            let setup = page.Locator(".onboarding-provider")
+            let! _ = setup.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "ollama" |])
+            do! Ui.click (Ui.button setup Texts.providerSave)
             do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = Texts.welcome, Exact = true))).ToBeVisibleAsync()
-            do! Assertions.Expect(page.GetByText(Texts.signedIn, PageGetByTextOptions(Exact = true)).First).ToBeVisibleAsync()
+            do! Assertions.Expect(setup).ToContainTextAsync("Ollama (local)")
             do! noMenus page
             do! Ui.click (Ui.button (page.Locator("body")) Texts.finishOnboarding)
             do! Assertions.Expect(page.Locator("aside")).ToHaveCountAsync(2)
@@ -68,9 +69,9 @@ let ``onboarding can skip optional setup and finish with no project`` browserNam
     })
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T014"); Trait("Category", "Browser")>]
-let ``localhost onboarding canonicalizes origin, survives sign-in and bypasses existing workspaces`` browserName =
+let ``localhost onboarding canonicalizes origin, survives provider setup and bypasses existing workspaces`` browserName =
     Ui.withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi()
+        use fake = new FakeChatService(ChatScript.Reply """{"points":[]}""")
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         let source = UriBuilder(harness.Client.BaseAddress)
         source.Host <- "localhost"
@@ -80,7 +81,6 @@ let ``localhost onboarding canonicalizes origin, survives sign-in and bypasses e
             let! _ = page.GotoAsync(source.Uri.ToString())
             do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = Texts.welcome, Exact = true))).ToBeVisibleAsync()
             Assert.Equal("127.0.0.1", Uri(page.Url).Host)
-            // Initial localhost redirect replaces history so Back does not revisit localhost before setup.
             let! _ = page.GoBackAsync()
             do! Assertions.Expect(page.GetByText("Previous page", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
             let! _ = page.GoForwardAsync()
@@ -88,9 +88,11 @@ let ``localhost onboarding canonicalizes origin, survives sign-in and bypasses e
             do! page.GetByLabel(Texts.projectName).FillAsync("Pesquisa local")
             do! Ui.click (Ui.button (page.Locator("body")) Texts.createProject)
             do! Assertions.Expect(page.GetByText(Texts.projectCreated "Pesquisa local", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-            do! Ui.signInWithChatGpt page harness fake
+            let setup = page.Locator(".onboarding-provider")
+            let! _ = setup.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "ollama" |])
+            do! Ui.click (Ui.button setup Texts.providerSave)
             do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = Texts.welcome, Exact = true))).ToBeVisibleAsync()
-            do! Assertions.Expect(page.GetByText(Texts.signedIn, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
+            do! Assertions.Expect(setup).ToContainTextAsync("Ollama (local)")
             Assert.Equal("127.0.0.1", Uri(page.Url).Host)
             do! noMenus page
             let! _ = page.GotoAsync(source.Uri.ToString())

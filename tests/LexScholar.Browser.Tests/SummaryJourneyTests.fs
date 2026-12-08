@@ -44,11 +44,11 @@ let private panel (page: IPage) = page.Locator("section.summary")
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T007"); Trait("Task", "T011"); Trait("Category", "Browser")>]
 let ``historical configured service summary retains its recorded provenance`` (browserName: string) =
     Ui.withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi(ResponsesScript.Completed answer)
+        use fake = new FakeChatService(ChatScript.Reply answer)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! Ui.withPage browser harness (fun page -> task {
             do! arrange page
-            do! Ui.signInWithChatGpt page harness fake
+            do! Ui.configureCloudProvider page
             use! projects = harness.Client.GetAsync("/api/projects")
             let! projectBody = projects.Content.ReadAsStringAsync()
             use projectJson = System.Text.Json.JsonDocument.Parse(projectBody)
@@ -73,27 +73,25 @@ let ``historical configured service summary retains its recorded provenance`` (b
             do! Assertions.Expect(context).ToContainTextAsync("pp. 1–2")
             do! Assertions.Expect(context).ToContainTextAsync("Sem texto")
             do! Assertions.Expect(context).ToContainTextAsync("1 ponto gerado")
-            do! Assertions.Expect(page.Locator(".summary-using-plan")).ToHaveCountAsync(0)
         })
     })
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T004"); Trait("Task", "T007"); Trait("Category", "Browser")>]
 let ``a requested summary is labelled as generated, shows its context and plain-text points, and can be dismissed`` (browserName: string) =
     Ui.withBrowser browserName (fun browser -> task {
-        use fake = new FakeOpenAi(ResponsesScript.Completed answer)
+        use fake = new FakeChatService(ChatScript.Reply answer)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = fake)
         do! Ui.withPage browser harness (fun page -> task {
             do! arrange page
-            do! Ui.signInWithChatGpt page harness fake
-            do! click (button (page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = "article-en.pdf"))) Texts.openDocument)
+            do! Ui.configureCloudProvider page
             do! click (page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = LexScholar.Client.Texts.summarize, Exact = true)))
             do! click (button (page.GetByRole(AriaRole.Alertdialog)) Texts.sendAndSummarize)
             do! Assertions.Expect(panel page).ToContainTextAsync(Texts.summaryReady)
             do! Assertions.Expect(panel page).ToContainTextAsync(Texts.generated)
             let context = panel page |> fun p -> p.Locator(".summary-context")
             do! Assertions.Expect(context).ToContainTextAsync("article-en.pdf")
-            do! Assertions.Expect(context).ToContainTextAsync("ChatGPT plan")
-            do! Assertions.Expect(context).ToContainTextAsync("gpt-")
+            do! Assertions.Expect(context).ToContainTextAsync("generativelanguage.googleapis.com")
+            do! Assertions.Expect(context).ToContainTextAsync("gemini-3.5-flash-lite")
             do! Assertions.Expect(context).ToContainTextAsync("pp. 1–12")
             let points = (panel page).Locator("ul.summary-points li")
             do! Assertions.Expect(points).ToHaveCountAsync(2)

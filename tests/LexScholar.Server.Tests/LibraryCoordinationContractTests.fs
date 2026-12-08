@@ -57,9 +57,9 @@ let ``host registry progresses while a real PDF is open for extraction`` () = ta
                 stream.Position <- 0L
                 entered.TrySetResult() |> ignore
                 do! release.Task }) root document cancellation }
-    use fake = new FakeOpenAi(ResponsesScript.Completed """{"points":[{"text":"Main idea","pages":[1]}]}""")
+    use fake = new FakeChatService(ChatScript.Reply """{"points":[{"text":"Main idea","pages":[1]}]}""")
     use host = TestHarness.Start(summaryHandler = fake, summaryExtraction = extraction)
-    SummaryJobsAccess.seedSignedIn host.Root
+    SummaryJobsAccess.seedProvider host.Root
     root <- host.Root
     let workspace, project, other = Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()
     let now = DateTimeOffset.UtcNow

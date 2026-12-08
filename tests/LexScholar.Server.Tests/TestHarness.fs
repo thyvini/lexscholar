@@ -99,19 +99,103 @@ module SummaryJobsAccess =
         let jobs = (app :> IApplicationBuilder).Properties["LexScholar.SummaryJobs"] :?> SummaryJobs
         jobs.Settled({ Project = project; Document = document } : LexScholar.Domain.SummaryKey)
 
-    /// Seeds a confirmed, non-expired ChatGPT sign-in record for tests that exercise summary behavior rather than OAuth.
-    let seedSignedIn (root: string) =
+    /// Seeds a confirmed cloud summary provider (Google Gemini) for tests that exercise summary behavior.
+    let seedProvider (root: string) =
+        let config : LexScholar.Domain.SummaryProviderConfig =
+            { Provider = LexScholar.Domain.ProviderId.Gemini
+              Endpoint = Uri("https://generativelanguage.googleapis.com/v1beta/openai")
+              Model = "gemini-3.5-flash-lite"
+              ApiKey = Some "test-api-key"
+              Confirmed = true }
+        LexScholar.Infrastructure.SummaryProviderStore.save root config
+
+    /// Seeds an unconfirmed cloud summary provider (Google Gemini) for consent tests.
+    let seedUnconfirmedProvider (root: string) =
+        let config : LexScholar.Domain.SummaryProviderConfig =
+            { Provider = LexScholar.Domain.ProviderId.Gemini
+              Endpoint = Uri("https://generativelanguage.googleapis.com/v1beta/openai")
+              Model = "gemini-3.5-flash-lite"
+              ApiKey = Some "test-api-key"
+              Confirmed = false }
+        LexScholar.Infrastructure.SummaryProviderStore.save root config
+
+    /// Seeds a local Ollama provider (loopback, no API key) for local-summary tests.
+    let seedLocalProvider (root: string) =
+        let config : LexScholar.Domain.SummaryProviderConfig =
+            { Provider = LexScholar.Domain.ProviderId.Ollama
+              Endpoint = Uri("http://127.0.0.1:11434/v1")
+              Model = "qwen2.5:7b"
+              ApiKey = None
+              Confirmed = false }
+        LexScholar.Infrastructure.SummaryProviderStore.save root config
+
+/// Shared HTTP/log helpers for server contract and race tests.
+module ServerTestHelpers =
+    open System.Net
+    open System.Net.Http.Headers
+    open System.Text
+    open System.Text.Json
+    open Microsoft.Extensions.Logging
+    open LexScholar.Infrastructure
+
+    type CapturingProvider() =
+        let lines = System.Collections.Concurrent.ConcurrentQueue<string>()
+        member _.Lines = lines |> Seq.toList
+        interface ILoggerProvider with
+            member _.CreateLogger(_category) =
+                { new ILogger with
+                    member _.BeginScope(_state) = null
+                    member _.IsEnabled(_level) = true
+                    member _.Log(_level, _eventId, state, error, formatter) = lines.Enqueue(formatter.Invoke(state, error)) }
+            member _.Dispose() = ()
+
+    let token (client: HttpClient) =
+        use response = client.GetAsync("/api/antiforgery").GetAwaiter().GetResult()
+        use json = JsonDocument.Parse(response.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+        json.RootElement.GetProperty("requestToken").GetString()
+
+    let sendJson (harness: TestHarness) (path: string) (body: string) =
+        use message = new HttpRequestMessage(HttpMethod.Post, path)
+        message.Headers.TryAddWithoutValidation("Origin", harness.Client.BaseAddress.GetLeftPart(UriPartial.Authority)) |> ignore
+        message.Headers.TryAddWithoutValidation("X-CSRF-TOKEN", token harness.Client) |> ignore
+        message.Content <- new StringContent(body, Encoding.UTF8, "application/json")
+        use response = harness.Client.Send(message)
+        response.StatusCode, response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+
+    let problemCode (body: string) =
+        use json = JsonDocument.Parse body
+        json.RootElement.GetProperty("code").GetString()
+
+    let documentPathFor (harness: TestHarness) (fixtureName: string) =
+        use db = WorkspaceDb.create harness.Root
         let now = DateTimeOffset.UtcNow
-        let credentials : LexScholar.Domain.Credentials =
-            { ClientId = "test-client"
-              HostId = $"urn:uuid:{Guid.NewGuid()}"
-              Subject = "test-subject"
-              Account = "researcher@example.org"
-              AccessToken = "test-access-token"
-              RefreshToken = "test-refresh-token"
-              IdToken = "test-id-token"
-              ExpiresAt = now.AddHours(1.0)
-              Scopes = [ "openid"; "profile"; "email"; "offline_access"; "resource.invoke"; LexScholar.Domain.ChatGptSignIn.planScope ]
-              SignedInAt = now
-              ConfirmedAt = Some now }
-        LexScholar.Infrastructure.ChatGptCredentials.save root credentials
+        let workspace = Guid.NewGuid()
+        let project = Guid.NewGuid()
+        if db.Set<WorkspaceRow>() |> Seq.isEmpty then
+            db.Add(WorkspaceRow(Id = workspace, CreatedUtc = now)) |> ignore
+            db.SaveChanges() |> ignore
+        let workspaceId = (db.Set<WorkspaceRow>() |> Seq.head).Id
+        let name = $"P-{project:N}"
+        db.Add(ResearchProjectRow(Id = project, WorkspaceId = workspaceId, Name = name, NormalizedName = name.ToUpperInvariant(), CreatedUtc = now)) |> ignore
+        db.SaveChanges() |> ignore
+        let bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "summary", fixtureName))
+        let part = new ByteArrayContent(bytes)
+        part.Headers.ContentType <- MediaTypeHeaderValue("application/pdf")
+        use form = new MultipartFormDataContent()
+        form.Add(part, "file", fixtureName)
+        use uploadMsg = new HttpRequestMessage(HttpMethod.Post, "/api/documents")
+        uploadMsg.Headers.TryAddWithoutValidation("Origin", harness.Client.BaseAddress.GetLeftPart(UriPartial.Authority)) |> ignore
+        uploadMsg.Headers.TryAddWithoutValidation("X-CSRF-TOKEN", token harness.Client) |> ignore
+        uploadMsg.Content <- form
+        use uploadResp = harness.Client.Send(uploadMsg)
+        let uploadBody = uploadResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if uploadResp.StatusCode <> HttpStatusCode.Created && uploadResp.StatusCode <> HttpStatusCode.OK then
+            failwith $"upload failed: {uploadResp.StatusCode} {uploadBody}"
+        let document = (use json = JsonDocument.Parse uploadBody in json.RootElement.GetProperty("id").GetGuid())
+        let assocBody = JsonSerializer.Serialize({| documentId = string document; role = "FocusedSource" |})
+        let assocStatus, assocText = sendJson harness $"/api/projects/{project}/documents" assocBody
+        if assocStatus <> HttpStatusCode.Created then
+            failwith $"associate failed: {assocStatus} {assocText}"
+        $"/api/projects/{project}/documents/{document}/summary"
+
+    let documentPath (harness: TestHarness) = documentPathFor harness "article-en.pdf"

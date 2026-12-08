@@ -6,6 +6,6 @@
     <Compile Include="Projects.fs" />
     <Compile Include="Documents.fs" />
     <Compile Include="Summaries.fs" />
-    <Compile Include="ChatGptSignIn.fs" />
+    <Compile Include="SummaryProvider.fs" />
   </ItemGroup>
 </Project>

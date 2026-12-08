@@ -15,12 +15,11 @@
     <Compile Include="PdfValidator.fs" />
     <Compile Include="DocumentStore.fs" />
     <Compile Include="LibraryRepository.fs" />
+    <Compile Include="SummaryProviderStore.fs" />
     <Compile Include="StorageCleanup.fs" />
     <Compile Include="VerifiedDocumentContent.fs" />
     <Compile Include="PdfText.fs" />
-    <Compile Include="ChatGptCredentials.fs" />
-    <Compile Include="OpenAiAuth.fs" />
-    <Compile Include="ResponsesApi.fs" />
+    <Compile Include="ChatCompletions.fs" />
     <Compile Include="SummaryRepository.fs" />
     <Compile Include="LibraryExportSnapshot.fs" />
     <Compile Include="LibraryExport.fs" />

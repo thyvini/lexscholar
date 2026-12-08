@@ -9,7 +9,7 @@
   <ItemGroup>
     <Compile Include="../RunnerSmoke.fs" Link="RunnerSmoke.fs" />
     <Compile Include="../LexScholar.Server.Tests/TestHarness.fs" Link="TestHarness.fs" />
-    <Compile Include="../LexScholar.Server.Tests/FakeOpenAi.fs" Link="FakeOpenAi.fs" />
+    <Compile Include="../LexScholar.Server.Tests/FakeChatService.fs" Link="FakeChatService.fs" />
     <Compile Include="Ui.fs" />
     <Compile Include="TextsTests.fs" />
     <Compile Include="SharedPiecesJourneyTests.fs" />
@@ -28,8 +28,8 @@
     <Compile Include="WorkspaceJourneyTests.fs" />
     <Compile Include="PublishedWorkspaceJourneyTests.fs" />
     <Compile Include="MissingFileJourneyTests.fs" />
-    <Compile Include="ChatGptStateTests.fs" />
-    <Compile Include="ChatGptJourneyTests.fs" />
+    <Compile Include="SummaryProviderStateTests.fs" />
+    <Compile Include="SummaryProviderJourneyTests.fs" />
     <Compile Include="SummaryStatusStateTests.fs" />
     <Compile Include="BackgroundSummaryJourneyTests.fs" />
     <Compile Include="PreSendJourneyTests.fs" />

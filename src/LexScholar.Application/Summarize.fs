@@ -20,12 +20,10 @@ type ExtractionError =
 type ServiceError =
     | Unreachable
     | ErrorStatus of status: int * message: string option
+    | RateLimited of message: string option
     | Redirected
     | TimedOut
     | UnusableOutput
-    | UsageLimitReached
-    | SignedOut
-    | NoPlanAccess
 
 /// Messages are (role, content) pairs for one chat completion.
 type ChatMessage = { Role: string; Content: string }
@@ -54,13 +52,14 @@ let failureDetail (error: ServiceError) : string =
     | ServiceError.ErrorStatus (400, None) ->
         "The summary service rejected the request. Try again."
     | ServiceError.ErrorStatus (_, None) -> "The summary service answered with an error. Try again."
+    | ServiceError.RateLimited (Some message) ->
+        $"The summary service is rate-limiting requests right now: {message} Wait a moment and try again."
+    | ServiceError.RateLimited None ->
+        "The summary service is rate-limiting requests right now. Wait a moment and try again."
     | ServiceError.Unreachable -> "The summary service could not be reached. Try again."
     | ServiceError.TimedOut -> "The summary service took too long to answer. Try again."
     | ServiceError.Redirected -> "The summary service redirected the request, which LexScholar does not follow. Try again."
     | ServiceError.UnusableOutput -> "The summary service did not give a usable answer. Try again."
-    | ServiceError.UsageLimitReached -> "Your ChatGPT plan's usage limit was reached. Review your plan or this app's limit in ChatGPT settings, then try again."
-    | ServiceError.SignedOut -> "You are signed out of ChatGPT. Sign in again to continue."
-    | ServiceError.NoPlanAccess -> "Your ChatGPT account cannot use its plan in this app. Sign in with another account."
 
 let private jsonForm = "{\"points\": [{\"text\": \"...\", \"pages\": [3, 4]}]}"
 
@@ -193,5 +192,6 @@ let summarizeWithInstruction capabilities maxChunkCharacters pages instruction c
                     return
                         result |> Result.mapError (function
                             | ServiceError.ErrorStatus (status, _) -> ServiceError.ErrorStatus (status, None)
+                            | ServiceError.RateLimited _ -> ServiceError.RateLimited None
                             | error -> error) } }
     summarize capabilities maxChunkCharacters pages cancellation
