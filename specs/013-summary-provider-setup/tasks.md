@@ -72,7 +72,7 @@ description: "Dependency-ordered vertical-slice task list for F013 — In-App Su
 
 **Purpose**: Documentation reconciliation and end-to-end release readiness verification.
 
-- [ ] T011 Reconcile user and agent documentation in `docs/local-workspace.md`, `docs/specification-index.md`, and `docs/agents/codebase.md` (removing ChatGPT OAuth instructions, documenting the 6 presets + custom compatible option, local Ollama loopback isolation, free-tier privacy notice, and recovered `ChatCompletions.fs` / `SummaryProvider*` modules), and run final validation against `specs/013-summary-provider-setup/quickstart.md` recording evidence in `specs/013-summary-provider-setup/evidence/`.
+- [x] T011 Reconcile user and agent documentation in `docs/local-workspace.md`, `docs/specification-index.md`, and `docs/agents/codebase.md` (removing ChatGPT OAuth instructions, documenting the 6 presets + custom compatible option, local Ollama loopback isolation, free-tier privacy notice, and recovered `ChatCompletions.fs` / `SummaryProvider*` modules), and run final validation against `specs/013-summary-provider-setup/quickstart.md` recording evidence in `specs/013-summary-provider-setup/evidence/`. ([evidence](evidence/t011-docs-quickstart.md))
 
 ---
 
