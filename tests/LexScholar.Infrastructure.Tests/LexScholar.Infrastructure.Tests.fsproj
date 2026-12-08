@@ -27,6 +27,8 @@
     <Compile Include="ChatCompletionsTests.fs" />
     <Compile Include="SummaryProviderStoreTests.fs" />
     <Compile Include="SummaryRepositoryTests.fs" />
+    <Compile Include="ProjectGoogleDocRepositoryTests.fs" />
+    <Compile Include="GoogleDocsAuthStoreTests.fs" />
     <ProjectReference Include="../../src/LexScholar.Infrastructure/LexScholar.Infrastructure.fsproj" />
     <PackageReference Include="xunit.v3" />
     <None Include="../Fixtures/*" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
