@@ -24,6 +24,8 @@
     <Compile Include="SummaryRepository.fs" />
     <Compile Include="ProjectGoogleDocRepository.fs" />
     <Compile Include="GoogleDocsAuthStore.fs" />
+    <Compile Include="GoogleOAuthClient.fs" />
+    <Compile Include="GoogleDocsClient.fs" />
     <Compile Include="LibraryExportSnapshot.fs" />
     <Compile Include="LibraryExport.fs" />
     <Compile Include="LibraryDeletionRepository.fs" />
