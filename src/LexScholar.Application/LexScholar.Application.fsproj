@@ -14,6 +14,7 @@
     <Compile Include="DocumentRoles.fs" />
     <Compile Include="Summarize.fs" />
     <Compile Include="SummaryProviderAccess.fs" />
+    <Compile Include="GoogleDocsAccess.fs" />
     <Compile Include="SummaryJobs.fs" />
     <Compile Include="LibraryDeletion.fs" />
     <ProjectReference Include="../LexScholar.Domain/LexScholar.Domain.fsproj" />
