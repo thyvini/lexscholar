@@ -237,3 +237,72 @@ let ``Portuguese scope disclosure covers all four FR-001 points and error texts 
     Assert.Contains("limitou", FailureTexts.googleReadProblem ReadProblem.RateLimited)
     Assert.Contains("desconectado", FailureTexts.googleReadProblem ReadProblem.Disconnected)
     Assert.Contains("alcançar", FailureTexts.googleReadProblem ReadProblem.Unreachable)
+
+[<Fact; Trait("Task", "T008")>]
+let ``unlink failure keeps confirmation recoverable and confirmed unlink drops in-flight reads while keeping Google connected`` () =
+    let projectId = Guid.NewGuid()
+    let connected = loadConnection { ClientConfigured = true; ClientId = Some "c-t008"; Connected = true }
+    let m0, eff0 = update (ActiveProjectChanged (Some projectId)) connected
+    let req0 = match eff0 with Some (FetchProjectLink (_, r)) -> r | _ -> failwith "expected FetchProjectLink"
+    let m1, _ = update (ProjectLinkLoaded (projectId, req0, Ok (Some sampleLink))) m0
+    let loading, readEff = update OpenManuscript m1
+    let readReq = match readEff with Some (ReadDocument (_, r)) -> r | _ -> failwith "expected ReadDocument"
+
+    // Request unlink -> confirm -> failure surfaces UnlinkError without dropping link
+    let confirming, delEff = loading |> update RequestUnlink |> fst |> update ConfirmUnlink
+    Assert.Equal(Some (DeleteProjectLink projectId), delEff)
+    Assert.True(confirming.Project.Unlinking)
+    let failed, _ = update (UnlinkedResult (projectId, Error ())) confirming
+    Assert.False(failed.Project.Unlinking)
+    Assert.True(failed.Project.UnlinkError)
+    Assert.Equal(Some sampleLink, failed.Project.Link)
+    Assert.True(isConnected failed)
+
+    // Retry confirm -> Ok clears link, clears viewer, keeps Google connected, and ignores late DocumentReadResult
+    let retrying, delEff2 = update ConfirmUnlink failed
+    Assert.Equal(Some (DeleteProjectLink projectId), delEff2)
+    let unlinked, _ = update (UnlinkedResult (projectId, Ok ())) retrying
+    Assert.Equal(None, unlinked.Project.Link)
+    Assert.False(unlinked.Project.ViewerOpen)
+    Assert.Equal(Closed, unlinked.Project.Read)
+    Assert.True(isConnected unlinked)
+    let afterLate, _ = update (DocumentReadResult (projectId, readReq, Ok (sampleContent "Late"))) unlinked
+    Assert.Equal(Closed, afterLate.Project.Read)
+
+[<Fact; Trait("Task", "T008")>]
+let ``disconnect cancels in-memory read immediately, wipes draft, and distinguishes confirmed vs unconfirmed revocation and failure`` () =
+    let projectId = Guid.NewGuid()
+    let connected = loadConnection { ClientConfigured = true; ClientId = Some "c-t008"; Connected = true }
+    let m0, eff0 = update (ActiveProjectChanged (Some projectId)) connected
+    let req0 = match eff0 with Some (FetchProjectLink (_, r)) -> r | _ -> failwith "expected FetchProjectLink"
+    let m1, _ = update (ProjectLinkLoaded (projectId, req0, Ok (Some sampleLink))) m0
+    let m2, readEff = update OpenManuscript m1
+    let readReq = match readEff with Some (ReadDocument (_, r)) -> r | _ -> failwith "expected ReadDocument"
+    let openedPanel, _ = m2 |> update OpenPanel |> fst |> update (EditClientSecret "GOCSPX-unsaved")
+
+    // Clicking Disconnect immediately closes viewer & clears in-memory content while awaiting server
+    let disconnecting, discEff = update Disconnect openedPanel
+    Assert.Equal(Some DisconnectGoogle, discEff)
+    Assert.True(disconnecting.ConnectionBusy)
+    Assert.False(disconnecting.Project.ViewerOpen)
+    Assert.Equal(Closed, disconnecting.Project.Read)
+    let afterLateRead, _ = update (DocumentReadResult (projectId, readReq, Ok (sampleContent "Late"))) disconnecting
+    Assert.Equal(Closed, afterLateRead.Project.Read)
+
+    // Unconfirmed remote revocation closes panel, wipes draft, preserves project link, and advises manual check
+    let unconfirmed, _ = update (DisconnectedResult (Ok false)) disconnecting
+    Assert.False(unconfirmed.ConnectionBusy)
+    Assert.False(unconfirmed.PanelOpen)
+    Assert.Equal("", unconfirmed.ClientDraft.ClientId)
+    Assert.Equal("", unconfirmed.ClientDraft.ClientSecret)
+    Assert.False(isClientConfigured unconfirmed)
+    Assert.False(isConnected unconfirmed)
+    Assert.Equal(Some sampleLink, unconfirmed.Project.Link)
+    Assert.Equal(Some (ConnectionNotice.Disconnected false), unconfirmed.ConnectionNotice)
+    Assert.Contains("myaccount.google.com/permissions", Texts.googleDocsPermissionsUrl)
+
+    // Disconnect failure leaves panel open with DisconnectFailed notice
+    let discErr, _ = update (DisconnectedResult (Error ())) disconnecting
+    Assert.False(discErr.ConnectionBusy)
+    Assert.Equal(Some ConnectionNotice.DisconnectFailed, discErr.ConnectionNotice)
+
