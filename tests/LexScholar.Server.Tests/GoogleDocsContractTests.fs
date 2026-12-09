@@ -697,10 +697,13 @@ let ``zero manuscript persistence on disk, zero secret or text leakage in logs, 
     // (1) Zero manuscript text or title persisted anywhere in workspace.sqlite or the data directory
     let allWorkspaceFiles = Directory.GetFiles(harness.Root, "*", SearchOption.AllDirectories)
     for filePath in allWorkspaceFiles do
-        let raw = readFileUtf8Shared filePath
-        Assert.DoesNotContain(docTitle, raw)
-        Assert.DoesNotContain(docBody, raw)
-        Assert.DoesNotContain(childBody, raw)
+        if Path.GetFileName(filePath) = ".lexscholar.lock" then
+            Assert.Equal(0L, FileInfo(filePath).Length)
+        else
+            let raw = readFileUtf8Shared filePath
+            Assert.DoesNotContain(docTitle, raw)
+            Assert.DoesNotContain(docBody, raw)
+            Assert.DoesNotContain(childBody, raw)
 
     // (2) Zero secrets in any HTTP response; zero secrets/code/doc text in CapturingProvider host logs
     for secretCanary in [ clientSecret; authCode; accessToken; refreshToken ] do

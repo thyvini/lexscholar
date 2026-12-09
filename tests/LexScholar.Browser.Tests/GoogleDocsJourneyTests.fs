@@ -261,9 +261,12 @@ let ``US2 confirmed unlink, live held-read disconnect with unconfirmed revocatio
 
             // Zero manuscript text or title persisted anywhere on disk; zero secrets/doc text in browser storage
             for filePath in Directory.GetFiles(harness.Root, "*", SearchOption.AllDirectories) do
-                let raw = readFileUtf8Shared filePath
-                Assert.DoesNotContain(docTitle, raw)
-                Assert.DoesNotContain(docText, raw)
+                if Path.GetFileName(filePath) = ".lexscholar.lock" then
+                    Assert.Equal(0L, FileInfo(filePath).Length)
+                else
+                    let raw = readFileUtf8Shared filePath
+                    Assert.DoesNotContain(docTitle, raw)
+                    Assert.DoesNotContain(docText, raw)
             let! storageBefore = page.EvaluateAsync<string>("() => JSON.stringify({ local: Object.entries(localStorage), session: Object.entries(sessionStorage) })")
             for canary in [ clientSecret; accessToken; refreshToken; docTitle; docText ] do
                 Assert.DoesNotContain(canary, storageBefore)
