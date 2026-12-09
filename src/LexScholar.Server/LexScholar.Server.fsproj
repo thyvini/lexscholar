@@ -14,6 +14,7 @@
     <Compile Include="SummaryEndpoints.fs" />
     <Compile Include="LibraryControlEndpoints.fs" />
     <Compile Include="LibraryDeletionEndpoints.fs" />
+    <Compile Include="RetrievalEndpoints.fs" />
     <Compile Include="GoogleDocsEndpoints.fs" />
     <Compile Include="Endpoints.fs" />
     <Compile Include="Program.fs" />
