@@ -2,6 +2,8 @@
 module LexScholar.Browser.Tests.GoogleDocsJourneyTests
 
 open System
+open System.IO
+open System.Text
 open System.Text.Json
 open System.Web
 open System.Threading.Tasks
@@ -193,5 +195,126 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
             do! click (page.Locator(".manuscript-section button.manuscript-open"))
             do! Assertions.Expect(viewer).ToContainTextAsync("Dissertação — Reconectada")
             do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync("Leitura retomada após reconectar.")
+        })
+    })
+
+let private readFileUtf8Shared (path: string) =
+    use stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+    use ms = new MemoryStream()
+    stream.CopyTo(ms)
+    Encoding.UTF8.GetString(ms.ToArray())
+
+[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T009"); Trait("Category", "Browser")>]
+let ``US2 confirmed unlink, live held-read disconnect with unconfirmed revocation notice, zero disk persistence, and AI isolation`` (browserName: string) =
+    Ui.withBrowser browserName (fun browser -> task {
+        let clientSecret = "GOCSPX_CANARY_T009_BROWSER_SECRET"
+        let accessToken = "ya29.BROWSER_ACCESS_CANARY_T009"
+        let refreshToken = "1//BROWSER_REFRESH_CANARY_T009"
+        let docTitle = "MANUSCRITO-BROWSER-TITULO-T009"
+        let docText = "MANUSCRITO-BROWSER-CONTEUDO-SECRETO-T009"
+
+        let mutable docsCalls = 0
+        use fakeGoogle =
+            new FakeGoogleDocsService(
+                onToken = (fun _ _ ->
+                    Reply(200, $"""{{"access_token":"{accessToken}","refresh_token":"{refreshToken}","expires_in":3600,"scope":"https://www.googleapis.com/auth/documents.readonly"}}""")),
+                onDocs = (fun _ _ ->
+                    docsCalls <- docsCalls + 1
+                    match docsCalls with
+                    | 1 -> Reply(200, docPayload docTitle docText "Subaba sigilosa T009.")
+                    | _ -> WaitUntilCancelled),
+                onRevoke = (fun _ _ -> Status 503))
+        use fakeChat = new FakeChatService(ChatScript.Status 500)
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = fakeChat, googleHandler = fakeGoogle)
+        SummaryJobsAccess.seedProvider harness.Root
+
+        do! Ui.withPage browser harness (fun page -> task {
+            do! createAndSelectProject page "Projeto US2"
+
+            let! _ = page.RouteAsync("https://accounts.google.com/**", Func<IRoute, Task>(fun (route: IRoute) -> (task {
+                let query = HttpUtility.ParseQueryString(Uri(route.Request.Url).Query)
+                let redirectUri = query["redirect_uri"]
+                let state = query["state"]
+                let callbackUrl = $"{redirectUri}?state={Uri.EscapeDataString state}&code=us2-code"
+                let html = $"<!doctype html><html><body><script>window.location.replace({JsonSerializer.Serialize callbackUrl});</script></body></html>"
+                do! route.FulfillAsync(RouteFulfillOptions(Status = 200, ContentType = "text/html", Body = html))
+            } :> Task)))
+
+            // Connect Google read-only
+            let toggle = page.Locator(".top-bar button.google-docs-toggle")
+            let panel = page.Locator(".google-docs-panel")
+            do! click toggle
+            do! panel.GetByLabel(Texts.googleDocsClientIdLabel).FillAsync("us2-client.apps.googleusercontent.com")
+            do! panel.GetByLabel(Texts.googleDocsClientSecretLabel).FillAsync(clientSecret)
+            do! click (button panel Texts.googleDocsSaveClient)
+            do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsClientSaved)
+            do! click (button panel Texts.googleDocsConnect)
+            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+
+            // Link and read Doc #1 in memory
+            let sidebar = page.Locator(".manuscript-section")
+            do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/document/d/1DocUS2_T009/edit")
+            do! click (button sidebar Texts.googleDocsLinkAction)
+            let viewer = page.GetByTestId("main").Locator(".manuscript-workspace")
+            do! Assertions.Expect(viewer).ToContainTextAsync(docTitle)
+            do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync(docText)
+
+            // Zero manuscript text or title persisted anywhere on disk; zero secrets/doc text in browser storage
+            for filePath in Directory.GetFiles(harness.Root, "*", SearchOption.AllDirectories) do
+                let raw = readFileUtf8Shared filePath
+                Assert.DoesNotContain(docTitle, raw)
+                Assert.DoesNotContain(docText, raw)
+            let! storageBefore = page.EvaluateAsync<string>("() => JSON.stringify({ local: Object.entries(localStorage), session: Object.entries(sessionStorage) })")
+            for canary in [ clientSecret; accessToken; refreshToken; docTitle; docText ] do
+                Assert.DoesNotContain(canary, storageBefore)
+            Assert.Empty(fakeChat.Requests)
+
+            // (1) Confirmed unlink: Cancel keeps link & viewer; Confirm removes link & viewer while keeping Google connected
+            do! click (sidebar.Locator("button.manuscript-unlink"))
+            let unlinkDialog = sidebar.Locator(".manuscript-unlink-confirm")
+            do! Assertions.Expect(unlinkDialog).ToBeVisibleAsync()
+            do! click (button unlinkDialog Texts.cancel)
+            do! Assertions.Expect(unlinkDialog).ToHaveCountAsync(0)
+            do! Assertions.Expect(viewer).ToBeVisibleAsync()
+
+            do! click (sidebar.Locator("button.manuscript-unlink"))
+            do! click (button unlinkDialog Texts.googleDocsUnlinkConfirm)
+            do! Assertions.Expect(sidebar).ToContainTextAsync(Texts.googleDocsNoLink)
+            do! Assertions.Expect(viewer).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+
+            // (2) Link Doc #2 whose read is held in flight -> click Desconectar Google -> cancels read, deletes auth file, shows unconfirmed revocation warning + link
+            let authFile = Path.Combine(harness.Root, "google-docs-auth.json")
+            Assert.True(File.Exists authFile)
+
+            do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/document/d/2LiveCancel_T009/edit")
+            do! click (button sidebar Texts.googleDocsLinkAction)
+            do! fakeGoogle.Waiting
+
+            do! click toggle
+            do! Assertions.Expect(panel).ToBeVisibleAsync()
+            do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsDisconnectNote)
+            do! click (panel.Locator("button.google-docs-disconnect"))
+
+            do! fakeGoogle.Cancelled
+            let notice = page.Locator(".google-docs-notice")
+            do! Assertions.Expect(notice).ToContainTextAsync(Texts.googleDocsDisconnectedUnconfirmed)
+            let permLink = notice.Locator("a")
+            do! Assertions.Expect(permLink).ToHaveAttributeAsync("href", Texts.googleDocsPermissionsUrl)
+            do! Assertions.Expect(permLink).ToHaveAttributeAsync("target", "_blank")
+            do! Assertions.Expect(permLink).ToHaveAttributeAsync("rel", "noopener")
+            do! Assertions.Expect(page.Locator(".google-docs-status")).ToHaveCountAsync(0)
+            do! Assertions.Expect(viewer).ToHaveCountAsync(0)
+
+            Assert.False(File.Exists authFile)
+            Assert.Single fakeGoogle.RevokeRequests |> ignore
+            Assert.Empty(fakeChat.Requests)
+
+            // Zero secrets or doc text remain in DOM or browser storage after disconnect
+            let! htmlAfter = page.ContentAsync()
+            let! storageAfter = page.EvaluateAsync<string>("() => JSON.stringify({ local: Object.entries(localStorage), session: Object.entries(sessionStorage) })")
+            for canary in [ clientSecret; accessToken; refreshToken; docTitle; docText ] do
+                Assert.DoesNotContain(canary, htmlAfter)
+                Assert.DoesNotContain(canary, storageAfter)
         })
     })

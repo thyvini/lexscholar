@@ -2,11 +2,15 @@
 module LexScholar.Server.Tests.GoogleDocsContractTests
 
 open System
+open System.IO
+open System.IO.Compression
 open System.Net
 open System.Net.Http
 open System.Text
 open System.Text.Json
 open System.Web
+open Microsoft.Extensions.DependencyInjection
+open Microsoft.Extensions.Logging
 open LexScholar.Domain
 open LexScholar.Infrastructure
 open Xunit
@@ -595,4 +599,138 @@ let ``DELETE /api/google/connection still deletes local credentials and returns 
         sendRaw harness.Client HttpMethod.Post $"/api/projects/{projectId:D}/google-doc/read" None (Some token) origin
     Assert.Equal(HttpStatusCode.ServiceUnavailable, readSt)
     Assert.Equal("google_not_connected", ServerTestHelpers.problemCode readBody)
+
+let private readFileUtf8Shared (path: string) =
+    use stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+    use ms = new MemoryStream()
+    stream.CopyTo(ms)
+    Encoding.UTF8.GetString(ms.ToArray())
+
+[<Fact; Trait("Task", "T009")>]
+let ``zero manuscript persistence on disk, zero secret or text leakage in logs, responses, or ZIP exports, and zero AI provider calls`` () = task {
+    let clientSecret = "GOCSPX-CANARY-T009-SECRET"
+    let authCode = "AUTH-CODE-CANARY-T009"
+    let accessToken = "ya29.ACCESS-CANARY-T009"
+    let refreshToken = "1//REFRESH-CANARY-T009"
+    let docId = "1HygieneDoc_T009"
+    let docTitle = "TITULO-CANARY-T009-CONFIDENCIAL"
+    let docBody = "MANUSCRITO-TEXTO-CANARY-T009-SECRETO"
+    let childBody = "SUBABA-TEXTO-CANARY-T009-PRIVADO"
+
+    let docJson =
+        $"""{{
+          "title": "{docTitle}",
+          "tabs": [
+            {{
+              "tabProperties": {{ "tabId": "t.0", "title": "Principal" }},
+              "documentTab": {{ "body": {{ "content": [ {{ "paragraph": {{ "elements": [ {{ "textRun": {{ "content": "{docBody}\n" }} }} ] }} }} ] }} }},
+              "childTabs": [
+                {{
+                  "tabProperties": {{ "tabId": "t.0.1", "title": "Notas" }},
+                  "documentTab": {{ "body": {{ "content": [ {{ "paragraph": {{ "elements": [ {{ "textRun": {{ "content": "{childBody}\n" }} }} ] }} }} ] }} }},
+                  "childTabs": []
+                }}
+              ]
+            }}
+          ]
+        }}"""
+
+    use fakeGoogle =
+        new FakeGoogleDocsService(
+            onToken = (fun _ _ ->
+                Reply(200, $"""{{"access_token":"{accessToken}","refresh_token":"{refreshToken}","expires_in":3600,"scope":"https://www.googleapis.com/auth/documents.readonly"}}""")),
+            onDocs = (fun _ _ -> Reply(200, docJson)))
+    use fakeChat = new FakeChatService(ChatScript.Status 500)
+    let logs = new ServerTestHelpers.CapturingProvider()
+    use harness =
+        TestHarness.Start(
+            summaryHandler = fakeChat,
+            googleHandler = fakeGoogle,
+            configure = fun app -> app.Services.GetRequiredService<ILoggerFactory>().AddProvider(logs))
+
+    // Configure a confirmed cloud summary provider and an uploaded PDF so ZIP export runs on real data
+    SummaryJobsAccess.seedProvider harness.Root
+    let summaryPath = ServerTestHelpers.documentPath harness
+    let projectId = Guid.Parse((summaryPath.Split('/', StringSplitOptions.RemoveEmptyEntries)).[2])
+
+    use noRedirect = createNoRedirectClient harness.Client.BaseAddress
+    let token = csrfToken noRedirect
+    let origin = sameOrigin noRedirect
+
+    // Connect Google via full OAuth PKCE flow
+    let s1, b1, _, _ =
+        sendRaw noRedirect HttpMethod.Put "/api/google/client"
+            (Some $"""{{"clientId":"hygiene-t009.apps.googleusercontent.com","clientSecret":"{clientSecret}"}}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, s1)
+
+    let s2, b2, _, _ = sendRaw noRedirect HttpMethod.Post "/api/google/connect" None (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, s2)
+    let state =
+        use d = JsonDocument.Parse b2
+        HttpUtility.ParseQueryString(Uri(d.RootElement.GetProperty("authorizationUrl").GetString()).Query)["state"]
+
+    let cbSt, cbBody, _, cbLoc =
+        sendRaw noRedirect HttpMethod.Get $"/api/google/callback?state={Uri.EscapeDataString state}&code={Uri.EscapeDataString authCode}" None None None
+    Assert.Equal(HttpStatusCode.Found, cbSt)
+    Assert.Equal(Some "/?google=connected", cbLoc)
+
+    // Link Google Doc and read it live in memory twice (initial + refresh)
+    let linkSt, linkBody, _, _ =
+        sendRaw noRedirect HttpMethod.Put $"/api/projects/{projectId:D}/google-doc"
+            (Some $"""{{"url":"https://docs.google.com/document/d/{docId}/edit"}}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, linkSt)
+
+    let read1St, read1Body, _, _ =
+        sendRaw noRedirect HttpMethod.Post $"/api/projects/{projectId:D}/google-doc/read" None (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, read1St)
+    Assert.Contains(docBody, read1Body)
+    Assert.Contains(childBody, read1Body)
+
+    let read2St, read2Body, _, _ =
+        sendRaw noRedirect HttpMethod.Post $"/api/projects/{projectId:D}/google-doc/read" None (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, read2St)
+
+    let _, statusBody, _, _ = sendRaw noRedirect HttpMethod.Get "/api/google/connection" None None None
+
+    // (1) Zero manuscript text or title persisted anywhere in workspace.sqlite or the data directory
+    let allWorkspaceFiles = Directory.GetFiles(harness.Root, "*", SearchOption.AllDirectories)
+    for filePath in allWorkspaceFiles do
+        let raw = readFileUtf8Shared filePath
+        Assert.DoesNotContain(docTitle, raw)
+        Assert.DoesNotContain(docBody, raw)
+        Assert.DoesNotContain(childBody, raw)
+
+    // (2) Zero secrets in any HTTP response; zero secrets/code/doc text in CapturingProvider host logs
+    for secretCanary in [ clientSecret; authCode; accessToken; refreshToken ] do
+        for resp in [ b1; b2; cbBody; linkBody; read1Body; read2Body; statusBody ] do
+            Assert.DoesNotContain(secretCanary, resp)
+    for logCanary in [ clientSecret; authCode; accessToken; refreshToken; docTitle; docBody; childBody ] do
+        Assert.DoesNotContain(logs.Lines, fun line -> line.Contains(logCanary))
+
+    // (3) Zero Google credentials, link metadata, or manuscript text in POST /api/library/export ZIP
+    use exportReq = new HttpRequestMessage(HttpMethod.Post, "/api/library/export")
+    exportReq.Headers.Add("Origin", harness.Client.BaseAddress.GetLeftPart(UriPartial.Authority))
+    exportReq.Headers.Add("X-CSRF-TOKEN", token)
+    use! exportResp = noRedirect.SendAsync(exportReq)
+    Assert.Equal(HttpStatusCode.OK, exportResp.StatusCode)
+    use! zipStream = exportResp.Content.ReadAsStreamAsync()
+    use zip = new ZipArchive(zipStream, ZipArchiveMode.Read)
+    for entry in zip.Entries do
+        Assert.DoesNotContain("google-docs-auth", entry.FullName, StringComparison.OrdinalIgnoreCase)
+        if not (entry.FullName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) then
+            use reader = new StreamReader(entry.Open())
+            let entryText = reader.ReadToEnd()
+            for canary in [ clientSecret; authCode; accessToken; refreshToken; docId; docTitle; docBody; childBody ] do
+                Assert.DoesNotContain(canary, entryText)
+
+    // (4) Strict AI isolation & strictly read-only Google Docs requests
+    Assert.Empty(fakeChat.Requests)
+    Assert.Equal(2, fakeGoogle.DocsRequests.Length)
+    for req in fakeGoogle.DocsRequests do
+        Assert.Equal(HttpMethod.Get, req.Method)
+        Assert.Equal($"/v1/documents/{docId}", req.Uri.AbsolutePath)
+        Assert.Equal("?includeTabsContent=true", req.Uri.Query)
+}
 
