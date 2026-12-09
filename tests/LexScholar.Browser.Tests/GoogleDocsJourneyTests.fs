@@ -2,6 +2,7 @@
 module LexScholar.Browser.Tests.GoogleDocsJourneyTests
 
 open System
+open System.Text.Json
 open System.Web
 open System.Threading.Tasks
 open Microsoft.Playwright
@@ -97,7 +98,8 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
                         $"{redirectUri}?state={Uri.EscapeDataString state}&error=access_denied"
                     else
                         $"{redirectUri}?state={Uri.EscapeDataString state}&code=auth-code-{authAttempts}"
-                do! route.FulfillAsync(RouteFulfillOptions(Status = 302, Headers = dict [ "Location", callbackUrl ]))
+                let html = $"<!doctype html><html><body><script>window.location.replace({JsonSerializer.Serialize callbackUrl});</script></body></html>"
+                do! route.FulfillAsync(RouteFulfillOptions(Status = 200, ContentType = "text/html", Body = html))
             } :> Task)))
 
             // (1) Open Google Docs panel -> verify all 4 Portuguese FR-001 scope disclosure items
@@ -124,7 +126,7 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
             // (3) Attempt #1: user denies consent -> /?google=denied stripped, Portuguese denial shown, not connected
             do! click (button panel Texts.googleDocsConnect)
             do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnDenied)
-            Assert.DoesNotContain("google=", page.Url)
+            do! Assertions.Expect(page).ToHaveURLAsync(harness.Client.BaseAddress.ToString())
             do! Assertions.Expect(page.Locator(".google-docs-status")).ToHaveCountAsync(0)
 
             // (4) Attempt #2: user grants consent -> /?google=connected stripped, status shows connected
@@ -132,7 +134,7 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
             do! Assertions.Expect(panel).ToBeVisibleAsync()
             do! click (button panel Texts.googleDocsConnect)
             do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
-            Assert.DoesNotContain("google=", page.Url)
+            do! Assertions.Expect(page).ToHaveURLAsync(harness.Client.BaseAddress.ToString())
             do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
 
             // (5) Project sidebar Manuscrito: invalid URL rejected locally; valid URL links & opens multi-tab read-only viewer
