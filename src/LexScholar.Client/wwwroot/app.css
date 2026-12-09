@@ -15,9 +15,39 @@ body { margin: 0; }
 .top-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 1rem; padding: .75rem 1.5rem; background: var(--surface); border-bottom: 1px solid var(--border); }
 .top-bar h1 { font-size: 1rem; margin: 0; }
 .breadcrumb { color: var(--text-secondary); overflow-wrap: anywhere; }
-.provider-controls { margin-left: auto; display: flex; align-items: center; gap: .75rem; position: relative; }
-.provider-status { color: var(--success); font-size: .85rem; }
-.provider-panel { position: absolute; top: calc(100% + .5rem); right: 0; z-index: 20; width: min(24rem, calc(100vw - 3rem)); box-sizing: border-box; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; box-shadow: 0 8px 24px rgb(0 0 0 / .12); }
+.top-bar-actions { margin-left: auto; display: flex; align-items: center; gap: .75rem; }
+.provider-controls, .google-docs-controls { display: flex; align-items: center; gap: .6rem; position: relative; }
+.provider-status, .google-docs-status { color: var(--success); font-size: .85rem; }
+.provider-panel, .google-docs-panel { position: absolute; top: calc(100% + .5rem); right: 0; z-index: 20; width: min(26rem, calc(100vw - 3rem)); box-sizing: border-box; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; box-shadow: 0 8px 24px rgb(0 0 0 / .12); }
+.google-docs-disclosure { background: var(--info-tint); border-radius: .4rem; padding: .75rem; margin-bottom: .85rem; font-size: .85rem; line-height: 1.45; }
+.google-docs-disclosure h3 { margin: 0 0 .4rem; font-size: .9rem; }
+.google-docs-disclosure ul { margin: 0; padding-left: 1.1rem; }
+.google-docs-disclosure li + li { margin-top: .25rem; }
+.google-docs-form h4 { margin: .5rem 0 .5rem; font-size: .9rem; }
+.google-docs-notice { border-color: #b7c4d1; }
+.manuscript-section { margin-bottom: 1.25rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border); }
+.manuscript-section h3 { font-size: .75rem; text-transform: uppercase; color: var(--text-muted); letter-spacing: .04em; margin: .25rem 0 .6rem; }
+.manuscript-item { padding: .5rem; border-radius: .4rem; }
+.manuscript-doc-id { display: block; font-size: .75rem; overflow-wrap: anywhere; margin: .2rem 0 .45rem; }
+.manuscript-link-form input { width: 100%; margin: 0 0 .5rem; }
+.manuscript-link-form button { width: 100%; font-size: .85rem; }
+.manuscript-unlink-confirm { margin-top: .5rem; padding: .6rem; background: var(--info-tint); border-radius: .4rem; font-size: .85rem; }
+.manuscript-unlink-confirm p { margin: 0 0 .5rem; }
+.manuscript-replace { margin-top: .5rem; font-size: .85rem; }
+.manuscript-replace summary { cursor: pointer; color: var(--accent); margin-bottom: .4rem; }
+.manuscript-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-top: .4rem; font-size: .85rem; color: var(--text-muted); }
+.manuscript-readonly-badge { background: var(--accent-tint); color: var(--accent-hover); padding: .15rem .5rem; border-radius: .3rem; font-weight: 600; font-size: .78rem; }
+.manuscript-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.manuscript-body { display: grid; grid-template-columns: minmax(170px, 220px) minmax(0, 1fr); gap: 1.25rem; margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.manuscript-tabs ul { list-style: none; padding: 0; margin: 0; }
+.manuscript-tabs li + li { margin-top: .25rem; }
+.manuscript-tab { width: 100%; text-align: left; font-size: .88rem; padding: .45rem .65rem; border: 1px solid transparent; background: transparent; }
+.manuscript-content { min-width: 0; line-height: 1.65; overflow-wrap: anywhere; }
+.manuscript-content h2, .manuscript-content h3, .manuscript-content h4 { margin-top: 1.2rem; margin-bottom: .5rem; }
+.manuscript-list-item { margin: .35rem 0; }
+.manuscript-table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: .92rem; }
+.manuscript-table td { border: 1px solid var(--border); padding: .45rem .6rem; vertical-align: top; }
+@media (max-width: 780px) { .manuscript-body { grid-template-columns: 1fr; } }
 .provider-field { margin-bottom: .75rem; }
 .provider-field select, .provider-field input { width: 100%; font: inherit; padding: .5rem; box-sizing: border-box; border: 1px solid var(--control-border); border-radius: .4rem; background: var(--surface); color: var(--text); }
 .provider-field small { display: block; margin-top: .25rem; }

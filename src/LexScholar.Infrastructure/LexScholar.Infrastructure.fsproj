@@ -11,6 +11,7 @@
     <Compile Include="Migrations/Documents.fs" />
     <Compile Include="Migrations/DocumentSummaries.fs" />
     <Compile Include="Migrations/LibraryDeletions.fs" />
+    <Compile Include="Migrations/ProjectGoogleDocs.fs" />
     <Compile Include="ProjectRepository.fs" />
     <Compile Include="PdfValidator.fs" />
     <Compile Include="DocumentStore.fs" />
@@ -21,6 +22,10 @@
     <Compile Include="PdfText.fs" />
     <Compile Include="ChatCompletions.fs" />
     <Compile Include="SummaryRepository.fs" />
+    <Compile Include="ProjectGoogleDocRepository.fs" />
+    <Compile Include="GoogleDocsAuthStore.fs" />
+    <Compile Include="GoogleOAuthClient.fs" />
+    <Compile Include="GoogleDocsClient.fs" />
     <Compile Include="LibraryExportSnapshot.fs" />
     <Compile Include="LibraryExport.fs" />
     <Compile Include="LibraryDeletionRepository.fs" />

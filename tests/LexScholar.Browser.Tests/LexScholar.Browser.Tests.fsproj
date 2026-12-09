@@ -10,6 +10,7 @@
     <Compile Include="../RunnerSmoke.fs" Link="RunnerSmoke.fs" />
     <Compile Include="../LexScholar.Server.Tests/TestHarness.fs" Link="TestHarness.fs" />
     <Compile Include="../LexScholar.Server.Tests/FakeChatService.fs" Link="FakeChatService.fs" />
+    <Compile Include="../LexScholar.Server.Tests/FakeGoogleDocsService.fs" Link="FakeGoogleDocsService.fs" />
     <Compile Include="Ui.fs" />
     <Compile Include="TextsTests.fs" />
     <Compile Include="SharedPiecesJourneyTests.fs" />
@@ -29,7 +30,9 @@
     <Compile Include="PublishedWorkspaceJourneyTests.fs" />
     <Compile Include="MissingFileJourneyTests.fs" />
     <Compile Include="SummaryProviderStateTests.fs" />
+    <Compile Include="GoogleDocsStateTests.fs" />
     <Compile Include="SummaryProviderJourneyTests.fs" />
+    <Compile Include="GoogleDocsJourneyTests.fs" />
     <Compile Include="SummaryStatusStateTests.fs" />
     <Compile Include="BackgroundSummaryJourneyTests.fs" />
     <Compile Include="PreSendJourneyTests.fs" />
