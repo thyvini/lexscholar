@@ -2231,7 +2231,7 @@ type App() =
                     match tryParseGoogleOutcome entryUri with
                     | Some outcome ->
                         let g, _ = GoogleDocs.update (GoogleDocs.ApplyReturnOutcome outcome) GoogleDocs.initial
-                        g, Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo("/", forceLoad = false, replace = true))
+                        g, Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo("/index.html", forceLoad = false, replace = true))
                     | None -> GoogleDocs.initial, Cmd.none
                 let googleDocs, googleEffect = GoogleDocs.update GoogleDocs.LoadConnection googleBase
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses

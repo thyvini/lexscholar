@@ -80,7 +80,13 @@ let private createHost (builder: WebApplicationBuilder) (serveClient: bool) port
                         StaticWebAssetsLoader.UseStaticWebAssets(app.Environment, app.Configuration)
                     if serveClient then
                         app.MapStaticAssets() |> ignore
-                        app.MapGet("/", System.Func<IResult>(fun () -> Results.Redirect("/index.html"))) |> ignore
+                        app.MapGet("/", System.Func<HttpContext, IResult>(fun context ->
+                            let target =
+                                if context.Request.QueryString.HasValue then
+                                    "/index.html" + context.Request.QueryString.ToUriComponent()
+                                else
+                                    "/index.html"
+                            Results.Redirect(target))) |> ignore
                     LexScholar.Server.Endpoints.map app configuration
                     Ok app
                 with _ ->

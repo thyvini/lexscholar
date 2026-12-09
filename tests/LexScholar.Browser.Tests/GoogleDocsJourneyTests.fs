@@ -124,9 +124,10 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
             Assert.DoesNotContain(secret, storageAfterSave)
 
             // (3) Attempt #1: user denies consent -> /?google=denied stripped, Portuguese denial shown, not connected
+            let canonicalAppUrl = Uri(harness.Client.BaseAddress, "/index.html").ToString()
             do! click (button panel Texts.googleDocsConnect)
             do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnDenied)
-            do! Assertions.Expect(page).ToHaveURLAsync(harness.Client.BaseAddress.ToString())
+            do! Assertions.Expect(page).ToHaveURLAsync(canonicalAppUrl)
             do! Assertions.Expect(page.Locator(".google-docs-status")).ToHaveCountAsync(0)
 
             // (4) Attempt #2: user grants consent -> /?google=connected stripped, status shows connected
@@ -134,7 +135,7 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
             do! Assertions.Expect(panel).ToBeVisibleAsync()
             do! click (button panel Texts.googleDocsConnect)
             do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
-            do! Assertions.Expect(page).ToHaveURLAsync(harness.Client.BaseAddress.ToString())
+            do! Assertions.Expect(page).ToHaveURLAsync(canonicalAppUrl)
             do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
 
             // (5) Project sidebar Manuscrito: invalid URL rejected locally; valid URL links & opens multi-tab read-only viewer
