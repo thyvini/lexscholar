@@ -377,8 +377,164 @@ module ProviderApi =
         | Some (status, _) when status >= 200 && status < 300 -> return Ok ()
         | _ -> return Error () }
 
-/// The whole page: projects, shared library, summary provider setup, and the opened document's summary.
-type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; Statuses: SummaryStatus.Statuses; ShowLibrary: bool; PendingProjectOpen: bool; Onboarding: bool option }
+module GoogleDocsApi =
+    let private parseStatus (body: string) : GoogleDocs.ConnectionStatus =
+        use document = JsonDocument.Parse(body)
+        let root = document.RootElement
+        let clientId =
+            match root.TryGetProperty("clientId") with
+            | true, v when v.ValueKind = JsonValueKind.String -> Some (v.GetString())
+            | _ -> None
+        { ClientConfigured = root.GetProperty("clientConfigured").GetBoolean()
+          ClientId = clientId
+          Connected = root.GetProperty("connected").GetBoolean() }
+
+    let private parseLink (element: JsonElement) : GoogleDocs.LinkedDoc =
+        { DocumentId = element.GetProperty("documentId").GetString()
+          Url = element.GetProperty("url").GetString()
+          LinkedUtc = DateTimeOffset.Parse(element.GetProperty("linkedUtc").GetString(), Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.RoundtripKind) }
+
+    let private parseBlock (element: JsonElement) : GoogleDocBlock option =
+        match element.GetProperty("kind").GetString() with
+        | "heading" ->
+            Some (GoogleDocBlock.Heading (element.GetProperty("level").GetInt32(), element.GetProperty("text").GetString()))
+        | "paragraph" ->
+            Some (GoogleDocBlock.Paragraph (element.GetProperty("text").GetString()))
+        | "listItem" ->
+            Some (GoogleDocBlock.ListItem (element.GetProperty("nestingLevel").GetInt32(), element.GetProperty("text").GetString()))
+        | "table" ->
+            let rows =
+                [ for row in element.GetProperty("rows").EnumerateArray() ->
+                    [ for cell in row.EnumerateArray() -> cell.GetString() ] ]
+            Some (GoogleDocBlock.Table rows)
+        | _ -> None
+
+    let rec private parseTab (element: JsonElement) : GoogleDocTab =
+        let blocks =
+            [ for item in element.GetProperty("blocks").EnumerateArray() do
+                match parseBlock item with
+                | Some block -> yield block
+                | None -> () ]
+        let children =
+            [ for child in element.GetProperty("childTabs").EnumerateArray() -> parseTab child ]
+        { TabId = element.GetProperty("tabId").GetString()
+          Title = element.GetProperty("title").GetString()
+          Blocks = blocks
+          ChildTabs = children }
+
+    let private parseContent (body: string) : GoogleDocContent =
+        use document = JsonDocument.Parse(body)
+        let root = document.RootElement
+        let tabs = [ for tab in root.GetProperty("tabs").EnumerateArray() -> parseTab tab ]
+        { DocumentId = root.GetProperty("documentId").GetString()
+          Title = root.GetProperty("title").GetString()
+          Url = root.GetProperty("url").GetString()
+          ReadAtUtc = DateTimeOffset.Parse(root.GetProperty("readAtUtc").GetString(), Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.RoundtripKind)
+          Tabs = tabs }
+
+    let private tryJsonString (body: string) (propertyName: string) : string option =
+        try
+            use doc = JsonDocument.Parse(body)
+            let mutable prop = Unchecked.defaultof<JsonElement>
+            if doc.RootElement.TryGetProperty(propertyName, &prop) && prop.ValueKind = JsonValueKind.String then
+                Some (prop.GetString())
+            else None
+        with _ -> None
+
+    let private sendUnsafe (http: HttpClient) (method: HttpMethod) (path: string) (content: HttpContent option) = async {
+        try
+            use! tokenResponse = http.GetAsync("api/antiforgery") |> Async.AwaitTask
+            if not tokenResponse.IsSuccessStatusCode then return None
+            else
+                let! tokenBody = tokenResponse.Content.ReadAsStringAsync() |> Async.AwaitTask
+                use tokenJson = JsonDocument.Parse(tokenBody)
+                use request = new HttpRequestMessage(method, path)
+                request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
+                content |> Option.iter (fun body -> request.Content <- body)
+                use! response = http.SendAsync(request) |> Async.AwaitTask
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                return Some (int response.StatusCode, body)
+        with _ -> return None }
+
+    let fetchConnection (http: HttpClient) : Async<Result<GoogleDocs.ConnectionStatus, unit>> = async {
+        try
+            use! response = http.GetAsync("api/google/connection") |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error ()
+            else
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                return Ok (parseStatus body)
+        with _ -> return Error () }
+
+    let saveClient (http: HttpClient) (req: GoogleDocs.ClientSaveRequest) : Async<Result<GoogleDocs.ConnectionStatus, GoogleDocs.ClientProblem>> = async {
+        let fields = Collections.Generic.Dictionary<string, obj>()
+        fields["clientId"] <- box req.ClientId
+        req.ClientSecret |> Option.iter (fun s -> fields["clientSecret"] <- box s)
+        use content = new StringContent(JsonSerializer.Serialize fields, Encoding.UTF8, "application/json")
+        match! sendUnsafe http HttpMethod.Put "api/google/client" (Some (content :> HttpContent)) with
+        | Some (200, body) ->
+            try return Ok (parseStatus body)
+            with _ -> return Error GoogleDocs.ClientProblem.RequestFailed
+        | Some (400, body) ->
+            return Error (GoogleDocs.clientProblemOfReason (tryJsonString body "reason"))
+        | _ -> return Error GoogleDocs.ClientProblem.RequestFailed }
+
+    let requestAuthorizationUrl (http: HttpClient) : Async<Result<string, unit>> = async {
+        match! sendUnsafe http HttpMethod.Post "api/google/connect" None with
+        | Some (200, body) ->
+            match tryJsonString body "authorizationUrl" with
+            | Some url when not (String.IsNullOrWhiteSpace url) -> return Ok url
+            | _ -> return Error ()
+        | _ -> return Error () }
+
+    let disconnect (http: HttpClient) : Async<Result<bool, unit>> = async {
+        match! sendUnsafe http HttpMethod.Delete "api/google/connection" None with
+        | Some (200, body) ->
+            try
+                use doc = JsonDocument.Parse(body)
+                return Ok (doc.RootElement.GetProperty("revoked").GetBoolean())
+            with _ -> return Error ()
+        | _ -> return Error () }
+
+    let fetchProjectLink (http: HttpClient) (projectId: Guid) : Async<Result<GoogleDocs.LinkedDoc option, unit>> = async {
+        try
+            use! response = http.GetAsync($"api/projects/{projectId:D}/google-doc") |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error ()
+            else
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                use doc = JsonDocument.Parse(body)
+                let linked = doc.RootElement.GetProperty("linked")
+                if linked.ValueKind = JsonValueKind.Null then return Ok None
+                else return Ok (Some (parseLink linked))
+        with _ -> return Error () }
+
+    let saveProjectLink (http: HttpClient) (projectId: Guid) (url: string) : Async<Result<GoogleDocs.LinkedDoc, GoogleDocs.LinkProblem>> = async {
+        use content = new StringContent(JsonSerializer.Serialize({| url = url |}), Encoding.UTF8, "application/json")
+        match! sendUnsafe http HttpMethod.Put $"api/projects/{projectId:D}/google-doc" (Some (content :> HttpContent)) with
+        | Some (200, body) ->
+            try
+                use doc = JsonDocument.Parse(body)
+                return Ok (parseLink (doc.RootElement.GetProperty("linked")))
+            with _ -> return Error GoogleDocs.LinkProblem.RequestFailed
+        | Some (404, _) -> return Error GoogleDocs.LinkProblem.ProjectNotFound
+        | Some (400, body) -> return Error (GoogleDocs.linkProblemOfReason (tryJsonString body "reason"))
+        | _ -> return Error GoogleDocs.LinkProblem.RequestFailed }
+
+    let deleteProjectLink (http: HttpClient) (projectId: Guid) : Async<Result<unit, unit>> = async {
+        match! sendUnsafe http HttpMethod.Delete $"api/projects/{projectId:D}/google-doc" None with
+        | Some (status, _) when status >= 200 && status < 300 -> return Ok ()
+        | _ -> return Error () }
+
+    let readDocument (http: HttpClient) (projectId: Guid) : Async<Result<GoogleDocContent, GoogleDocs.ReadProblem>> = async {
+        match! sendUnsafe http HttpMethod.Post $"api/projects/{projectId:D}/google-doc/read" None with
+        | Some (200, body) ->
+            try return Ok (parseContent body)
+            with _ -> return Error GoogleDocs.ReadProblem.RequestFailed
+        | Some (_, body) ->
+            return Error (GoogleDocs.readProblemOfCode (tryJsonString body "code"))
+        | None -> return Error GoogleDocs.ReadProblem.RequestFailed }
+
+/// The whole page: projects, shared library, summary provider setup, Google Docs, and the opened document's summary.
+type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; ShowLibrary: bool; PendingProjectOpen: bool; Onboarding: bool option }
 
 type Msg =
     | FinishOnboarding
@@ -387,6 +543,7 @@ type Msg =
     | LibraryMsg of Library.Message
     | SummaryMsg of Summary.Message
     | ProviderMsg of SummaryProvider.Message
+    | GoogleDocsMsg of GoogleDocs.Message
     | StatusMsg of SummaryStatus.StatusMessage
 
 module private Ui =
@@ -528,18 +685,56 @@ module private Ui =
             Cmd.OfAsync.perform ProviderApi.remove http (SummaryProvider.RemovedResult >> toMessage)
         | None -> Cmd.none
 
-    let private updateCore http javascript msg state =
+    let googleDocsCommand http (navigation: NavigationManager) (effect: GoogleDocs.Effect option) : Cmd<Msg> =
+        let toMessage message = GoogleDocsMsg message
+        match effect with
+        | Some (GoogleDocs.FetchConnection request) ->
+            Cmd.OfAsync.perform GoogleDocsApi.fetchConnection http (fun result -> toMessage (GoogleDocs.ConnectionLoaded (request, result)))
+        | Some (GoogleDocs.SaveClient request) ->
+            Cmd.OfAsync.perform (GoogleDocsApi.saveClient http) request (GoogleDocs.ClientSavedResult >> toMessage)
+        | Some GoogleDocs.RequestAuthorizationUrl ->
+            Cmd.OfAsync.perform GoogleDocsApi.requestAuthorizationUrl http (GoogleDocs.ConnectStarted >> toMessage)
+        | Some (GoogleDocs.NavigateToAuthorization url) ->
+            Cmd.ofEffect (fun _ -> navigation.NavigateTo(url, forceLoad = true))
+        | Some GoogleDocs.DisconnectGoogle ->
+            Cmd.OfAsync.perform GoogleDocsApi.disconnect http (GoogleDocs.DisconnectedResult >> toMessage)
+        | Some (GoogleDocs.FetchProjectLink (projectId, request)) ->
+            Cmd.OfAsync.perform (GoogleDocsApi.fetchProjectLink http) projectId (fun result -> toMessage (GoogleDocs.ProjectLinkLoaded (projectId, request, result)))
+        | Some (GoogleDocs.SaveProjectLink (projectId, url)) ->
+            Cmd.OfAsync.perform (fun () -> GoogleDocsApi.saveProjectLink http projectId url) () (fun result -> toMessage (GoogleDocs.LinkSavedResult (projectId, result)))
+        | Some (GoogleDocs.DeleteProjectLink projectId) ->
+            Cmd.OfAsync.perform (GoogleDocsApi.deleteProjectLink http) projectId (fun result -> toMessage (GoogleDocs.UnlinkedResult (projectId, result)))
+        | Some (GoogleDocs.ReadDocument (projectId, request)) ->
+            Cmd.OfAsync.perform (GoogleDocsApi.readDocument http) projectId (fun result -> toMessage (GoogleDocs.DocumentReadResult (projectId, request, result)))
+        | None -> Cmd.none
+
+    let private updateCore http javascript navigation msg state =
         match msg with
         | FinishOnboarding when state.Projects.HasLoaded && state.Projects.Busy.IsNone && state.Library.Busy.IsNone && not state.Provider.Busy ->
             { state with Onboarding = Some false }, Cmd.none
         | FinishOnboarding -> state, Cmd.none
         | ShowLibrary ->
             let library, _ = Library.update Library.HideOptions state.Library
+            let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             updateLibrary http javascript (Library.DeletionMsg Library.Deletion.Load)
-                { state with ShowLibrary = true; Library = library; PendingProjectOpen = false }
+                { state with ShowLibrary = true; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
         | ProviderMsg message ->
             let provider, effect = SummaryProvider.update message state.Provider
-            { state with Provider = provider }, providerCommand http effect
+            let googleDocs =
+                if provider.Open && state.GoogleDocs.PanelOpen then
+                    fst (GoogleDocs.update GoogleDocs.ClosePanel state.GoogleDocs)
+                else state.GoogleDocs
+            { state with Provider = provider; GoogleDocs = googleDocs }, providerCommand http effect
+        | GoogleDocsMsg message ->
+            let googleDocs, effect = GoogleDocs.update message state.GoogleDocs
+            let provider =
+                if googleDocs.PanelOpen && state.Provider.Open then
+                    fst (SummaryProvider.update SummaryProvider.ClosePanel state.Provider)
+                else state.Provider
+            let showLibrary =
+                if googleDocs.Project.ViewerOpen then false else state.ShowLibrary
+            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary },
+            googleDocsCommand http navigation effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
             { state with Statuses = statuses }, statusCommand http effect
@@ -591,13 +786,26 @@ module private Ui =
                 let state, libraryCommand = updateLibrary http javascript (Library.ActiveProjectChanged projects.Snapshot.Active) state
                 state, Cmd.batch [ projectCommand; libraryCommand ]
             else state, projectCommand
-        | LibraryMsg message -> updateLibrary http javascript message state
+        | LibraryMsg message ->
+            let next, cmd = updateLibrary http javascript message state
+            let googleDocs =
+                match message with
+                | Library.OpenDocument _ when next.Library.Opened.IsSome ->
+                    fst (GoogleDocs.update GoogleDocs.CloseManuscript next.GoogleDocs)
+                | _ -> next.GoogleDocs
+            { next with GoogleDocs = googleDocs }, cmd
 
-    /// The summary follows the library's project and open document after every message.
-    let update http javascript msg state =
+    /// The summary and Google Docs project link follow the active project and open document after every message.
+    let update http javascript navigation msg state =
         let viewOf (state: State) = state.Library.Project, state.Library.Opened
         let before = viewOf state
-        let state, command = updateCore http javascript msg state
+        let state, command = updateCore http javascript navigation msg state
+        let googleDocs, googleSyncEffect =
+            if state.Projects.HasLoaded && state.Projects.Snapshot.Active <> state.GoogleDocs.Project.ProjectId then
+                GoogleDocs.update (GoogleDocs.ActiveProjectChanged state.Projects.Snapshot.Active) state.GoogleDocs
+            else state.GoogleDocs, None
+        let state = { state with GoogleDocs = googleDocs }
+        let command = Cmd.batch [ command; googleDocsCommand http navigation googleSyncEffect ]
         let statuses, statusEffect =
             match msg with
             | SummaryMsg (Summary.Accepted _ | Summary.Responded _ | Summary.Dismissed _)
@@ -1123,6 +1331,388 @@ module private Ui =
                 }
             | _ -> empty ()
 
+    let private googleDocsBanner (google: GoogleDocs.Model) dispatch =
+        cond google.ConnectionNotice <| function
+            | Some (GoogleDocs.ConnectionNotice.ReturnConnected as notice)
+            | Some (GoogleDocs.ConnectionNotice.ReturnDenied as notice)
+            | Some (GoogleDocs.ConnectionNotice.ReturnFailed as notice)
+            | Some (GoogleDocs.ConnectionNotice.Disconnected _ as notice) when not google.PanelOpen ->
+                section {
+                    attr.``class`` "card google-docs-notice"
+                    "role" => "status"
+                    p { text (FailureTexts.googleConnectionNotice notice) }
+                    cond (notice = GoogleDocs.ConnectionNotice.Disconnected false) <| function
+                        | true ->
+                            p {
+                                a {
+                                    attr.href Texts.googleDocsPermissionsUrl
+                                    "target" => "_blank"
+                                    "rel" => "noopener"
+                                    text Texts.googleDocsPermissionsLinkText
+                                }
+                            }
+                        | false -> empty ()
+                    plainButton Texts.close None (fun _ -> dispatch GoogleDocs.DismissConnectionNotice)
+                }
+            | _ -> empty ()
+
+    let private googleDocsPanel (google: GoogleDocs.Model) dispatch =
+        let secretLabel =
+            if GoogleDocs.requiresClientSecret google then Texts.googleDocsClientSecretLabel
+            else Texts.googleDocsClientSecretOptionalLabel
+        div {
+            attr.``class`` "google-docs-form"
+            section {
+                attr.``class`` "google-docs-disclosure"
+                h3 { text Texts.googleDocsScopeDisclosureTitle }
+                ul {
+                    li { text Texts.googleDocsScopeDisclosureBroad }
+                    li { text Texts.googleDocsScopeDisclosureExplicit }
+                    li { text Texts.googleDocsScopeDisclosureNoWriteOrDrive }
+                    li { text Texts.googleDocsScopeDisclosureNoAi }
+                }
+            }
+            cond google.Connection <| function
+                | GoogleDocs.Unavailable ->
+                    p {
+                        attr.``class`` "error"
+                        "role" => "alert"
+                        text Texts.googleDocsLoadFailed
+                        text Texts.space
+                        plainButton Texts.retry None (fun _ -> dispatch GoogleDocs.LoadConnection)
+                    }
+                | _ ->
+                    concat {
+                        h4 { text Texts.googleDocsClientHeading }
+                        form {
+                            "novalidate" => true
+                            on.submit (fun _ -> dispatch GoogleDocs.SubmitClient)
+                            "onsubmit:preventDefault" => true
+                            div {
+                                attr.``class`` "provider-field"
+                                label { "for" => "google-client-id"; text Texts.googleDocsClientIdLabel }
+                                input {
+                                    attr.id "google-client-id"
+                                    attr.``type`` "text"
+                                    "autocomplete" => "off"
+                                    attr.disabled google.ConnectionBusy
+                                    attr.value google.ClientDraft.ClientId
+                                    on.input (fun event -> dispatch (GoogleDocs.EditClientId (string event.Value)))
+                                }
+                            }
+                            div {
+                                attr.``class`` "provider-field"
+                                label { "for" => "google-client-secret"; text secretLabel }
+                                input {
+                                    attr.id "google-client-secret"
+                                    attr.``type`` "password"
+                                    "autocomplete" => "off"
+                                    attr.disabled google.ConnectionBusy
+                                    attr.value google.ClientDraft.ClientSecret
+                                    on.input (fun event -> dispatch (GoogleDocs.EditClientSecret (string event.Value)))
+                                }
+                                cond (GoogleDocs.retainsExistingClientSecret google) <| function
+                                    | true -> small { text Texts.googleDocsClientSecretSavedHint }
+                                    | false -> empty ()
+                            }
+                            cond google.ConnectionNotice <| function
+                                | Some (GoogleDocs.ConnectionNotice.ClientValidationFailed _ as notice)
+                                | Some (GoogleDocs.ConnectionNotice.ConnectFailed as notice)
+                                | Some (GoogleDocs.ConnectionNotice.DisconnectFailed as notice) ->
+                                    p { attr.``class`` "error"; "role" => "alert"; text (FailureTexts.googleConnectionNotice notice) }
+                                | Some (GoogleDocs.ConnectionNotice.ClientSaved as notice) ->
+                                    p { "role" => "status"; text (FailureTexts.googleConnectionNotice notice) }
+                                | _ -> empty ()
+                            div {
+                                attr.``class`` "provider-actions"
+                                button {
+                                    attr.``type`` "submit"
+                                    attr.disabled google.ConnectionBusy
+                                    text (if google.ConnectionBusy then Texts.googleDocsSavingClient else Texts.googleDocsSaveClient)
+                                }
+                                cond (GoogleDocs.isClientConfigured google && not (GoogleDocs.isConnected google)) <| function
+                                    | true ->
+                                        button {
+                                            attr.``type`` "button"
+                                            attr.``class`` "summary-primary google-docs-connect"
+                                            attr.disabled google.ConnectionBusy
+                                            on.click (fun _ -> dispatch GoogleDocs.StartConnect)
+                                            text (if google.ConnectionBusy then Texts.googleDocsConnecting else Texts.googleDocsConnect)
+                                        }
+                                    | false -> empty ()
+                                cond (GoogleDocs.isConnected google || GoogleDocs.isClientConfigured google) <| function
+                                    | true ->
+                                        button {
+                                            attr.``type`` "button"
+                                            attr.``class`` "google-docs-disconnect"
+                                            attr.disabled google.ConnectionBusy
+                                            on.click (fun _ -> dispatch GoogleDocs.Disconnect)
+                                            text (if google.ConnectionBusy then Texts.googleDocsDisconnecting else Texts.googleDocsDisconnect)
+                                        }
+                                    | false -> empty ()
+                                button {
+                                    attr.``type`` "button"
+                                    attr.disabled google.ConnectionBusy
+                                    on.click (fun _ -> dispatch GoogleDocs.ClosePanel)
+                                    text Texts.close
+                                }
+                            }
+                            cond (GoogleDocs.isConnected google) <| function
+                                | true -> p { attr.``class`` "muted"; text Texts.googleDocsDisconnectNote }
+                                | false -> empty ()
+                        }
+                    }
+        }
+
+    let private manuscriptLinkForm (project: GoogleDocs.ProjectState) (isReplace: bool) dispatch =
+        let inputId = if isReplace then "google-doc-url-replace" else "google-doc-url"
+        form {
+            attr.``class`` "manuscript-link-form"
+            "novalidate" => true
+            on.submit (fun _ -> dispatch GoogleDocs.SubmitLink)
+            "onsubmit:preventDefault" => true
+            label { "for" => inputId; text Texts.googleDocsLinkUrlLabel }
+            input {
+                attr.id inputId
+                attr.``type`` "url"
+                attr.placeholder Texts.googleDocsLinkUrlPlaceholder
+                attr.disabled (project.SavingLink || project.Unlinking)
+                attr.value project.LinkDraft
+                on.input (fun event -> dispatch (GoogleDocs.EditLinkUrl (string event.Value)))
+            }
+            button {
+                attr.``type`` "submit"
+                attr.disabled (project.SavingLink || project.Unlinking)
+                text (if project.SavingLink then Texts.googleDocsLinking
+                      elif isReplace then Texts.googleDocsReplaceLinkAction
+                      else Texts.googleDocsLinkAction)
+            }
+        }
+
+    let private projectManuscriptSidebar (google: GoogleDocs.Model) (showLibrary: bool) dispatch =
+        let project = google.Project
+        cond project.ProjectId <| function
+            | None -> empty ()
+            | Some _ ->
+                section {
+                    attr.``class`` "manuscript-section"
+                    "aria-label" => Texts.googleDocsManuscriptHeading
+                    h3 { text Texts.googleDocsManuscriptHeading }
+                    cond project.Link <| function
+                        | Some link ->
+                            div {
+                                attr.``class`` (if not showLibrary && project.ViewerOpen then "manuscript-item selected" else "manuscript-item")
+                                button {
+                                    attr.``type`` "button"
+                                    attr.``class`` "item-open manuscript-open"
+                                    "aria-current" => (if not showLibrary && project.ViewerOpen then "true" else "false")
+                                    on.click (fun _ -> dispatch GoogleDocs.OpenManuscript)
+                                    text Texts.googleDocsOpenManuscript
+                                }
+                                small { attr.``class`` "manuscript-doc-id"; text link.DocumentId }
+                                cond project.ConfirmingUnlink <| function
+                                    | true ->
+                                        div {
+                                            attr.``class`` "manuscript-unlink-confirm"
+                                            "role" => "alertdialog"
+                                            "aria-label" => Texts.googleDocsUnlinkConfirmPrompt
+                                            p { text Texts.googleDocsUnlinkConfirmPrompt }
+                                            div {
+                                                attr.``class`` "item-options"
+                                                button {
+                                                    attr.``type`` "button"
+                                                    attr.disabled project.Unlinking
+                                                    on.click (fun _ -> dispatch GoogleDocs.ConfirmUnlink)
+                                                    text (if project.Unlinking then Texts.googleDocsUnlinking else Texts.googleDocsUnlinkConfirm)
+                                                }
+                                                button {
+                                                    attr.``type`` "button"
+                                                    attr.disabled project.Unlinking
+                                                    on.click (fun _ -> dispatch GoogleDocs.CancelUnlink)
+                                                    text Texts.cancel
+                                                }
+                                            }
+                                        }
+                                    | false ->
+                                        div {
+                                            attr.``class`` "item-options"
+                                            button {
+                                                attr.``type`` "button"
+                                                attr.``class`` "manuscript-unlink"
+                                                attr.disabled (project.Unlinking || project.SavingLink)
+                                                on.click (fun _ -> dispatch GoogleDocs.RequestUnlink)
+                                                text Texts.googleDocsUnlinkAction
+                                            }
+                                        }
+                                elt "details" {
+                                    attr.``class`` "manuscript-replace"
+                                    elt "summary" { text Texts.googleDocsReplaceLinkAction }
+                                    manuscriptLinkForm project true dispatch
+                                }
+                            }
+                        | None ->
+                            concat {
+                                cond (not project.LoadingLink) <| function
+                                    | true -> p { attr.``class`` "muted"; text Texts.googleDocsNoLink }
+                                    | false -> empty ()
+                                manuscriptLinkForm project false dispatch
+                            }
+                    cond project.LinkError <| function
+                        | Some err -> p { attr.``class`` "error"; "role" => "alert"; text (FailureTexts.googleLinkProblem err) }
+                        | None -> empty ()
+                    cond project.LinkLoadFailed <| function
+                        | true -> p { attr.``class`` "error"; "role" => "alert"; text Texts.googleDocsLinkLoadFailed }
+                        | false -> empty ()
+                    cond project.UnlinkError <| function
+                        | true -> p { attr.``class`` "error"; "role" => "alert"; text Texts.googleDocsUnlinkFailed }
+                        | false -> empty ()
+                }
+
+    let private renderDocBlock (block: GoogleDocBlock) =
+        match block with
+        | GoogleDocBlock.Heading (level, content) ->
+            match level with
+            | 1 -> h2 { text content }
+            | 2 -> h3 { text content }
+            | 3 -> h4 { text content }
+            | 4 -> h5 { text content }
+            | _ -> h6 { text content }
+        | GoogleDocBlock.Paragraph content ->
+            p { text content }
+        | GoogleDocBlock.ListItem (nesting, content) ->
+            let indent = 1.25 + float (max 0 nesting) * 1.25
+            p {
+                attr.``class`` "manuscript-list-item"
+                attr.style $"margin-left: {indent.ToString(Globalization.CultureInfo.InvariantCulture)}rem"
+                text $"• {content}"
+            }
+        | GoogleDocBlock.Table rows ->
+            table {
+                attr.``class`` "manuscript-table"
+                tbody {
+                    forEach rows <| fun row ->
+                        tr {
+                            forEach row <| fun cell ->
+                                td { text cell }
+                        }
+                }
+            }
+
+    let private manuscriptView (google: GoogleDocs.Model) dispatch =
+        let project = google.Project
+        let headingTitle, readAtOpt, docUrlOpt =
+            match project.Read, project.Link with
+            | GoogleDocs.Loaded (content, _), _ ->
+                let t = if String.IsNullOrWhiteSpace content.Title then Texts.googleDocsUntitled else content.Title
+                t, Some content.ReadAtUtc, Some content.Url
+            | _, Some link -> Texts.googleDocsManuscriptHeading, None, Some link.Url
+            | _, None -> Texts.googleDocsManuscriptHeading, None, None
+        let busy = project.Refreshing || project.Read = GoogleDocs.Loading
+        section {
+            attr.``class`` "manuscript-workspace card"
+            "aria-label" => Texts.googleDocsManuscriptHeading
+            div {
+                attr.``class`` "document-heading manuscript-heading"
+                div {
+                    h2 { text headingTitle }
+                    p {
+                        attr.``class`` "manuscript-meta"
+                        span { attr.``class`` "manuscript-readonly-badge"; text Texts.googleDocsReadOnlyBadge }
+                        cond readAtOpt <| function
+                            | Some readAt ->
+                                span {
+                                    attr.``class`` "manuscript-read-at"
+                                    text Texts.detailSeparator
+                                    text (Texts.googleDocsReadAt (Texts.dateTime readAt))
+                                }
+                            | None -> empty ()
+                    }
+                }
+                div {
+                    attr.``class`` "manuscript-actions"
+                    button {
+                        attr.``type`` "button"
+                        attr.``class`` "manuscript-refresh"
+                        attr.disabled busy
+                        on.click (fun _ -> dispatch GoogleDocs.RefreshManuscript)
+                        text (if busy then Texts.googleDocsRefreshing else Texts.refresh)
+                    }
+                    cond docUrlOpt <| function
+                        | Some url ->
+                            a {
+                                attr.``class`` "open-pdf open-google-doc"
+                                attr.href url
+                                "target" => "_blank"
+                                "rel" => "noopener"
+                                text Texts.googleDocsOpenInGoogle
+                                span { "aria-hidden" => "true"; text "↗" }
+                            }
+                        | None -> empty ()
+                    button {
+                        attr.``type`` "button"
+                        on.click (fun _ -> dispatch GoogleDocs.CloseManuscript)
+                        text Texts.googleDocsCloseManuscript
+                    }
+                }
+            }
+            cond project.Read <| function
+                | GoogleDocs.Closed -> empty ()
+                | GoogleDocs.Loading ->
+                    p { "role" => "status"; text Texts.googleDocsReading }
+                | GoogleDocs.Failed problem ->
+                    div {
+                        attr.``class`` "manuscript-error"
+                        p { attr.``class`` "error"; "role" => "alert"; text (FailureTexts.googleReadProblem problem) }
+                        cond (problem = GoogleDocs.ReadProblem.NotConnected || problem = GoogleDocs.ReadProblem.AuthorizationExpired) <| function
+                            | true ->
+                                plainButton Texts.googleDocsConnect (Some "summary-primary") (fun _ -> dispatch GoogleDocs.OpenPanel)
+                            | false ->
+                                plainButton Texts.retry None (fun _ -> dispatch GoogleDocs.RefreshManuscript)
+                    }
+                | GoogleDocs.Loaded (content, selectedTabId) ->
+                    let flatTabs = GoogleDocs.flattenTabs content.Tabs
+                    let activeTab =
+                        GoogleDocs.findTab selectedTabId content.Tabs
+                        |> Option.orElse (content.Tabs |> List.tryHead)
+                    concat {
+                        cond project.Refreshing <| function
+                            | true -> p { "role" => "status"; text Texts.googleDocsRefreshing }
+                            | false -> empty ()
+                        div {
+                            attr.``class`` "manuscript-body"
+                            nav {
+                                attr.``class`` "manuscript-tabs"
+                                "aria-label" => Texts.googleDocsTabsHeading
+                                ul {
+                                    forEach flatTabs <| fun (depth, tab) ->
+                                        let label = if String.IsNullOrWhiteSpace tab.Title then Texts.googleDocsUntitledTab else tab.Title
+                                        let indent = 0.65 + float depth * 1.0
+                                        li {
+                                            button {
+                                                attr.``type`` "button"
+                                                attr.``class`` (if tab.TabId = selectedTabId then "manuscript-tab selected" else "manuscript-tab")
+                                                attr.style $"padding-left: {indent.ToString(Globalization.CultureInfo.InvariantCulture)}rem"
+                                                "data-tab-id" => tab.TabId
+                                                "data-depth" => string depth
+                                                "aria-current" => (if tab.TabId = selectedTabId then "true" else "false")
+                                                on.click (fun _ -> dispatch (GoogleDocs.SelectTab tab.TabId))
+                                                text label
+                                            }
+                                        }
+                                }
+                            }
+                            article {
+                                attr.``class`` "manuscript-content"
+                                match activeTab with
+                                | Some tab when not tab.Blocks.IsEmpty ->
+                                    forEach tab.Blocks renderDocBlock
+                                | _ ->
+                                    p { attr.``class`` "muted"; text Texts.googleDocsEmptyTab }
+                            }
+                        }
+                    }
+        }
+
     let summaryView (document: Library.Document) (summary: Summary.Model) (provider: SummaryProvider.Model) dispatch dispatchProvider =
         let activeProvider = SummaryProvider.activeOf provider
         concat {
@@ -1380,6 +1970,7 @@ module private Ui =
         let projectLabel = projectName |> Option.defaultValue ""
         let location =
             if state.ShowLibrary then Some Texts.library
+            elif state.GoogleDocs.Project.ViewerOpen then Some Texts.googleDocsManuscriptHeading
             else opened |> Option.map (fun item -> item.Document.FileName)
         let breadcrumb = [ projectName; location ] |> List.choose id |> String.concat Texts.breadcrumbSeparator
         let dispatch' = dispatch
@@ -1397,28 +1988,55 @@ module private Ui =
                 cond (not onboarding) <| function
                     | true ->
                         div {
-                            attr.``class`` "provider-controls"
-                            cond (SummaryProvider.activeOf state.Provider) <| function
-                                | Some active ->
-                                    span { attr.``class`` "provider-status"; text (Texts.summaryProviderConfigured active.Label active.Model) }
-                                | None -> empty ()
-                            button {
-                                attr.``type`` "button"
-                                attr.``class`` "provider-toggle"
-                                "aria-expanded" => (if state.Provider.Open then "true" else "false")
-                                on.click (fun _ ->
-                                    dispatch' (ProviderMsg (if state.Provider.Open then SummaryProvider.ClosePanel else SummaryProvider.OpenPanel)))
-                                text Texts.summaryProviderTitle
+                            attr.``class`` "top-bar-actions"
+                            div {
+                                attr.``class`` "google-docs-controls"
+                                cond (GoogleDocs.isConnected state.GoogleDocs) <| function
+                                    | true ->
+                                        span { attr.``class`` "google-docs-status"; text Texts.googleDocsConnectedStatus }
+                                    | false -> empty ()
+                                button {
+                                    attr.``type`` "button"
+                                    attr.``class`` "google-docs-toggle"
+                                    "aria-expanded" => (if state.GoogleDocs.PanelOpen then "true" else "false")
+                                    on.click (fun _ ->
+                                        dispatch' (GoogleDocsMsg (if state.GoogleDocs.PanelOpen then GoogleDocs.ClosePanel else GoogleDocs.OpenPanel)))
+                                    text Texts.googleDocsTitle
+                                }
+                                cond state.GoogleDocs.PanelOpen <| function
+                                    | true ->
+                                        section {
+                                            attr.``class`` "google-docs-panel"
+                                            "role" => "region"
+                                            "aria-label" => Texts.googleDocsTitle
+                                            googleDocsPanel state.GoogleDocs (GoogleDocsMsg >> dispatch')
+                                        }
+                                    | false -> empty ()
                             }
-                            cond state.Provider.Open <| function
-                                | true ->
-                                    section {
-                                        attr.``class`` "provider-panel"
-                                        "role" => "region"
-                                        "aria-label" => Texts.summaryProviderTitle
-                                        providerSetupForm state.Provider false (ProviderMsg >> dispatch')
-                                    }
-                                | false -> empty ()
+                            div {
+                                attr.``class`` "provider-controls"
+                                cond (SummaryProvider.activeOf state.Provider) <| function
+                                    | Some active ->
+                                        span { attr.``class`` "provider-status"; text (Texts.summaryProviderConfigured active.Label active.Model) }
+                                    | None -> empty ()
+                                button {
+                                    attr.``type`` "button"
+                                    attr.``class`` "provider-toggle"
+                                    "aria-expanded" => (if state.Provider.Open then "true" else "false")
+                                    on.click (fun _ ->
+                                        dispatch' (ProviderMsg (if state.Provider.Open then SummaryProvider.ClosePanel else SummaryProvider.OpenPanel)))
+                                    text Texts.summaryProviderTitle
+                                }
+                                cond state.Provider.Open <| function
+                                    | true ->
+                                        section {
+                                            attr.``class`` "provider-panel"
+                                            "role" => "region"
+                                            "aria-label" => Texts.summaryProviderTitle
+                                            providerSetupForm state.Provider false (ProviderMsg >> dispatch')
+                                        }
+                                    | false -> empty ()
+                            }
                         }
                     | false -> empty ()
             }
@@ -1507,16 +2125,21 @@ module private Ui =
                             | true -> p { attr.``class`` "document-count"; text (Texts.documentCount state.Library.Associations.Length) }
                             | false -> empty ()
                         button { attr.``type`` "button"; on.click (fun _ -> dispatch' ShowLibrary); text Texts.addDocuments }
+                        projectManuscriptSidebar state.GoogleDocs state.ShowLibrary (GoogleDocsMsg >> dispatch')
                         projectDocuments state.Library state.ShowLibrary state.Statuses.Entries (LibraryMsg >> dispatch')
                     }
                     main {
                         "data-testid" => "main"
                         attr.``class`` "main-column"
+                        googleDocsBanner state.GoogleDocs (GoogleDocsMsg >> dispatch')
                         providerBanner state.Provider (ProviderMsg >> dispatch')
                         cond state.ShowLibrary <| function
                             | true -> libraryView state.Library (LibraryMsg >> dispatch')
                             | false -> empty ()
-                        cond (not state.ShowLibrary && opened.IsNone) <| function
+                        cond (not state.ShowLibrary && state.GoogleDocs.Project.ViewerOpen) <| function
+                            | true -> manuscriptView state.GoogleDocs (GoogleDocsMsg >> dispatch')
+                            | false -> empty ()
+                        cond (not state.ShowLibrary && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
                             | true -> p { attr.``class`` "empty-main"; text Texts.chooseDocument }
                             | false -> empty ()
                         cond state.Library.RoleError <| function
@@ -1527,7 +2150,7 @@ module private Ui =
                                     text (FailureTexts.library failure)
                                 }
                             | None -> empty ()
-                        cond (if state.ShowLibrary then None else opened) <| function
+                        cond (if state.ShowLibrary || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
                             | Some association ->
                                 section {
                                     let document = association.Document
@@ -1582,24 +2205,45 @@ type App() =
                     | "finished" -> Some false
                     | _ -> None
                 with _ -> None
+        let tryParseGoogleOutcome (uri: Uri) =
+            let query = uri.Query.TrimStart('?')
+            if String.IsNullOrWhiteSpace query then None
+            else
+                query.Split('&', StringSplitOptions.RemoveEmptyEntries)
+                |> Array.tryPick (fun pair ->
+                    let idx = pair.IndexOf('=')
+                    if idx > 0 then
+                        let key = Uri.UnescapeDataString(pair.Substring(0, idx))
+                        if key = "google" then Some (Uri.UnescapeDataString(pair.Substring(idx + 1)))
+                        else None
+                    else None)
         let start _ =
             if entryUri.Host = "localhost" then
                 let target = UriBuilder(entryUri)
                 target.Host <- "127.0.0.1"
                 target.Path <- "/index.html"
-                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; Statuses = SummaryStatus.initialStatuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = None },
+                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = None },
                 Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo(target.Uri.ToString(), forceLoad = true, replace = true))
             else
                 let library, libraryEffect = Library.update Library.LoadLibrary Library.initial
                 let provider, providerEffect = SummaryProvider.update SummaryProvider.Load SummaryProvider.initial
+                let googleBase, stripQueryCmd =
+                    match tryParseGoogleOutcome entryUri with
+                    | Some outcome ->
+                        let g, _ = GoogleDocs.update (GoogleDocs.ApplyReturnOutcome outcome) GoogleDocs.initial
+                        g, Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo("/index.html", forceLoad = false, replace = true))
+                    | None -> GoogleDocs.initial, Cmd.none
+                let googleDocs, googleEffect = GoogleDocs.update GoogleDocs.LoadConnection googleBase
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses
-                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; Statuses = statuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = remembered },
-                Cmd.batch [ Ui.command http Fetch |> Cmd.map ProjectsMsg
+                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = remembered },
+                Cmd.batch [ stripQueryCmd
+                            Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect
+                            Ui.googleDocsCommand http this.Navigation googleEffect
                             Ui.statusCommand http statusEffect
                             libraryEffect |> Option.map (Ui.libraryCommand http this.JavaScript) |> Option.defaultValue Cmd.none ]
         let update msg state =
-            let next, command = Ui.update http this.JavaScript msg state
+            let next, command = Ui.update http this.JavaScript this.Navigation msg state
             if next.Onboarding <> state.Onboarding then
                 try
                     js.InvokeVoid("sessionStorage.setItem", [| box "lexscholar.onboarding"; box (if next.Onboarding = Some true then "active" else "finished") |])
