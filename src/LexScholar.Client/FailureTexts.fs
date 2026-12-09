@@ -99,3 +99,19 @@ let googleReadProblem = function
     | GoogleDocs.ReadProblem.Disconnected -> Texts.googleDocsErrorDisconnected
     | GoogleDocs.ReadProblem.Unreachable -> Texts.googleDocsErrorUnreachable
     | GoogleDocs.ReadProblem.RequestFailed -> Texts.genericFailure
+
+let retrievalProblem = function
+    | Retrieval.RetrievalProblem.InvalidQuery "empty_query" -> Texts.retrievalErrorEmptyQuery
+    | Retrieval.RetrievalProblem.InvalidQuery "query_too_long" -> Texts.retrievalErrorQueryTooLong
+    | Retrieval.RetrievalProblem.InvalidQuery "no_searchable_terms" -> Texts.retrievalErrorNoSearchableTerms
+    | Retrieval.RetrievalProblem.InvalidQuery "too_many_clauses" -> Texts.retrievalErrorTooManyClauses
+    | Retrieval.RetrievalProblem.InvalidQuery _ -> Texts.retrievalErrorNoSearchableTerms
+    | Retrieval.RetrievalProblem.InvalidScope -> Texts.retrievalErrorInvalidScope
+    | Retrieval.RetrievalProblem.InvalidPagination -> Texts.retrievalErrorInvalidPagination
+    | Retrieval.RetrievalProblem.ProjectNotFound -> Texts.retrievalErrorProjectNotFound
+    | Retrieval.RetrievalProblem.DocumentNotFound -> Texts.retrievalErrorDocumentNotFound
+    | Retrieval.RetrievalProblem.Transport -> Texts.retrievalErrorTransport
+
+let retrievalIndexError = function
+    | "document_unavailable" -> Texts.retrievalDocIndexFailedUnavailable
+    | _ -> Texts.retrievalDocIndexFailed
