@@ -1,0 +1,194 @@
+/// Real-browser Chromium and Firefox journeys for F007 Read-Only Google Docs US1 (T007).
+module LexScholar.Browser.Tests.GoogleDocsJourneyTests
+
+open System
+open System.Web
+open System.Threading.Tasks
+open Microsoft.Playwright
+open Xunit
+open LexScholar.Client
+open LexScholar.Domain
+open LexScholar.Server.Tests
+
+let private button = Ui.button
+let private click = Ui.click
+
+let private createAndSelectProject (page: IPage) (name: string) = task {
+    do! page.GetByLabel(Texts.projectName).FillAsync(name)
+    do! click (button (page.Locator("body")) Texts.createProject)
+    let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
+    do! click (button row Texts.select)
+    do! Assertions.Expect(row).ToHaveClassAsync("selected")
+}
+
+let private docPayload (title: string) (introParagraph: string) (childNote: string) =
+    $"""{{
+      "title": "{title}",
+      "tabs": [
+        {{
+          "tabProperties": {{ "tabId": "t.0", "title": "Introdução" }},
+          "documentTab": {{
+            "body": {{
+              "content": [
+                {{ "paragraph": {{ "paragraphStyle": {{ "namedStyleType": "HEADING_1" }}, "elements": [ {{ "textRun": {{ "content": "Capítulo Inicial\n" }} }} ] }} }},
+                {{ "paragraph": {{ "elements": [ {{ "textRun": {{ "content": "{introParagraph}\n" }} }} ] }} }},
+                {{ "paragraph": {{ "bullet": {{ "nestingLevel": 1 }}, "elements": [ {{ "textRun": {{ "content": "Item estruturado\n" }} }} ] }} }},
+                {{ "table": {{ "tableRows": [ {{ "tableCells": [ {{ "content": [ {{ "paragraph": {{ "elements": [ {{ "textRun": {{ "content": "Coluna A\n" }} }} ] }} }} ] }}, {{ "content": [ {{ "paragraph": {{ "elements": [ {{ "textRun": {{ "content": "Valor 1\n" }} }} ] }} }} ] }} ] }} ] }} }}
+              ]
+            }}
+          }},
+          "childTabs": [
+            {{
+              "tabProperties": {{ "tabId": "t.0.1", "title": "Notas da Subaba" }},
+              "documentTab": {{
+                "body": {{
+                  "content": [
+                    {{ "paragraph": {{ "elements": [ {{ "textRun": {{ "content": "{childNote}\n" }} }} ] }} }}
+                  ]
+                }}
+              }},
+              "childTabs": []
+            }}
+          ]
+        }}
+      ]
+    }}"""
+
+[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T007"); Trait("Category", "Browser")>]
+let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, reload, refresh, and expiry recovery work end-to-end`` (browserName: string) =
+    Ui.withBrowser browserName (fun browser -> task {
+        let secret = "GOCSPX_SENTINEL_T007_NEVER_LEAK"
+        let mutable tokenCalls = 0
+        let mutable docsCalls = 0
+        use fakeGoogle =
+            new FakeGoogleDocsService(
+                onToken = (fun _ _ ->
+                    tokenCalls <- tokenCalls + 1
+                    match tokenCalls with
+                    | 1 -> Reply(200, """{"access_token":"tok-1","refresh_token":"ref-1","expires_in":3600,"scope":"https://www.googleapis.com/auth/documents.readonly"}""")
+                    | 2 -> Reply(400, """{"error":"invalid_grant"}""")
+                    | _ -> Reply(200, """{"access_token":"tok-reconnected","refresh_token":"ref-2","expires_in":3600,"scope":"https://www.googleapis.com/auth/documents.readonly"}""")),
+                onDocs = (fun _ _ ->
+                    docsCalls <- docsCalls + 1
+                    match docsCalls with
+                    | 1 -> Reply(200, docPayload "Dissertação — Versão 1" "Primeiro rascunho no Google Docs." "Nota da subaba v1.")
+                    | 2 -> Reply(200, docPayload "Dissertação — Versão 1" "Primeiro rascunho após recarregar." "Nota da subaba v1.")
+                    | 3 -> Reply(200, docPayload "Dissertação — Versão 2" "Texto atualizado externamente." "Nota da subaba v2.")
+                    | 4 -> Status 401 // triggers refresh -> invalid_grant -> google_auth_expired
+                    | _ -> Reply(200, docPayload "Dissertação — Reconectada" "Leitura retomada após reconectar." "Nota reconectada."))
+            )
+        use harness = TestHarness.Start(serveClient = true, googleHandler = fakeGoogle)
+        do! Ui.withPage browser harness (fun page -> task {
+            do! createAndSelectProject page "Pesquisa F007"
+
+            // Intercept Google OAuth consent screen: deny first, grant second and third
+            let mutable authAttempts = 0
+            let! _ = page.RouteAsync("https://accounts.google.com/**", Func<IRoute, Task>(fun (route: IRoute) -> (task {
+                let reqUri = Uri(route.Request.Url)
+                let query = HttpUtility.ParseQueryString(reqUri.Query)
+                Assert.Equal(GoogleOAuth.readOnlyScope, query["scope"])
+                Assert.Equal("S256", query["code_challenge_method"])
+                let redirectUri = query["redirect_uri"]
+                let state = query["state"]
+                Assert.StartsWith($"http://127.0.0.1:{harness.Client.BaseAddress.Port}/api/google/callback", redirectUri)
+                authAttempts <- authAttempts + 1
+                let callbackUrl =
+                    if authAttempts = 1 then
+                        $"{redirectUri}?state={Uri.EscapeDataString state}&error=access_denied"
+                    else
+                        $"{redirectUri}?state={Uri.EscapeDataString state}&code=auth-code-{authAttempts}"
+                do! route.FulfillAsync(RouteFulfillOptions(Status = 302, Headers = dict [ "Location", callbackUrl ]))
+            } :> Task)))
+
+            // (1) Open Google Docs panel -> verify all 4 Portuguese FR-001 scope disclosure items
+            let toggle = page.Locator(".top-bar button.google-docs-toggle")
+            do! click toggle
+            let panel = page.Locator(".google-docs-panel")
+            do! Assertions.Expect(panel).ToBeVisibleAsync()
+            do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsScopeDisclosureBroad)
+            do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsScopeDisclosureExplicit)
+            do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsScopeDisclosureNoWriteOrDrive)
+            do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsScopeDisclosureNoAi)
+
+            // (2) Save Desktop OAuth Client ID + Secret -> verify zero secret echo in DOM or browser storage
+            do! panel.GetByLabel(Texts.googleDocsClientIdLabel).FillAsync("desk-client-t007.apps.googleusercontent.com")
+            do! panel.GetByLabel(Texts.googleDocsClientSecretLabel).FillAsync(secret)
+            do! click (button panel Texts.googleDocsSaveClient)
+            do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsClientSaved)
+            do! Assertions.Expect(panel.GetByLabel(Texts.googleDocsClientSecretOptionalLabel)).ToHaveValueAsync("")
+            let! htmlAfterSave = page.ContentAsync()
+            Assert.DoesNotContain(secret, htmlAfterSave)
+            let! storageAfterSave = page.EvaluateAsync<string>("() => JSON.stringify({ local: Object.entries(localStorage), session: Object.entries(sessionStorage) })")
+            Assert.DoesNotContain(secret, storageAfterSave)
+
+            // (3) Attempt #1: user denies consent -> /?google=denied stripped, Portuguese denial shown, not connected
+            do! click (button panel Texts.googleDocsConnect)
+            do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnDenied)
+            Assert.DoesNotContain("google=", page.Url)
+            do! Assertions.Expect(page.Locator(".google-docs-status")).ToHaveCountAsync(0)
+
+            // (4) Attempt #2: user grants consent -> /?google=connected stripped, status shows connected
+            do! click toggle
+            do! Assertions.Expect(panel).ToBeVisibleAsync()
+            do! click (button panel Texts.googleDocsConnect)
+            do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
+            Assert.DoesNotContain("google=", page.Url)
+            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+
+            // (5) Project sidebar Manuscrito: invalid URL rejected locally; valid URL links & opens multi-tab read-only viewer
+            let sidebar = page.Locator(".manuscript-section")
+            do! Assertions.Expect(sidebar).ToBeVisibleAsync()
+            do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/spreadsheets/d/not-a-doc/edit")
+            do! click (button sidebar Texts.googleDocsLinkAction)
+            do! Assertions.Expect(sidebar).ToContainTextAsync(Texts.googleDocsLinkUnsupported)
+            Assert.Empty(fakeGoogle.DocsRequests)
+
+            do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/document/u/0/d/1ThesisDoc_T007/edit?usp=sharing")
+            do! click (button sidebar Texts.googleDocsLinkAction)
+
+            let mainArea = page.GetByTestId("main")
+            let viewer = mainArea.Locator(".manuscript-workspace")
+            do! Assertions.Expect(viewer).ToBeVisibleAsync()
+            do! Assertions.Expect(viewer).ToContainTextAsync("Dissertação — Versão 1")
+            do! Assertions.Expect(viewer).ToContainTextAsync(Texts.googleDocsReadOnlyBadge)
+            do! Assertions.Expect(viewer).ToContainTextAsync("Primeiro rascunho no Google Docs.")
+            do! Assertions.Expect(viewer).ToContainTextAsync("Item estruturado")
+            do! Assertions.Expect(viewer).ToContainTextAsync("Coluna A")
+            do! Assertions.Expect(viewer.Locator(".manuscript-read-at")).ToBeVisibleAsync()
+            // Zero AI summary controls in manuscript viewer
+            do! Assertions.Expect(mainArea.Locator("#summary-request")).ToHaveCountAsync(0)
+            let openLink = viewer.Locator("a.open-google-doc")
+            do! Assertions.Expect(openLink).ToHaveAttributeAsync("href", "https://docs.google.com/document/d/1ThesisDoc_T007/edit")
+            do! Assertions.Expect(openLink).ToHaveAttributeAsync("target", "_blank")
+            do! Assertions.Expect(openLink).ToHaveAttributeAsync("rel", "noopener")
+
+            // Navigate to nested child tab
+            let childTabBtn = viewer.Locator("button.manuscript-tab[data-tab-id='t.0.1']")
+            do! Assertions.Expect(childTabBtn).ToHaveAttributeAsync("data-depth", "1")
+            do! click childTabBtn
+            do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync("Nota da subaba v1.")
+
+            // (6) Reload page -> open manuscript again triggers fresh on-demand read
+            let! _ = page.ReloadAsync()
+            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+            do! click (page.Locator(".manuscript-section button.manuscript-open"))
+            do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync("Primeiro rascunho após recarregar.")
+
+            // (7) Click Atualizar -> fetches updated revision in memory
+            do! click (viewer.Locator("button.manuscript-refresh"))
+            do! Assertions.Expect(viewer).ToContainTextAsync("Dissertação — Versão 2")
+            do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync("Texto atualizado externamente.")
+
+            // (8) Upstream 401 + invalid_grant -> clears stale tokens, keeps link & client config, allows reconnect
+            do! click (viewer.Locator("button.manuscript-refresh"))
+            do! Assertions.Expect(viewer).ToContainTextAsync(Texts.googleDocsErrorAuthExpired)
+            do! Assertions.Expect(page.Locator(".google-docs-status")).ToHaveCountAsync(0)
+            do! click (button viewer Texts.googleDocsConnect)
+            do! Assertions.Expect(panel).ToBeVisibleAsync()
+            do! click (button panel Texts.googleDocsConnect)
+            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+            do! click (page.Locator(".manuscript-section button.manuscript-open"))
+            do! Assertions.Expect(viewer).ToContainTextAsync("Dissertação — Reconectada")
+            do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync("Leitura retomada após reconectar.")
+        })
+    })
