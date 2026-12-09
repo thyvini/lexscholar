@@ -449,3 +449,150 @@ let ``POST /api/projects/{id}/google-doc/read returns multi-tab content with no-
     let _, linkAfter, _, _ = sendRaw harness.Client HttpMethod.Get $"/api/projects/{projectId:D}/google-doc" None None None
     use lDoc = JsonDocument.Parse linkAfter
     Assert.Equal("1MultiTabDoc_01", lDoc.RootElement.GetProperty("linked").GetProperty("documentId").GetString())
+
+[<Fact; Trait("Task", "T008")>]
+let ``DELETE project google-doc removes only that project's link while preserving Google connection and other projects`` () =
+    use fake = new FakeGoogleDocsService()
+    use harness = TestHarness.Start(googleHandler = fake)
+    let projectA = createProject harness.Client "Projeto A"
+    let projectB = createProject harness.Client "Projeto B"
+    let token = csrfToken harness.Client
+    let origin = sameOrigin harness.Client
+
+    GoogleDocsAuthStore.save harness.Root
+        { Client = { ClientId = "c-t008.apps.googleusercontent.com"; ClientSecret = "sec-t008" }
+          Tokens =
+            Some
+                { AccessToken = "acc-t008"
+                  RefreshToken = "ref-t008"
+                  ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1.0)
+                  Scope = GoogleOAuth.readOnlyScope } }
+
+    let linkA, _, _, _ = sendRaw harness.Client HttpMethod.Put $"/api/projects/{projectA:D}/google-doc" (Some """{"url":"https://docs.google.com/document/d/1DocA_T008/edit"}""") (Some token) origin
+    let linkB, _, _, _ = sendRaw harness.Client HttpMethod.Put $"/api/projects/{projectB:D}/google-doc" (Some """{"url":"https://docs.google.com/document/d/1DocB_T008/edit"}""") (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, linkA)
+    Assert.Equal(HttpStatusCode.OK, linkB)
+
+    // Unlink project A
+    let delA, _, delCc, _ = sendRaw harness.Client HttpMethod.Delete $"/api/projects/{projectA:D}/google-doc" None (Some token) origin
+    Assert.Equal(HttpStatusCode.NoContent, delA)
+    Assert.Contains("no-store", delCc, StringComparison.OrdinalIgnoreCase)
+
+    // Project A is unlinked, Google stays connected, and Project B still reads cleanly
+    let readA, bodyA, _, _ = sendRaw harness.Client HttpMethod.Post $"/api/projects/{projectA:D}/google-doc/read" None (Some token) origin
+    Assert.Equal(HttpStatusCode.NotFound, readA)
+    Assert.Equal("google_doc_not_linked", ServerTestHelpers.problemCode bodyA)
+
+    let _, connBody, _, _ = sendRaw harness.Client HttpMethod.Get "/api/google/connection" None None None
+    use connDoc = JsonDocument.Parse connBody
+    Assert.True(connDoc.RootElement.GetProperty("connected").GetBoolean())
+
+    let readB, bodyB, _, _ = sendRaw harness.Client HttpMethod.Post $"/api/projects/{projectB:D}/google-doc/read" None (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, readB)
+    use bDoc = JsonDocument.Parse bodyB
+    Assert.Equal("1DocB_T008", bDoc.RootElement.GetProperty("documentId").GetString())
+    Assert.Empty(fake.RevokeRequests)
+
+[<Fact; Trait("Task", "T008")>]
+let ``DELETE /api/google/connection cancels a held read with 409 google_disconnected, deletes auth file, revokes refresh token, and is idempotent`` () = task {
+    let refreshToken = "1//REFRESH-REVOKE-T008"
+    use fake =
+        new FakeGoogleDocsService(
+            onDocs = (fun _ _ -> WaitUntilCancelled),
+            onRevoke = (fun _ _ -> Reply(200, "{}")))
+    use harness = TestHarness.Start(googleHandler = fake)
+    let projectId = createProject harness.Client "Cancelamento"
+    let token = csrfToken harness.Client
+    let origin = sameOrigin harness.Client
+
+    GoogleDocsAuthStore.save harness.Root
+        { Client = { ClientId = "c-cancel.apps.googleusercontent.com"; ClientSecret = "sec-cancel" }
+          Tokens =
+            Some
+                { AccessToken = "acc-cancel"
+                  RefreshToken = refreshToken
+                  ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1.0)
+                  Scope = GoogleOAuth.readOnlyScope } }
+
+    let authFile = System.IO.Path.Combine(harness.Root, "google-docs-auth.json")
+    Assert.True(System.IO.File.Exists authFile)
+
+    let linkSt, _, _, _ =
+        sendRaw harness.Client HttpMethod.Put $"/api/projects/{projectId:D}/google-doc"
+            (Some """{"url":"https://docs.google.com/document/d/1HeldDoc_T008/edit"}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, linkSt)
+
+    // Start a read in flight and wait for the handshake proving it reached Google Docs
+    let readTask =
+        System.Threading.Tasks.Task.Run(fun () ->
+            sendRaw harness.Client HttpMethod.Post $"/api/projects/{projectId:D}/google-doc/read" None (Some token) origin)
+    do! fake.Waiting
+
+    // Disconnect while read is held
+    let discStatus, discBody, discCc, _ =
+        sendRaw harness.Client HttpMethod.Delete "/api/google/connection" None (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, discStatus)
+    Assert.Contains("no-store", discCc, StringComparison.OrdinalIgnoreCase)
+    Assert.DoesNotContain(refreshToken, discBody)
+    use discDoc = JsonDocument.Parse discBody
+    Assert.True(discDoc.RootElement.GetProperty("revoked").GetBoolean())
+
+    // Held read cancels immediately and responds with 409 google_disconnected
+    do! fake.Cancelled
+    let! readStatus, readBody, readCc, _ = readTask
+    Assert.Equal(HttpStatusCode.Conflict, readStatus)
+    Assert.Contains("no-store", readCc, StringComparison.OrdinalIgnoreCase)
+    Assert.Equal("google_disconnected", ServerTestHelpers.problemCode readBody)
+
+    // Local auth file deleted and remote revoke received exact refresh token
+    Assert.False(System.IO.File.Exists authFile)
+    let revokeReq = Assert.Single fake.RevokeRequests
+    Assert.Contains($"token={Uri.EscapeDataString refreshToken}", revokeReq.Body)
+
+    // Idempotent second disconnect returns revoked: true with zero extra revoke requests
+    let disc2Status, disc2Body, _, _ =
+        sendRaw harness.Client HttpMethod.Delete "/api/google/connection" None (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, disc2Status)
+    use disc2Doc = JsonDocument.Parse disc2Body
+    Assert.True(disc2Doc.RootElement.GetProperty("revoked").GetBoolean())
+    Assert.Single fake.RevokeRequests |> ignore
+}
+
+[<Fact; Trait("Task", "T008")>]
+let ``DELETE /api/google/connection still deletes local credentials and returns revoked false when Google revocation is unreachable`` () =
+    use fake = new FakeGoogleDocsService(onRevoke = (fun _ _ -> Status 503))
+    use harness = TestHarness.Start(googleHandler = fake)
+    let projectId = createProject harness.Client "Revogação Indisponível"
+    let token = csrfToken harness.Client
+    let origin = sameOrigin harness.Client
+
+    GoogleDocsAuthStore.save harness.Root
+        { Client = { ClientId = "c-unreach.apps.googleusercontent.com"; ClientSecret = "sec-unreach" }
+          Tokens =
+            Some
+                { AccessToken = "acc-unreach"
+                  RefreshToken = "1//REFRESH-UNREACH-T008"
+                  ExpiresAtUtc = DateTimeOffset.UtcNow.AddHours(1.0)
+                  Scope = GoogleOAuth.readOnlyScope } }
+
+    let linkSt, _, _, _ =
+        sendRaw harness.Client HttpMethod.Put $"/api/projects/{projectId:D}/google-doc"
+            (Some """{"url":"https://docs.google.com/document/d/1UnreachDoc_T008/edit"}""")
+            (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, linkSt)
+
+    let discStatus, discBody, discCc, _ =
+        sendRaw harness.Client HttpMethod.Delete "/api/google/connection" None (Some token) origin
+    Assert.Equal(HttpStatusCode.OK, discStatus)
+    Assert.Contains("no-store", discCc, StringComparison.OrdinalIgnoreCase)
+    use discDoc = JsonDocument.Parse discBody
+    Assert.False(discDoc.RootElement.GetProperty("revoked").GetBoolean())
+
+    // Auth file removed, connection cleared, and subsequent reads fail with 503 google_not_connected
+    Assert.False(System.IO.File.Exists(System.IO.Path.Combine(harness.Root, "google-docs-auth.json")))
+    let readSt, readBody, _, _ =
+        sendRaw harness.Client HttpMethod.Post $"/api/projects/{projectId:D}/google-doc/read" None (Some token) origin
+    Assert.Equal(HttpStatusCode.ServiceUnavailable, readSt)
+    Assert.Equal("google_not_connected", ServerTestHelpers.problemCode readBody)
+
