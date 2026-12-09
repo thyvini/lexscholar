@@ -13,6 +13,7 @@
     <Compile Include="SummaryProviderAccessTests.fs" />
     <Compile Include="GoogleDocsAccessTests.fs" />
     <Compile Include="SummaryJobsTests.fs" />
+    <Compile Include="RetrievalTests.fs" />
     <Compile Include="LibraryCoordinationTests.fs" />
     <ProjectReference Include="../../src/LexScholar.Application/LexScholar.Application.fsproj" />
     <PackageReference Include="xunit.v3" />
