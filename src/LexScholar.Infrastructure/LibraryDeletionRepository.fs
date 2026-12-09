@@ -81,6 +81,8 @@ let private metadataAbsent (db: WorkspaceDb) document =
     not (db.Set<LibraryDocumentRow>().Any(fun row -> row.Id = document))
     && not (db.Set<ProjectDocumentRow>().Any(fun row -> row.DocumentId = document))
     && not (db.Set<DocumentSummaryRow>().Any(fun row -> row.DocumentId = document))
+    && not (db.Set<DocumentIndexStateRow>().Any(fun row -> row.DocumentId = document))
+    && not (db.Set<DocumentPageRow>().Any(fun row -> row.DocumentId = document))
 
 /// Internal only: never removes files or marks an item deleted. The caller uses
 /// LibraryDeletion.removeMetadata to fence jobs before entering this transaction.
