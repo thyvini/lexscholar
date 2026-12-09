@@ -1,6 +1,6 @@
 # HTTP Contract: Read-Only Google Docs (F007)
 
-**Feature**: [spec.md](spec.md) · **Data Model**: [data-model.md](data-model.md)
+**Feature**: [spec.md](../spec.md) · **Data Model**: [data-model.md](../data-model.md)
 
 All routes are served on loopback (`127.0.0.1`) under `HostSecurity`. Every `PUT`, `POST`, and `DELETE` route requires same-origin `Origin` header and valid `X-CSRF-TOKEN` (from `GET /api/antiforgery`). All `/api/google/*` responses and `POST /api/projects/{projectId}/google-doc/read` responses MUST include `Cache-Control: no-store` so browsers never disk-cache OAuth redirects, connection status, or private Google Doc text. No response ever returns `clientSecret`, `accessToken`, or `refreshToken`.
 

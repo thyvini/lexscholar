@@ -31,12 +31,13 @@ LexScholar creates the folder if it does not exist, readable only by your user a
 
 | Item | What it holds |
 |---|---|
-| `workspace.sqlite` | Your projects, active project, library records (original filename, size, page count, import time), project associations and roles, saved summaries and their generation details, and deletion journals and results. |
+| `workspace.sqlite` | Your projects, active project, library records (original filename, size, page count, import time), project associations and roles, saved summaries and their generation details, linked Google Doc metadata (`ProjectGoogleDocs`: document ID and link timestamp only — zero manuscript text), and deletion journals and results. |
 | `originals/` | The PDFs you imported, exactly as imported. Each file is read-only and has a generated name; your original filename is never used as a file name. |
 | `staging/` | Uploads in progress. Anything left here is deleted the next time LexScholar starts. |
 | `quarantine/` | Stored PDFs that ended up without a library record because an import was interrupted (for example by a crash). LexScholar moves them here when it starts and logs a warning; it never deletes them. You can inspect or delete them yourself. |
 | `exports/` | Temporary export archives. LexScholar cleans up abandoned archives on startup; cleanup can fail, leaving files for a later attempt. |
 | `summary-provider.json` | When a summary provider is configured, your selected provider, base URL, model, optional API key, and cloud send-confirmation record. Created with owner-only permissions (`0600`); treat it as a secret. Legacy ChatGPT sign-in files (`chatgpt-signin.json`, `chatgpt-signin.json.*.tmp`, `chatgpt-welcome-shown`) are deleted automatically at startup. |
+| `google-docs-auth.json` | When Google Docs is configured, your self-configured Google Cloud Desktop OAuth Client ID, Client Secret, and optional read-only OAuth tokens (`version: 1`). Created with owner-only permissions (`0600`); treat it as a secret. Never included in library exports. |
 | `.lexscholar.lock` | Marks the folder as in use. Only one running LexScholar can use a data directory at a time; a second one refuses to start. Several browser tabs can use the same running LexScholar. |
 
 ## How your data is handled
@@ -65,7 +66,16 @@ Rate limits (`HTTP 429`) fail immediately with a Portuguese rate-limit notice an
 
 To remove your saved configuration and key, open **Serviço de resumo** and choose **Remover configuração**. LexScholar cancels any running summary, deletes `summary-provider.json`, and keeps all previously saved summaries (including historical `"ChatGPT plan"` summaries) readable and exportable.
 
-The browser uses session storage for onboarding state and, when applicable, a pending library-deletion confirmation used for retry and reconciliation. These are separate from the workspace folder and never hold API keys.
+The browser uses session storage for onboarding state and, when applicable, a pending library-deletion confirmation used for retry and reconciliation. These are separate from the workspace folder and never hold API keys, Google OAuth secrets, Google tokens, or Google Doc text.
+
+## Read-only Google Docs
+
+Each research project can link **at most one** private Google Doc manuscript (**Manuscrito** in the project sidebar) for strictly read-only viewing inside LexScholar:
+
+- **Self-configured local OAuth client.** Open **Google Docs** in the top bar and enter your own Google Cloud Desktop OAuth **Client ID** and **Client Secret** (no hosted LexScholar server or shared credentials). Saving validates locally without external calls and stores credentials in owner-only `google-docs-auth.json` (`0600`). Client secrets and OAuth tokens are never echoed back in HTTP responses, UI inputs, host logs, browser storage, or library ZIP exports.
+- **Explicit Portuguese scope disclosure before consent.** Before connecting, the **Google Docs** panel explains in Brazilian Portuguese that: (a) Google's read-only permission (`https://www.googleapis.com/auth/documents.readonly`) technically covers all Google Docs readable by your Google account, (b) LexScholar only requests documents whose links you explicitly paste into a project, (c) LexScholar never edits Google Docs or lists/searches Google Drive files, and (d) reading a Google Doc never sends its text to any AI summary service.
+- **On-demand in-memory reading only.** Pasting a Google Docs URL extracts and stores only the canonical document identifier (`ProjectGoogleDocs` in `workspace.sqlite`; excluded from library ZIP exports). Opening **Manuscrito** or clicking **Atualizar** fetches `GET https://docs.googleapis.com/v1/documents/{id}?includeTabsContent=true` live in memory (including all top-level tabs and nested child tabs, headings, paragraphs, lists, and tables), displays the document strictly read-only with a local last-read timestamp and a safe new-tab **Abrir no Google Docs** link, and **never persists manuscript text or titles to disk**. Switching projects, closing the viewer, unlinking, or disconnecting immediately clears the in-memory copy. Access tokens renew transparently while your grant remains valid; if renewal fails (`invalid_grant`), stale tokens are cleared while keeping your project link and OAuth client ready for reconnection.
+- **Unlink vs. disconnect and revoke.** Clicking **Desvincular** and confirming removes only that project's link without altering the original Google Doc or disconnecting Google. Clicking **Desconectar Google** cancels any in-flight Google Docs read (`google_disconnected`), deletes `google-docs-auth.json` immediately, and sends a best-effort revocation request to Google; if Google does not confirm revocation (for example, while offline), local credentials are still removed and LexScholar advises revoking access manually at `https://myaccount.google.com/permissions`.
 
 ## Exporting and deleting
 
@@ -75,7 +85,7 @@ To delete library documents, use **Selecionar para exclusão**, review the impac
 
 LexScholar retains a local deletion journal in `workspace.sqlite`, including original filenames, document and operation IDs, storage keys and deletion status, to track and recover the request. Even after the documents are deleted, the journal remains until you dismiss the completed result with **Dispensar resultado**. A result can only be dismissed after all documents in that request have been deleted; incomplete requests remain available for retry. Dismissing removes the journal records, but does not guarantee secure physical erasure.
 
-Deleting a summary, library document, or the data directory does not remove original files you imported, downloads, exports, backups, other copies, or data already sent to external services. Deletion does not guarantee secure physical erasure. To back up, move or remove the entire local workspace, stop LexScholar and copy, move or delete its data directory yourself; protect any copies, especially `summary-provider.json`.
+Deleting a summary, library document, or the data directory does not remove original files you imported, downloads, exports, backups, other copies, or data already sent to external services. Deletion does not guarantee secure physical erasure. To back up, move or remove the entire local workspace, stop LexScholar and copy, move or delete its data directory yourself; protect any copies, especially `summary-provider.json` and `google-docs-auth.json`.
 
 ## Supported platforms and browsers
 
