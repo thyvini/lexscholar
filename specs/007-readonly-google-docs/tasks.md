@@ -70,7 +70,7 @@ description: "Dependency-ordered vertical-slice task list for F007 — Read-Only
 
 **Purpose**: Documentation reconciliation and final quickstart verification.
 
-- [ ] T010 Reconcile `docs/local-workspace.md`, `docs/specification-index.md`, `docs/agents/codebase.md`, and `AGENTS.md` (active release branch pointer), documenting `google-docs-auth.json` (`0600`), `ProjectGoogleDocs` metadata-only storage, in-memory read-only Google Docs reading, broader `documents.readonly` scope disclosure, disconnect/revocation behavior, and `GoogleDocs*` modules/routes; record final quickstart validation evidence against `specs/007-readonly-google-docs/quickstart.md` in `specs/007-readonly-google-docs/evidence/t010-docs-quickstart.md`.
+- [x] T010 Reconcile `docs/local-workspace.md`, `docs/specification-index.md`, `docs/agents/codebase.md`, and `AGENTS.md` (active release branch pointer), documenting `google-docs-auth.json` (`0600`), `ProjectGoogleDocs` metadata-only storage, in-memory read-only Google Docs reading, broader `documents.readonly` scope disclosure, disconnect/revocation behavior, and `GoogleDocs*` modules/routes; record final quickstart validation evidence against `specs/007-readonly-google-docs/quickstart.md` in `specs/007-readonly-google-docs/evidence/t010-docs-quickstart.md`. ([evidence](evidence/t010-docs-quickstart.md))
 
 ---
 
