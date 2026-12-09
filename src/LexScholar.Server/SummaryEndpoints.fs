@@ -22,10 +22,15 @@ type PageExtraction =
 let private problem status code title detail : IResult =
     Results.Problem(statusCode = Nullable(status), title = title, detail = detail, extensions = dict [ "code", box code ])
 
-let private notAssociated directory projectId documentId =
+let private associatedDocument directory projectId documentId =
     match LibraryRepository.listForProject directory projectId with
-    | Ok associations -> not (associations |> List.exists (fun (item, _) -> item.DocumentId = documentId))
-    | Error _ -> true
+    | Ok associations ->
+        associations
+        |> List.tryPick (fun (item, doc) -> if item.DocumentId = documentId then Some doc else None)
+    | Error _ -> None
+
+let private notAssociated directory projectId documentId =
+    (associatedDocument directory projectId documentId).IsNone
 
 let private failureCode : Summarize.ServiceError -> string = function
     | Summarize.ServiceError.RateLimited _ -> "rate_limited"
@@ -113,14 +118,57 @@ let private readBoundedBody (context: HttpContext) (limit: int) : Task<ReadOnlyM
         if read = 0 then finished <- true else total <- total + read
     return if finished then Some (ReadOnlyMemory(buffer, 0, total)) else None }
 
+/// Validation result for optional `selectedPages` on summary/regenerate POST bodies (F008 US2).
+[<RequireQualifiedAccess>]
+type private PageSelectionInput =
+    | Omitted
+    | Valid of int list
+    | Invalid of reason: string
+
 /// The request body as far as it is understood: anything missing, malformed, oversized or of
-/// another type cannot confirm anything. Invalid instructions and oversized bodies are rejected.
+/// another type cannot confirm anything. Invalid instructions, invalid page selections, and
+/// oversized bodies are rejected.
 type private Body =
     { ConfirmSend: bool
       Instruction: string option
-      InvalidInstruction: bool }
+      InvalidInstruction: bool
+      SelectedPages: PageSelectionInput }
 
-let private emptyBody = { ConfirmSend = false; Instruction = None; InvalidInstruction = false }
+let private emptyBody =
+    { ConfirmSend = false
+      Instruction = None
+      InvalidInstruction = false
+      SelectedPages = PageSelectionInput.Omitted }
+
+let private parseSelectedPages (root: JsonElement) : PageSelectionInput =
+    match root.TryGetProperty "selectedPages" with
+    | false, _ -> PageSelectionInput.Omitted
+    | true, value when value.ValueKind = JsonValueKind.Null -> PageSelectionInput.Omitted
+    | true, value when value.ValueKind <> JsonValueKind.Array -> PageSelectionInput.Invalid "invalid_selection_format"
+    | true, value ->
+        let pages = ResizeArray<int>()
+        let mutable formatError = false
+        for element in value.EnumerateArray() do
+            if not formatError then
+                let mutable number = 0
+                if element.ValueKind = JsonValueKind.Number && element.TryGetInt32(&number) then
+                    pages.Add number
+                else
+                    formatError <- true
+        if formatError then
+            PageSelectionInput.Invalid "invalid_selection_format"
+        elif pages.Count = 0 then
+            PageSelectionInput.Invalid "empty_selection"
+        else
+            let rawList = Seq.toList pages
+            if rawList |> List.exists (fun p -> p < 1) then
+                PageSelectionInput.Invalid "page_out_of_range"
+            else
+                let unique = rawList |> List.distinct |> List.sort
+                if unique.Length > PageSelection.maximumPages then
+                    PageSelectionInput.Invalid "too_many_selected_pages"
+                else
+                    PageSelectionInput.Valid unique
 
 let private parseBody (root: JsonElement) : Body =
     let confirmSend =
@@ -137,7 +185,8 @@ let private parseBody (root: JsonElement) : Body =
         | _ -> None, true
     { ConfirmSend = confirmSend
       Instruction = instruction
-      InvalidInstruction = invalid }
+      InvalidInstruction = invalid
+      SelectedPages = parseSelectedPages root }
 
 let private readBody (context: HttpContext) : Task<Body> = task {
     match! readBoundedBody context 16384 with
@@ -166,15 +215,38 @@ let private readabilityProblem : NoTextReason -> IResult = function
         problem 422 "not_enough_text" "The document has too little text"
             "The readable text is too short to summarize. Nothing was sent."
 
-let private confirmationRequired (status: SummaryProviderStatus) : IResult =
+let private invalidPageSelection (reason: string) : IResult =
+    let detail =
+        match reason with
+        | "empty_selection" -> "Selecione ao menos uma página para resumir. Nada foi enviado."
+        | "too_many_selected_pages" -> $"Selecione no máximo {PageSelection.maximumPages} páginas por resumo. Nada foi enviado."
+        | "page_out_of_range" -> "A seleção contém páginas fora do intervalo deste documento. Nada foi enviado."
+        | _ -> "Formato inválido para as páginas selecionadas. Nada foi enviado."
+    Results.Problem(
+        statusCode = Nullable 400,
+        title = "Invalid page selection",
+        detail = detail,
+        extensions = dict [ "code", box "invalid_page_selection"; "reason", box reason ])
+
+let private confirmationRequired (status: SummaryProviderStatus) (selectedPageCount: int option) : IResult =
+    let extensions =
+        match selectedPageCount with
+        | Some count ->
+            dict [ "code", box "confirmation_required"
+                   "providerLabel", box status.Label
+                   "serviceHost", box status.Host
+                   "model", box status.Model
+                   "selectedPageCount", box count ]
+        | None ->
+            dict [ "code", box "confirmation_required"
+                   "providerLabel", box status.Label
+                   "serviceHost", box status.Host
+                   "model", box status.Model ]
     Results.Problem(
         statusCode = Nullable 409,
         title = "Confirmation needed",
         detail = $"Document text and any optional instruction will be sent to {status.Label} ({status.Host}) using model {status.Model}. Nothing was sent.",
-        extensions = dict [ "code", box "confirmation_required"
-                            "providerLabel", box status.Label
-                            "serviceHost", box status.Host
-                            "model", box status.Model ])
+        extensions = extensions)
 
 let private notConfigured () =
     problem 503 "summary_not_configured" "Summary service not configured"
@@ -226,7 +298,11 @@ let private summarizeWithProvider regenerate (admission: System.Threading.Cancel
                 return if regenerate then replacementConfirmation jobs key admission (notConfigured ()) else notConfigured ()
             | SummaryProviderAccess.SendPreparation.AwaitingConfirmation status ->
                 logger.LogInformation("Summary needs confirmation for {Host}, model {Model}", status.Host, status.Model)
-                let answer = confirmationRequired status
+                let selectedPageCount =
+                    match body.SelectedPages with
+                    | PageSelectionInput.Valid _ -> Some pages.Readable.Length
+                    | _ -> None
+                let answer = confirmationRequired status selectedPageCount
                 return if regenerate then replacementConfirmation jobs key admission answer else answer
             | SummaryProviderAccess.SendPreparation.Prepared (config, run) ->
                 let settings : ChatCompletions.Settings =
@@ -285,6 +361,61 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) (vault: Su
     let directory = configuration.DataDirectory
     mapBackground app jobs (fun () -> SummaryRepository.listKeys directory)
     (app :> IApplicationBuilder).Properties["LexScholar.SummaryJobs"] <- box jobs
+    let extractAndSummarize regenerate directory (admission: System.Threading.CancellationToken) (preparation: System.Threading.CancellationToken) (context: HttpContext) (vault: SummaryProviderAccess.Vault) (jobs: SummaryJobs) (body: Body) projectId documentId (selectedPagesOpt: int list option) = task {
+        let! extracted = task {
+            try
+                match selectedPagesOpt with
+                | None ->
+                    let extract =
+                        let capability = context.RequestServices.GetService<PageExtraction>()
+                        if isNull (box capability) then PdfText.extractPages directory else capability.Extract
+                    return! extract documentId preparation
+                | Some validPages ->
+                    return! PdfText.extractSelectedPages directory documentId validPages preparation
+            with :? OperationCanceledException when admission.IsCancellationRequested ->
+                return Error Summarize.ExtractionError.DocumentNotFound }
+        let key = { Project = projectId; Document = documentId }
+        match extracted with
+        | _ when admission.IsCancellationRequested -> return startAnswer regenerate jobs key StartOutcome.Cancelled
+        | Error error -> return extractionProblem error
+        | Ok pages ->
+            match Summaries.readability pages with
+            | Error failure -> return readabilityProblem failure
+            | Ok readable ->
+                return! summarizeWithProvider regenerate admission context vault jobs body projectId documentId readable }
+
+    let resolveTargetSelection directory projectId documentId (selection: PageSelectionInput) : Result<int list option, IResult> =
+        match associatedDocument directory projectId documentId with
+        | None ->
+            if LibraryRepository.list directory |> List.exists (fun document -> document.Id = documentId) then
+                Error (problem 404 "not_found" "Association not found" null)
+            else
+                Error (problem 404 "document_not_found" "Document not found" null)
+        | Some doc ->
+            match selection with
+            | PageSelectionInput.Omitted -> Ok None
+            | PageSelectionInput.Valid pages ->
+                match PageSelection.validate doc.PageCount pages with
+                | Ok valid -> Ok (Some valid)
+                | Error (PageSelectionError.PageOutOfRange _) -> Error (invalidPageSelection "page_out_of_range")
+                | Error (PageSelectionError.TooManySelectedPages _) -> Error (invalidPageSelection "too_many_selected_pages")
+                | Error PageSelectionError.EmptySelection -> Error (invalidPageSelection "empty_selection")
+                | Error PageSelectionError.InvalidSyntax -> Error (invalidPageSelection "invalid_selection_format")
+            | PageSelectionInput.Invalid reason -> Error (invalidPageSelection reason)
+
+    let handleAuthorizedRequest regenerate directory (admission: System.Threading.CancellationToken) (preparation: System.Threading.CancellationToken) (context: HttpContext) (vault: SummaryProviderAccess.Vault) (jobs: SummaryJobs) (body: Body) projectId documentId = task {
+        let key = { Project = projectId; Document = documentId }
+        let! status = SummaryProviderAccess.getStatus vault
+        if admission.IsCancellationRequested then
+            return startAnswer regenerate jobs key StartOutcome.Cancelled
+        elif status.IsNone then
+            return notConfigured ()
+        else
+            match resolveTargetSelection directory projectId documentId body.SelectedPages with
+            | Error errResult -> return errResult
+            | Ok selectedPagesOpt ->
+                return! extractAndSummarize regenerate directory admission preparation context vault jobs body projectId documentId selectedPagesOpt }
+
     let mapRequest regenerate path =
       app.MapPost(path,
                 Func<Guid, Guid, HttpContext, Task<IResult>>(fun projectId documentId context -> task {
@@ -298,38 +429,15 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) (vault: Su
             | Some (JobState.Running _ as state) when not (notAssociated directory projectId documentId) -> Some state
             | Some (JobState.Finished _ as state) when not regenerate && not (notAssociated directory projectId documentId) -> Some state
             | _ -> None
-        match existing with
-        | _ when body.InvalidInstruction ->
+        if body.InvalidInstruction then
             return problem 400 "invalid_instruction" "Invalid instruction" "Use an optional instruction of at most 2000 characters. Nothing was sent."
-        | Some state -> return stateResult 200 state
-        | None when admission.IsCancellationRequested -> return startAnswer regenerate jobs key StartOutcome.Cancelled
-        | None ->
-            let! status = SummaryProviderAccess.getStatus vault
-            if admission.IsCancellationRequested then
-                return startAnswer regenerate jobs key StartOutcome.Cancelled
-            elif status.IsNone then
-                return notConfigured ()
-            elif notAssociated directory projectId documentId then
-                if LibraryRepository.list directory |> List.exists (fun document -> document.Id = documentId) then
-                    return problem 404 "not_found" "Association not found" null
-                else
-                    return problem 404 "document_not_found" "Document not found" null
-            else
-                let extract =
-                    let capability = context.RequestServices.GetService<PageExtraction>()
-                    if isNull (box capability) then PdfText.extractPages directory else capability.Extract
-                let! extracted = task {
-                    try return! extract documentId preparation.Token
-                    with :? OperationCanceledException when admission.IsCancellationRequested ->
-                        return Error Summarize.ExtractionError.DocumentNotFound }
-                match extracted with
-                | _ when admission.IsCancellationRequested -> return startAnswer regenerate jobs key StartOutcome.Cancelled
-                | Error error -> return extractionProblem error
-                | Ok pages ->
-                    match Summaries.readability pages with
-                    | Error failure -> return readabilityProblem failure
-                    | Ok readable ->
-                        return! summarizeWithProvider regenerate admission context vault jobs body projectId documentId readable })) |> ignore
+        else
+            match body.SelectedPages, existing with
+            | PageSelectionInput.Invalid reason, _ -> return invalidPageSelection reason
+            | _, Some state -> return stateResult 200 state
+            | _, None when admission.IsCancellationRequested -> return startAnswer regenerate jobs key StartOutcome.Cancelled
+            | _, None ->
+                return! handleAuthorizedRequest regenerate directory admission preparation.Token context vault jobs body projectId documentId })) |> ignore
     let path = "/api/projects/{projectId:guid}/documents/{documentId:guid}/summary"
     mapRequest false path
     mapRequest true (path + "/regenerate")

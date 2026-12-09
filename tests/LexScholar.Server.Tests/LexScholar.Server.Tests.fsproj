@@ -34,6 +34,7 @@
     <Compile Include="SummaryProviderContractTests.fs" />
     <Compile Include="GoogleDocsContractTests.fs" />
     <Compile Include="RetrievalContractTests.fs" />
+    <Compile Include="LargePdfSummaryContractTests.fs" />
     <Compile Include="LibraryDeletionSummaryRaceTests.fs" />
     <Compile Include="RegenerationReviewTests.fs" />
     <Compile Include="LocalSecurityTests.fs" />
