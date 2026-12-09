@@ -11,6 +11,7 @@
     <Compile Include="ProjectTests.fs" />
     <Compile Include="DocumentTests.fs" />
     <Compile Include="SummaryRulesTests.fs" />
+    <Compile Include="RetrievalDomainTests.fs" />
     <Compile Include="SummaryProviderTests.fs" />
     <Compile Include="GoogleDocsDomainTests.fs" />
     <Compile Include="BackgroundSummaryTests.fs" />
