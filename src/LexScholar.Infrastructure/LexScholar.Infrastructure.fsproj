@@ -12,6 +12,7 @@
     <Compile Include="Migrations/DocumentSummaries.fs" />
     <Compile Include="Migrations/LibraryDeletions.fs" />
     <Compile Include="Migrations/ProjectGoogleDocs.fs" />
+    <Compile Include="Migrations/DocumentRetrievalIndex.fs" />
     <Compile Include="ProjectRepository.fs" />
     <Compile Include="PdfValidator.fs" />
     <Compile Include="DocumentStore.fs" />

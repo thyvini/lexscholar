@@ -13,6 +13,7 @@
     <Compile Include="ProjectSchemaTests.fs" />
     <Compile Include="ProjectPersistenceTests.fs" />
     <Compile Include="DocumentSchemaTests.fs" />
+    <Compile Include="DocumentRetrievalSchemaTests.fs" />
     <Compile Include="SummarySchemaTests.fs" />
     <Compile Include="LibraryDeletionSchemaTests.fs" />
     <Compile Include="LibraryDeletionTransactionTests.fs" />
