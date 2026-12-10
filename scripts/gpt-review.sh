@@ -238,17 +238,11 @@ else
       "description": "Read-only pull request reviewer",
       "mode": "primary",
       "permissions": [
-        { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "shell", "resource": "*", "effect": "deny" },
-        { "action": "webfetch", "resource": "*", "effect": "deny" },
-        { "action": "websearch", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "skill", "resource": "*", "effect": "deny" },
-        { "action": "question", "resource": "*", "effect": "deny" },
-        { "action": "execute", "resource": "*", "effect": "deny" },
-        { "action": "external_directory", "resource": "*", "effect": "deny" },
-        { "action": "external_directory", "resource": "{env:REVIEW_TREE}/*", "effect": "allow" },
-        { "action": "read", "resource": "{env:REVIEW_TREE}/*", "effect": "allow" }
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "external_directory", "resource": "{env:REVIEW_TREE}/*", "effect": "allow" }
       ]
     }
   }
