@@ -223,23 +223,52 @@ elif [ "$provider" = "codex" ]; then
   cli_label="Codex CLI"
   reviewer_label="GPT"
 else
-  # OpenCode has no read-only sandbox flag; --auto approves the read/grep/glob
-  # permissions the prompt needs, and the prompt itself forbids every mutation.
+  # OpenCode has no read-only sandbox flag, so it runs from this trusted scratch
+  # directory, not the PR checkout: the PR tree is readable data only, its own
+  # config and agents never load, and the agent below denies every edit, shell
+  # command, network call, subagent and read outside the PR tree (so it cannot
+  # reach the reviewer app key).
   opencode_model="${OPENCODE_MODEL:-opencode/muse-ember-1.1-free#high}"
-  if ! (cd "$review_tree" && opencode run --auto --archived --format json \
-      --model "$opencode_model" \
-      "Read $work/prompt.md and follow its instructions exactly. Your final message must be only the review it asks for.") \
+  cat >"$work/opencode.jsonc" <<'EOF'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "reviewer",
+  "agents": {
+    "reviewer": {
+      "description": "Read-only pull request reviewer",
+      "mode": "primary",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "webfetch", "resource": "*", "effect": "deny" },
+        { "action": "websearch", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "skill", "resource": "*", "effect": "deny" },
+        { "action": "question", "resource": "*", "effect": "deny" },
+        { "action": "execute", "resource": "*", "effect": "deny" },
+        { "action": "external_directory", "resource": "*", "effect": "deny" },
+        { "action": "external_directory", "resource": "{env:REVIEW_TREE}/*", "effect": "allow" },
+        { "action": "read", "resource": "{env:REVIEW_TREE}/*", "effect": "allow" }
+      ]
+    }
+  }
+}
+EOF
+  if ! (cd "$work" && REVIEW_TREE="$review_tree" opencode run --archived --format json \
+      --agent reviewer --model "$opencode_model" \
+      "The PR head checkout is $review_tree; read its files by absolute path. Read $work/prompt.md and follow its instructions exactly. Your final message must be only the review it asks for.") \
       >"$work/opencode.ndjson" 2>"$log"; then
     echo "OpenCode failed; see $log" >&2
     tail -5 "$log" >&2
     exit 1
   fi
-  # Keep only the final assistant message's text parts; the rest is session
-  # bookkeeping and tool events.
+  # Keep only the text of the last assistant message; the rest is session
+  # bookkeeping and tool events. Text parts are grouped by message rather than
+  # assumed consecutive, so interleaved tool events cannot split the answer.
   if ! python3 - "$work/opencode.ndjson" "$work/review.md" <<'PY' 2>>"$log"; then
 import json, sys
-texts = []
-last_message = None
+messages = {}
+order = []
 with open(sys.argv[1], encoding="utf-8") as events:
     for line in events:
         line = line.strip()
@@ -252,15 +281,21 @@ with open(sys.argv[1], encoding="utf-8") as events:
         part = event.get("part") or {}
         if event.get("type") != "text" or not part.get("text"):
             continue
-        message_id = part.get("messageID")
-        if message_id != last_message:
-            texts.append("")
-            last_message = message_id
-        texts[-1] += part["text"]
-if not texts or not texts[-1].strip():
+        message_id = part.get("messageID") or ""
+        if message_id not in messages:
+            messages[message_id] = []
+            order.append(message_id)
+        messages[message_id].append(part["text"])
+text = ""
+for message_id in reversed(order):
+    candidate = "".join(messages[message_id]).strip()
+    if candidate:
+        text = candidate
+        break
+if not text:
     sys.exit(1)
 with open(sys.argv[2], "w", encoding="utf-8") as out:
-    out.write(texts[-1].rstrip() + "\n")
+    out.write(text + "\n")
 PY
     echo "OpenCode did not return a successful review; see $log" >&2
     tail -5 "$log" >&2
