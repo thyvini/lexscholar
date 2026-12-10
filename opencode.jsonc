@@ -17,7 +17,7 @@
     { "action": "codecks_get_context", "resource": "*", "effect": "allow" },
     { "action": "codecks_get_card", "resource": "*", "effect": "allow" },
     { "action": "codecks_search_cards", "resource": "*", "effect": "allow" },
-    { "action": "subagent", "resource": "*", "effect": "deny" },
+    { "action": "subagent", "resource": "*", "effect": "allow" },
     { "action": "external_directory", "resource": "*", "effect": "ask" },
     { "action": "external_directory", "resource": "/tmp/opencode/*", "effect": "allow" },
     { "action": "external_directory", "resource": "$HOME/.local/share/opencode/worktree/*", "effect": "allow" },
