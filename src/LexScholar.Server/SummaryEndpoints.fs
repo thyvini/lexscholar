@@ -155,14 +155,19 @@ let private parseSelectedPages (root: JsonElement) : PageSelectionInput =
                     pages.Add number
                 else
                     formatError <- true
-        // Only the JSON shape is checked here. Range, count and emptiness are
-        // semantic checks that wait for `PageSelection.validate`, after the
-        // running-job, provider and association checks, so an existing summary
-        // or an unknown association still answers before a selection error does.
+        // The contract checks the JSON shape, emptiness and the unique-page
+        // count here, before the running-job, provider and association checks
+        // (step 2); only the range against `document.PageCount` waits for
+        // `PageSelection.validate` (step 4). Deduplication happens there.
+        let raw = Seq.toList pages
         if formatError then
             PageSelectionInput.Invalid "invalid_selection_format"
+        elif raw.IsEmpty then
+            PageSelectionInput.Invalid "empty_selection"
+        elif (raw |> List.distinct).Length > PageSelection.maximumPages then
+            PageSelectionInput.Invalid "too_many_selected_pages"
         else
-            PageSelectionInput.Valid (Seq.toList pages)
+            PageSelectionInput.Valid raw
 
 let private parseBody (root: JsonElement) : Body =
     let confirmSend =

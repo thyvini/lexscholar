@@ -57,3 +57,15 @@ Verdicts on the findings:
   hosted-service drain would be cleaner, but it is outside this task and the
   deadlock/fault surface is negligible here. Revisit if the indexer ever gains
   a synchronous shutdown dependency.
+
+## Review round 2 (PR #266, `gpt-review · muse-ember-1.1-free`)
+
+- **P1 (must fix)** — round 1 over-corrected: emptiness and the 100-unique-page
+  cap are structural checks the contract places at step 2, before the
+  job/provider/association checks, while only the range against
+  `document.PageCount` belongs at step 4. Parsing now rejects `[]`
+  (`empty_selection`) and more than 100 distinct pages
+  (`too_many_selected_pages`) itself and defers just the range. Assertions 5b
+  cover both on a document with a saved summary, and 5c keeps the step-4
+  assertion for `[0]`. Sensitivity: with the round-1 parse, 5b returns 200 and
+  fails; with the original parse, 5c returns 400 and fails.

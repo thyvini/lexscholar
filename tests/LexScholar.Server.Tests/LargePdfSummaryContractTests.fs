@@ -147,9 +147,25 @@ let ``>100-page summary enforces selectedPages validation, keeps bare POST at 42
         Assert.Equal(1, summaryEl.GetProperty("omittedPoints").GetInt32())
         Assert.Equal(2, points.Length)
 
-        // 5b. An existing summary answers before the selection is validated: the
-        // contract checks the running/finished job (step 3) before the page range
-        // (step 4), so an out-of-range selection here is not a 400.
+        // 5b. Structural selection checks run before the job/provider checks
+        // (step 2), so an empty array or more than 100 unique pages is a 400
+        // even with a saved summary.
+        let emptyStatus, emptyBody = sendJson harness summaryPath """{"selectedPages":[]}"""
+        Assert.Equal(HttpStatusCode.BadRequest, emptyStatus)
+        use emptyDoc = JsonDocument.Parse(emptyBody)
+        Assert.Equal("empty_selection", emptyDoc.RootElement.GetProperty("reason").GetString())
+
+        let tooManyStatus, tooManyBody =
+            sendJson
+                harness
+                summaryPath
+                (sprintf "{\"selectedPages\":[%s]}" (String.concat "," [ for page in 1 .. 101 -> string page ]))
+        Assert.Equal(HttpStatusCode.BadRequest, tooManyStatus)
+        use tooManyDoc = JsonDocument.Parse(tooManyBody)
+        Assert.Equal("too_many_selected_pages", tooManyDoc.RootElement.GetProperty("reason").GetString())
+
+        // 5c. The page range is checked after the existing-summary check (step 4),
+        // so an out-of-range selection here is not a 400.
         let existingStatus, _ = sendJson harness summaryPath """{"selectedPages":[0]}"""
         Assert.Equal(HttpStatusCode.OK, existingStatus)
 
