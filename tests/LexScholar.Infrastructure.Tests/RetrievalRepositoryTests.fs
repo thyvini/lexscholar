@@ -94,12 +94,30 @@ let ``RetrievalRepository indexes pages, ranks Portuguese FTS5 hits with snippet
     Assert.Equal(3, hit.PageCount)
     Assert.Equal(1, hit.PageNumber)
     Assert.True(hit.Snippet |> List.exists (fun seg -> seg.IsMatch), "Expected at least one matched snippet segment")
+    let snippetText = hit.Snippet |> List.map _.Text |> String.concat ""
+    Assert.Contains("Constituição", snippetText)
+    Assert.Contains("danos morais", snippetText)
+    Assert.True(
+        hit.Snippet |> List.exists (fun seg -> seg.IsMatch && seg.Text.StartsWith "Constitui"),
+        "Expected the matched term to be its own matched segment")
+    Assert.All(
+        hit.Snippet,
+        fun seg ->
+            Assert.False(
+                seg.Text.Contains '\u001E' || seg.Text.Contains '\u001F',
+                "Snippet markers must never leak into segment text"))
     Assert.Equal(2, pageA.Coverage.TotalDocuments)
     Assert.Equal(2, pageA.Coverage.IndexedDocuments)
     Assert.Equal(0, pageA.Coverage.PendingDocuments)
     Assert.Equal(3, pageA.Coverage.UnreadablePages)
     Assert.Equal(2, pageA.Coverage.DocumentsWithUnreadablePages)
     Assert.Equal(1, pageA.Coverage.FullyUnreadableDocuments)
+
+    // Document scope restricts the same search to a single document
+    let pageDoc = RetrievalRepository.search directory.Path (RetrievalScope.Document docA) (parseQuery "constituicao") 20 0
+    Assert.Equal(1, pageDoc.TotalHits)
+    Assert.Equal(docA, pageDoc.Hits.Head.DocumentId)
+    Assert.Equal(1, pageDoc.Hits.Head.PageNumber)
 
     // Library scope finds both docA page 1 and docB page 1 for "constituicao"
     let pageLib = RetrievalRepository.search directory.Path RetrievalScope.Library (parseQuery "constituicao") 20 0
@@ -181,3 +199,64 @@ let ``RetrievalRepository excludes pending deletions from search, coverage, inde
     RetrievalRepository.saveIndexedPages coordination directory.Path docDelete
         [ { Number = 1; Text = "Não deve reaparecer." } ]
     Assert.Equal(1, (RetrievalRepository.search directory.Path RetrievalScope.Library (parseQuery "jurisprudencia") 20 0).TotalHits)
+
+[<Fact; Trait("Task", "T004")>]
+let ``RetrievalRepository orders hits by BM25 rank across pages of one document`` () =
+    use directory = new TemporaryDirectory()
+    WorkspaceDb.initialize directory.Path
+    let coordination = LibraryCoordination()
+
+    let project = addProject directory.Path "Projeto Ranking"
+    let doc = addDocument directory.Path "ranking.pdf" 3
+    associate directory.Path project doc
+
+    RetrievalRepository.saveIndexedPages coordination directory.Path doc
+        [ { Number = 1; Text = "Licitação." }
+          { Number = 2; Text = "Licitação licitação licitação. Licitação." }
+          { Number = 3; Text = "Licitação licitação." } ]
+
+    let page = RetrievalRepository.search directory.Path (RetrievalScope.Document doc) (parseQuery "licitacao") 20 0
+    Assert.Equal(3, page.TotalHits)
+    // Higher term frequency relative to page length ranks first; equal scores
+    // fall back to DocumentId then PageNumber, so the order is deterministic.
+    Assert.Equal<int list>([ 2; 3; 1 ], page.Hits |> List.map _.PageNumber)
+
+[<Fact; Trait("Task", "T004")>]
+let ``RetrievalRepository markPending clears searchable pages and a reindex replaces them`` () =
+    use directory = new TemporaryDirectory()
+    WorkspaceDb.initialize directory.Path
+    let coordination = LibraryCoordination()
+
+    let project = addProject directory.Path "Projeto Reindexar"
+    let doc = addDocument directory.Path "reindexar.pdf" 2
+    associate directory.Path project doc
+
+    RetrievalRepository.saveIndexedPages coordination directory.Path doc
+        [ { Number = 1; Text = "Contrato antigo." }
+          { Number = 2; Text = "Cláusula antigo." } ]
+    Assert.Equal(2, (RetrievalRepository.search directory.Path RetrievalScope.Library (parseQuery "antigo") 20 0).TotalHits)
+
+    RetrievalRepository.markPending coordination directory.Path doc
+
+    // Pending means no searchable pages, no grounding text, and backfill sees it.
+    match RetrievalRepository.getDocumentIndex directory.Path doc with
+    | Some info ->
+        Assert.Equal(IndexStatus.Pending, info.Status)
+        Assert.Equal(0, info.IndexedPages)
+        Assert.True(info.UpdatedUtc.IsSome)
+    | None -> Assert.Fail "Expected pending doc info"
+    Assert.Equal(0, (RetrievalRepository.search directory.Path RetrievalScope.Library (parseQuery "antigo") 20 0).TotalHits)
+    Assert.Empty(RetrievalRepository.getPageTexts directory.Path [ (doc, 1) ])
+    Assert.Contains(doc, RetrievalRepository.listPendingOrMissing directory.Path)
+
+    // Reindexing replaces the pages in place (ExecuteDelete plus FTS triggers).
+    RetrievalRepository.saveIndexedPages coordination directory.Path doc
+        [ { Number = 1; Text = "Contrato novo." }
+          { Number = 2; Text = "Cláusula novo." } ]
+    Assert.Equal(0, (RetrievalRepository.search directory.Path RetrievalScope.Library (parseQuery "antigo") 20 0).TotalHits)
+    Assert.Equal(2, (RetrievalRepository.search directory.Path RetrievalScope.Library (parseQuery "novo") 20 0).TotalHits)
+    match RetrievalRepository.getDocumentIndex directory.Path doc with
+    | Some info ->
+        Assert.Equal(IndexStatus.Indexed, info.Status)
+        Assert.Equal(2, info.IndexedPages)
+    | None -> Assert.Fail "Expected indexed doc info"
