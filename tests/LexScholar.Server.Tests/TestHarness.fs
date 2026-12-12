@@ -50,7 +50,7 @@ type TestHarness private (workspace: TemporaryWorkspace, ownsWorkspace: bool, ap
     member _.App = app
     member _.Client = client
 
-    static member Start(?settings: (string * string) list, ?serveClient: bool, ?configure: WebApplication -> unit, ?environment: string, ?workspace: TemporaryWorkspace, ?summaryHandler: HttpMessageHandler, ?googleHandler: HttpMessageHandler, ?summaryExtraction: SummaryEndpoints.PageExtraction, ?deletionRecovery: LexScholar.Infrastructure.LibraryDeletionRecovery.StartupForTests) =
+    static member Start(?settings: (string * string) list, ?serveClient: bool, ?configure: WebApplication -> unit, ?environment: string, ?workspace: TemporaryWorkspace, ?summaryHandler: HttpMessageHandler, ?googleHandler: HttpMessageHandler, ?summaryExtraction: SummaryEndpoints.PageExtraction, ?indexExtraction: RetrievalEndpoints.IndexExtraction, ?deletionRecovery: LexScholar.Infrastructure.LibraryDeletionRecovery.StartupForTests) =
         let ownsWorkspace = Option.isNone workspace
         let workspace = match workspace with Some shared -> shared | None -> TemporaryWorkspace.Create()
         let mutable app: WebApplication option = None
@@ -61,6 +61,7 @@ type TestHarness private (workspace: TemporaryWorkspace, ownsWorkspace: bool, ap
             summaryHandler |> Option.iter (fun handler -> builder.Services.AddSingleton<HttpMessageHandler>(handler) |> ignore)
             googleHandler |> Option.iter (fun handler -> builder.Services.AddSingleton<GoogleDocsEndpoints.GoogleHttpHandler>(GoogleDocsEndpoints.GoogleHttpHandler(handler)) |> ignore)
             summaryExtraction |> Option.iter (fun extraction -> builder.Services.AddSingleton<SummaryEndpoints.PageExtraction>(extraction) |> ignore)
+            indexExtraction |> Option.iter (fun extraction -> builder.Services.AddSingleton<RetrievalEndpoints.IndexExtraction>(extraction) |> ignore)
             environment |> Option.iter (fun name -> builder.Environment.EnvironmentName <- name)
             if defaultArg serveClient false then
                 builder.WebHost.UseStaticWebAssets() |> ignore
@@ -129,6 +130,16 @@ module SummaryJobsAccess =
               ApiKey = None
               Confirmed = false }
         LexScholar.Infrastructure.SummaryProviderStore.save root config
+
+/// Reaches the host's local retrieval background indexer from tests without polling.
+module RetrievalIndexerAccess =
+    let waitForIdle (app: WebApplication) : System.Threading.Tasks.Task =
+        let indexer = (app :> IApplicationBuilder).Properties["LexScholar.RetrievalIndexer"] :?> RetrievalIndexer
+        indexer.WaitForIdle()
+
+    let waitForDocument (app: WebApplication) (documentId: Guid) : System.Threading.Tasks.Task =
+        let indexer = (app :> IApplicationBuilder).Properties["LexScholar.RetrievalIndexer"] :?> RetrievalIndexer
+        indexer.WaitForDocument(documentId)
 
 /// Shared HTTP/log helpers for server contract and race tests.
 module ServerTestHelpers =
