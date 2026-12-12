@@ -58,3 +58,21 @@ GREEN after the fixes:
 `Aprovado! total: 10, falhou: 0, ignorados: 0`
 (`--filter-trait 'Task=T004'`). This machine has no `Microsoft.AspNetCore.App`
 shared framework, so the full suite stays on CI.
+
+## Review round 2 (PR #262, after the round-1 fixes)
+
+Second review: `VERDICT: approve`, `COVERAGE: complete`, three P2 findings.
+
+- **`saveIndexedPages` does not compare the list with `LibraryDocuments.PageCount`**:
+  accepted risk. The only producer, `PdfText.readAll`, enumerates every physical
+  page `1..NumberOfPages` or throws (the indexer then marks the document
+  failed), so a short list is not reachable; a second producer would have to
+  enforce the invariant.
+- **`readSelected` maps every `PageSelection` error to `DocumentUnavailable`**:
+  accepted risk, as in round 1: callers validate the selection before calling.
+- **`getScopeCoverage`/`getDocumentIndex` ignore `IndexVersion` while
+  `listPendingOrMissing` treats an older version as pending**: explicitly
+  deferred. The schema enforces `IndexVersion >= 1` and
+  `currentIndexVersion = 1`, so no stale version is representable yet. Bumping
+  the version (F011) must update coverage and the document status in the same
+  change; adding the comparison now would be unreachable code.
