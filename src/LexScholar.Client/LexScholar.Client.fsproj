@@ -10,7 +10,9 @@
     <Compile Include="SummaryProvider.fs" />
     <Compile Include="SummaryStatus.fs" />
     <Compile Include="GoogleDocs.fs" />
+    <Compile Include="Retrieval.fs" />
     <Compile Include="FailureTexts.fs" />
+    <Compile Include="RetrievalView.fs" />
     <Compile Include="App.fs" />
     <Compile Include="Program.fs" />
     <ProjectReference Include="../LexScholar.Domain/LexScholar.Domain.fsproj" />

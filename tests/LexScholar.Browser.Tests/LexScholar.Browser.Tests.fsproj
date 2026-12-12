@@ -31,6 +31,7 @@
     <Compile Include="MissingFileJourneyTests.fs" />
     <Compile Include="SummaryProviderStateTests.fs" />
     <Compile Include="GoogleDocsStateTests.fs" />
+    <Compile Include="RetrievalStateTests.fs" />
     <Compile Include="SummaryProviderJourneyTests.fs" />
     <Compile Include="GoogleDocsJourneyTests.fs" />
     <Compile Include="SummaryStatusStateTests.fs" />
