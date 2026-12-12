@@ -16,13 +16,15 @@ open Xunit
 
 /// Generates a lightweight 120-page PDF in memory where page 115 is image-only (no text layer)
 /// and pages 105, 110, 118 have rich searchable text exceeding the 200-char readability floor.
-let private buildLargePdf (pageCount: int) (blankPages: Set<int>) : byte[] =
+let private buildLargePdfWith (pageCount: int) (blankPages: Set<int>) (shortPages: Set<int>) : byte[] =
     let builder = new PdfDocumentBuilder()
     let font = builder.AddStandard14Font(Standard14Font.Helvetica)
     for pageNumber in 1 .. pageCount do
         let page = builder.AddPage(595.0, 842.0)
         if blankPages.Contains pageNumber then
             page.DrawRectangle(PdfPoint(50.0, 50.0), 495.0, 742.0, 1.0) |> ignore
+        elif shortPages.Contains pageNumber then
+            page.AddText("Curto.", 11.0, PdfPoint(50.0, 780.0), font) |> ignore
         else
             let line1 = $"Physical section {pageNumber}: constitutional analysis of administrative contracts and legal responsibility."
             let line2 = $"Detailed jurisprudential discussion on page {pageNumber} covering proportionality, due process, and evidence."
@@ -31,6 +33,9 @@ let private buildLargePdf (pageCount: int) (blankPages: Set<int>) : byte[] =
             page.AddText(line2, 11.0, PdfPoint(50.0, 760.0), font) |> ignore
             page.AddText(line3, 11.0, PdfPoint(50.0, 740.0), font) |> ignore
     builder.Build()
+
+let private buildLargePdf (pageCount: int) (blankPages: Set<int>) : byte[] =
+    buildLargePdfWith pageCount blankPages Set.empty
 
 let private uploadPdf (harness: TestHarness) (fileName: string) (bytes: byte[]) : Guid =
     use form = new MultipartFormDataContent()
@@ -68,7 +73,7 @@ let ``>100-page summary enforces selectedPages validation, keeps bare POST at 42
         SummaryJobsAccess.seedUnconfirmedProvider harness.Root
 
         let projectId = createProject harness "Pesquisa Extensa"
-        let pdfBytes = buildLargePdf 120 (Set.singleton 115)
+        let pdfBytes = buildLargePdfWith 120 (Set.singleton 115) (Set.singleton 116)
         let docId = uploadPdf harness "tratado-120p.pdf" pdfBytes
         associate harness projectId docId
         let summaryPath = $"/api/projects/{projectId:D}/documents/{docId:D}/summary"
@@ -104,6 +109,13 @@ let ``>100-page summary enforces selectedPages validation, keeps bare POST at 42
         Assert.Equal("no_text", noTextDoc.RootElement.GetProperty("code").GetString())
         Assert.Empty(fake.Requests)
 
+        // 3b. Selecting only a page with too little text returns 422 not_enough_text
+        let shortStatus, shortBody = sendJson harness summaryPath """{"selectedPages":[116]}"""
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, shortStatus)
+        use shortDoc = JsonDocument.Parse(shortBody)
+        Assert.Equal("not_enough_text", shortDoc.RootElement.GetProperty("code").GetString())
+        Assert.Empty(fake.Requests)
+
         // 4. Unconfirmed cloud provider returns 409 confirmation_required with selectedPageCount = 3 (readable subset of [105, 110, 115, 118])
         let confirmStatus, confirmBody = sendJson harness summaryPath """{"selectedPages":[118, 105, 115, 110, 105]}"""
         Assert.Equal(HttpStatusCode.Conflict, confirmStatus)
@@ -134,6 +146,28 @@ let ``>100-page summary enforces selectedPages validation, keeps bare POST at 42
         Assert.Equal<int list>([ 115 ], unreadable)
         Assert.Equal(1, summaryEl.GetProperty("omittedPoints").GetInt32())
         Assert.Equal(2, points.Length)
+
+        // 5b. Structural selection checks run before the job/provider checks
+        // (step 2), so an empty array or more than 100 unique pages is a 400
+        // even with a saved summary.
+        let emptyStatus, emptyBody = sendJson harness summaryPath """{"selectedPages":[]}"""
+        Assert.Equal(HttpStatusCode.BadRequest, emptyStatus)
+        use emptyDoc = JsonDocument.Parse(emptyBody)
+        Assert.Equal("empty_selection", emptyDoc.RootElement.GetProperty("reason").GetString())
+
+        let tooManyStatus, tooManyBody =
+            sendJson
+                harness
+                summaryPath
+                (sprintf "{\"selectedPages\":[%s]}" (String.concat "," [ for page in 1 .. 101 -> string page ]))
+        Assert.Equal(HttpStatusCode.BadRequest, tooManyStatus)
+        use tooManyDoc = JsonDocument.Parse(tooManyBody)
+        Assert.Equal("too_many_selected_pages", tooManyDoc.RootElement.GetProperty("reason").GetString())
+
+        // 5c. The page range is checked after the existing-summary check (step 4),
+        // so an out-of-range selection here is not a 400.
+        let existingStatus, _ = sendJson harness summaryPath """{"selectedPages":[0]}"""
+        Assert.Equal(HttpStatusCode.OK, existingStatus)
 
         // 6. Regeneration on cloud requires fresh confirmation (409 with selectedPageCount = 2) and updates saved summary on confirm
         let regenConfirmStatus, regenConfirmBody =
