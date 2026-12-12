@@ -155,20 +155,14 @@ let private parseSelectedPages (root: JsonElement) : PageSelectionInput =
                     pages.Add number
                 else
                     formatError <- true
+        // Only the JSON shape is checked here. Range, count and emptiness are
+        // semantic checks that wait for `PageSelection.validate`, after the
+        // running-job, provider and association checks, so an existing summary
+        // or an unknown association still answers before a selection error does.
         if formatError then
             PageSelectionInput.Invalid "invalid_selection_format"
-        elif pages.Count = 0 then
-            PageSelectionInput.Invalid "empty_selection"
         else
-            let rawList = Seq.toList pages
-            if rawList |> List.exists (fun p -> p < 1) then
-                PageSelectionInput.Invalid "page_out_of_range"
-            else
-                let unique = rawList |> List.distinct |> List.sort
-                if unique.Length > PageSelection.maximumPages then
-                    PageSelectionInput.Invalid "too_many_selected_pages"
-                else
-                    PageSelectionInput.Valid unique
+            PageSelectionInput.Valid (Seq.toList pages)
 
 let private parseBody (root: JsonElement) : Body =
     let confirmSend =
