@@ -166,11 +166,12 @@ let ``retrieval endpoints return exact ProblemDetails codes, enforce CSRF/Origin
         use missingDocJson = JsonDocument.Parse(missingDocResp.Content.ReadAsStringAsync().GetAwaiter().GetResult())
         Assert.Equal("document_not_found", missingDocJson.RootElement.GetProperty("code").GetString())
 
-        // POST /api/retrieval/reindex without CSRF token -> 400 rejected by antiforgery
+        // POST /api/retrieval/reindex without CSRF token -> 403, matching every
+        // other unsafe endpoint (see HostSecurityTests / GoogleDocsContractTests).
         use noCsrfReq = new HttpRequestMessage(HttpMethod.Post, "/api/retrieval/reindex", Content = new StringContent("{}", Encoding.UTF8, "application/json"))
         noCsrfReq.Headers.TryAddWithoutValidation("Origin", harness.Client.BaseAddress.GetLeftPart(UriPartial.Authority)) |> ignore
         use noCsrfResp = harness.Client.SendAsync(noCsrfReq).GetAwaiter().GetResult()
-        Assert.Equal(HttpStatusCode.BadRequest, noCsrfResp.StatusCode)
+        Assert.Equal(HttpStatusCode.Forbidden, noCsrfResp.StatusCode)
 
         // POST /api/retrieval/reindex with >4 KiB body -> 400 invalid_request
         let hugeBody = "{\"pad\":\"" + String('a', 4100) + "\"}"

@@ -67,6 +67,9 @@ let markPending (coordination: LibraryCoordination) (dataDirectory: string) (doc
         use transaction = db.Database.BeginTransaction()
         let docExists = db.Set<LibraryDocumentRow>().AsNoTracking().Any(fun row -> row.Id = documentId)
         if docExists && not (isPendingDb db documentId) then
+            // A pending document has no searchable pages: drop the previous index
+            // so search and F011 grounding can never serve stale text.
+            db.Set<DocumentPageRow>().Where(fun row -> row.DocumentId = documentId).ExecuteDelete() |> ignore
             let now = DateTimeOffset.UtcNow
             let existing = db.Set<DocumentIndexStateRow>().Find(documentId)
             if isNull (box existing) then

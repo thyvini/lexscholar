@@ -63,7 +63,7 @@ let ``>100-page summary enforces selectedPages validation, keeps bare POST at 42
             """{"points":[{"text":"Análise constitucional das páginas selecionadas.","pages":[105,110]},{"text":"Citação alucinada fora da seleção.","pages":[1]},{"text":"Discussão probatória final.","pages":[118]}]}"""
         let answerV2 =
             """{"points":[{"text":"Resumo regenerado com foco revisado.","pages":[105,118]}]}"""
-        let fake = new FakeChatService(fun call -> if call = 0 then ChatScript.Reply answerV1 else ChatScript.Reply answerV2)
+        let fake = new FakeChatService(fun call -> if call = 1 then ChatScript.Reply answerV1 else ChatScript.Reply answerV2)
         use harness = TestHarness.Start(summaryHandler = fake)
         SummaryJobsAccess.seedUnconfirmedProvider harness.Root
 
