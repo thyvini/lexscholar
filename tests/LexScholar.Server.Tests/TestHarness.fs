@@ -50,7 +50,7 @@ type TestHarness private (workspace: TemporaryWorkspace, ownsWorkspace: bool, ap
     member _.App = app
     member _.Client = client
 
-    static member Start(?settings: (string * string) list, ?serveClient: bool, ?configure: WebApplication -> unit, ?environment: string, ?workspace: TemporaryWorkspace, ?summaryHandler: HttpMessageHandler, ?googleHandler: HttpMessageHandler, ?summaryExtraction: SummaryEndpoints.PageExtraction, ?indexExtraction: RetrievalEndpoints.IndexExtraction, ?deletionRecovery: LexScholar.Infrastructure.LibraryDeletionRecovery.StartupForTests) =
+    static member Start(?settings: (string * string) list, ?serveClient: bool, ?configure: WebApplication -> unit, ?configureBuilder: WebApplicationBuilder -> unit, ?environment: string, ?workspace: TemporaryWorkspace, ?summaryHandler: HttpMessageHandler, ?googleHandler: HttpMessageHandler, ?summaryExtraction: SummaryEndpoints.PageExtraction, ?indexExtraction: RetrievalEndpoints.IndexExtraction, ?deletionRecovery: LexScholar.Infrastructure.LibraryDeletionRecovery.StartupForTests) =
         let ownsWorkspace = Option.isNone workspace
         let workspace = match workspace with Some shared -> shared | None -> TemporaryWorkspace.Create()
         let mutable app: WebApplication option = None
@@ -65,6 +65,9 @@ type TestHarness private (workspace: TemporaryWorkspace, ownsWorkspace: bool, ap
             environment |> Option.iter (fun name -> builder.Environment.EnvironmentName <- name)
             if defaultArg serveClient false then
                 builder.WebHost.UseStaticWebAssets() |> ignore
+            // Runs before Program.create so builder.Logging providers are active when
+            // Program.resolve/create captures loggers (e.g. LexScholar.RetrievalIndexer).
+            configureBuilder |> Option.iter (fun setup -> setup builder)
             let host =
                 match Program.create builder (defaultArg serveClient false) with
                 | Ok host -> host

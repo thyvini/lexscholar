@@ -94,10 +94,29 @@ let ``startup backfill indexes pre-existing unindexed PDFs without blocking star
         | Ok _ -> ()
         | Error err -> failwithf "Admit failed: %A" err
 
+        let entered = TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        let heldExtraction =
+            RetrievalEndpoints.IndexExtraction(fun dir docId ct ->
+                task {
+                    entered.TrySetResult() |> ignore
+                    let! _ = Task.WhenAny(release.Task, Task.Delay(Timeout.Infinite, ct))
+                    ct.ThrowIfCancellationRequested()
+                    return! PdfText.extractAllPages dir docId ct
+                })
+
         use harness =
             TestHarness.Start(
                 workspace = workspace,
+                indexExtraction = heldExtraction,
                 deletionRecovery = LibraryDeletionRecovery.StartupForTests(fun _ -> ()))
+
+        // StartAsync returned while backfill extraction is still held open: startup is not blocked by indexing.
+        Assert.False(release.Task.IsCompleted)
+        do! entered.Task.WaitAsync(TimeSpan.FromSeconds(10.0))
+        Assert.False(release.Task.IsCompleted)
+        release.TrySetResult() |> ignore
 
         do! RetrievalIndexerAccess.waitForIdle harness.App
 
@@ -112,6 +131,16 @@ let ``startup backfill indexes pre-existing unindexed PDFs without blocking star
         // Pending-deletion document was skipped by backfill and returns 404 on index lookup
         use skipResp = harness.Client.GetAsync($"/api/documents/{pendingDelId:D}/index").GetAwaiter().GetResult()
         Assert.Equal(HttpStatusCode.NotFound, skipResp.StatusCode)
+
+        // Direct SQLite proof: no index state or page rows were created for the pending-deletion document.
+        use conn = new SqliteConnection(WorkspaceDb.connectionString harness.Root)
+        conn.Open()
+        let countPending (sql: string) =
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <- sql
+            Convert.ToInt64(cmd.ExecuteScalar())
+        Assert.Equal(0L, countPending $"SELECT count(*) FROM DocumentIndexStates WHERE DocumentId = '{pendingDelId:D}'")
+        Assert.Equal(0L, countPending $"SELECT count(*) FROM DocumentPages WHERE DocumentId = '{pendingDelId:D}'")
     }
 
 [<Fact; Trait("Task", "T011")>]
@@ -121,17 +150,36 @@ let ``deleting a PDF mid-indexing fences the indexer, cascades FTS5 cleanly, and
         let release = TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
         let mutable cancelled = false
 
+        let mutable holdSlow = false
+
         let slowExtraction =
-            RetrievalEndpoints.IndexExtraction(fun _dir _docId ct ->
+            RetrievalEndpoints.IndexExtraction(fun dir docId ct ->
                 task {
-                    entered.TrySetResult() |> ignore
-                    use _reg = ct.Register(fun () -> cancelled <- true)
-                    let! _ = Task.WhenAny(release.Task, Task.Delay(Timeout.Infinite, ct))
-                    ct.ThrowIfCancellationRequested()
-                    return Ok [ { Number = 1; Text = "Texto que nunca deve ser gravado apos exclusao." } ]
+                    if holdSlow then
+                        entered.TrySetResult() |> ignore
+                        use _reg = ct.Register(fun () -> cancelled <- true)
+                        let! _ = Task.WhenAny(release.Task, Task.Delay(Timeout.Infinite, ct))
+                        ct.ThrowIfCancellationRequested()
+                        return Ok [ { Number = 1; Text = "Texto que nunca deve ser gravado apos exclusao." } ]
+                    else
+                        return! PdfText.extractAllPages dir docId ct
                 })
 
         use harness = TestHarness.Start(indexExtraction = slowExtraction)
+
+        // Pre-indexed document: real extraction, fully indexed, with an FTS row before deletion.
+        let preId = uploadPdf harness "pre-cascata.pdf" (makePdf [ "precascatafts conteudo pre indexado unico." ])
+        do! RetrievalIndexerAccess.waitForIdle harness.App
+
+        let ftsCountBefore =
+            use preConn = new SqliteConnection(WorkspaceDb.connectionString harness.Root)
+            preConn.Open()
+            use preCmd = preConn.CreateCommand()
+            preCmd.CommandText <- "SELECT count(*) FROM DocumentPagesFts WHERE DocumentPagesFts MATCH '\"precascatafts\"'"
+            Convert.ToInt64(preCmd.ExecuteScalar())
+        Assert.True(ftsCountBefore > 0L, $"Expected FTS rows for pre-indexed document before deletion, got {ftsCountBefore}")
+
+        holdSlow <- true
         let docId = uploadPdf harness "corrida-exclusao.pdf" (makePdf [ "Conteudo inicial" ])
 
         // Wait deterministically until background indexing enters extraction
@@ -139,7 +187,7 @@ let ``deleting a PDF mid-indexing fences the indexer, cascades FTS5 cleanly, and
 
         // Confirm permanent library deletion while extraction is actively running
         let previewStatus, previewText =
-            sendJson harness "/api/library/deletions/preview" (JsonSerializer.Serialize({| documentIds = [ docId.ToString("D") ] |}))
+            sendJson harness "/api/library/deletions/preview" (JsonSerializer.Serialize({| documentIds = [ docId.ToString("D"); preId.ToString("D") ] |}))
         Assert.Equal(HttpStatusCode.OK, previewStatus)
         use previewDoc = JsonDocument.Parse(previewText)
         let revision = previewDoc.RootElement.GetProperty("revision").GetString()
@@ -149,7 +197,7 @@ let ``deleting a PDF mid-indexing fences the indexer, cascades FTS5 cleanly, and
             sendJson
                 harness
                 "/api/library/deletions"
-                (JsonSerializer.Serialize({| operationId = opId.ToString("D"); revision = revision; documentIds = [ docId.ToString("D") ] |}))
+                (JsonSerializer.Serialize({| operationId = opId.ToString("D"); revision = revision; documentIds = [ docId.ToString("D"); preId.ToString("D") ] |}))
         Assert.Equal(HttpStatusCode.Accepted, delStatus)
 
         let operations =
@@ -169,6 +217,10 @@ let ``deleting a PDF mid-indexing fences the indexer, cascades FTS5 cleanly, and
             Convert.ToInt64(cmd.ExecuteScalar())
         Assert.Equal(0L, count $"SELECT count(*) FROM DocumentIndexStates WHERE DocumentId = '{docId:D}'")
         Assert.Equal(0L, count $"SELECT count(*) FROM DocumentPages WHERE DocumentId = '{docId:D}'")
+        Assert.Equal(0L, count $"SELECT count(*) FROM DocumentIndexStates WHERE DocumentId = '{preId:D}'")
+        Assert.Equal(0L, count $"SELECT count(*) FROM DocumentPages WHERE DocumentId = '{preId:D}'")
+        // FTS5 cascade: the pre-indexed document's token no longer matches any FTS row.
+        Assert.Equal(0L, count "SELECT count(*) FROM DocumentPagesFts WHERE DocumentPagesFts MATCH '\"precascatafts\"'")
         use checkCmd = conn.CreateCommand()
         checkCmd.CommandText <- "INSERT INTO DocumentPagesFts(DocumentPagesFts) VALUES('integrity-check')"
         checkCmd.ExecuteNonQuery() |> ignore
@@ -177,6 +229,11 @@ let ``deleting a PDF mid-indexing fences the indexer, cascades FTS5 cleanly, and
         Assert.Equal(HttpStatusCode.OK, searchResp.StatusCode)
         use searchDoc = JsonDocument.Parse(searchResp.Content.ReadAsStringAsync().GetAwaiter().GetResult())
         Assert.Equal(0, searchDoc.RootElement.GetProperty("totalHits").GetInt32())
+
+        use preSearchResp = harness.Client.GetAsync("/api/retrieval/search?q=precascatafts").GetAwaiter().GetResult()
+        Assert.Equal(HttpStatusCode.OK, preSearchResp.StatusCode)
+        use preSearchDoc = JsonDocument.Parse(preSearchResp.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+        Assert.Equal(0, preSearchDoc.RootElement.GetProperty("totalHits").GetInt32())
     }
 
 [<Fact; Trait("Task", "T011")>]
@@ -186,9 +243,21 @@ let ``export ZIP excludes derived index dumps, host logs never contain queries o
         let textCanary1 = "CANARIO_TEXTO_DOCUMENTO_ALFA_F008 jurisprudencia tributaria especifica."
         let textCanary2 = "CANARIO_TEXTO_DOCUMENTO_BETA_F008 precedentes constitucionais especificos."
         let logs = new CapturingProvider()
+        let mutable failExtraction = false
+
+        let selectiveExtraction =
+            RetrievalEndpoints.IndexExtraction(fun dir docId ct ->
+                task {
+                    if failExtraction then
+                        return Error IndexExtractionError.ExtractionFailed
+                    else
+                        return! PdfText.extractAllPages dir docId ct
+                })
 
         use harness =
-            TestHarness.Start(configure = fun app -> app.Services.GetRequiredService<ILoggerFactory>().AddProvider(logs))
+            TestHarness.Start(
+                indexExtraction = selectiveExtraction,
+                configureBuilder = fun b -> b.Logging.AddProvider(logs) |> ignore)
 
         let projectId = createProject harness "Projeto Grounding F011"
         let doc1 = uploadPdf harness "alfa.pdf" (makePdf [ textCanary1; "Segunda pagina neutra." ])
@@ -206,6 +275,27 @@ let ``export ZIP excludes derived index dumps, host logs never contain queries o
         use invalidResp = harness.Client.GetAsync($"/api/retrieval/search?q={queryCanary}&limit=999").GetAwaiter().GetResult()
         Assert.Equal(HttpStatusCode.BadRequest, invalidResp.StatusCode)
 
+        // Exercise a real indexing failure path: doc3 fails extraction, so the
+        // RetrievalIndexer emits its warning log (doc id + sanitized code only).
+        failExtraction <- true
+        let failureCanary = "CANARIO_FALHA_EXTRACAO_F008"
+        let doc3 = uploadPdf harness "gamma-falha.pdf" (makePdf [ $"{failureCanary} texto que nao deve ser indexado nem registrado." ])
+        do! RetrievalIndexerAccess.waitForDocument harness.App doc3
+        do! RetrievalIndexerAccess.waitForIdle harness.App
+
+        // Seed a durable partial summary for doc1 so the export must carry its .txt entry.
+        SummaryRepository.save
+            harness.Root
+            { Project = projectId; Document = doc1 }
+            { DocumentId = doc1
+              Points = [ { Text = "Ponto de resumo do documento alfa."; Pages = [ 1 ] } ]
+              PagesCovered = [ 1; 2 ]
+              UnreadablePages = []
+              OmittedPoints = 0
+              GeneratedAt = DateTimeOffset.UtcNow
+              ServiceHost = "local"
+              Model = "hygiene-fixture" }
+
         // 1. Export ZIP contains PDFs and manifest.json with zero duplicated index dumps
         use exportReq = new HttpRequestMessage(HttpMethod.Post, "/api/library/export")
         exportReq.Headers.TryAddWithoutValidation("Origin", harness.Client.BaseAddress.GetLeftPart(UriPartial.Authority)) |> ignore
@@ -215,6 +305,18 @@ let ``export ZIP excludes derived index dumps, host logs never contain queries o
         let! zipBytes = exportResp.Content.ReadAsByteArrayAsync()
         use zipStream = new MemoryStream(zipBytes)
         use archive = new ZipArchive(zipStream, ZipArchiveMode.Read)
+        let entryNames = archive.Entries |> Seq.map _.FullName |> Seq.toList
+        Assert.Contains("manifest.json", entryNames)
+        Assert.Contains($"pdf/{doc1:D}.pdf", entryNames)
+        Assert.Contains($"pdf/{doc2:D}.pdf", entryNames)
+        Assert.Contains($"summaries/{projectId:D}/{doc1:D}.txt", entryNames)
+        Assert.DoesNotContain(entryNames, fun name -> name.Contains("index", StringComparison.OrdinalIgnoreCase))
+        Assert.DoesNotContain(entryNames, fun name -> name.Contains("fts", StringComparison.OrdinalIgnoreCase))
+        Assert.DoesNotContain(entryNames, fun name -> name.Contains("pages", StringComparison.OrdinalIgnoreCase))
+        let summaryEntry = archive.GetEntry($"summaries/{projectId:D}/{doc1:D}.txt")
+        Assert.NotNull(summaryEntry)
+        use summaryReader = new StreamReader(summaryEntry.Open(), Encoding.UTF8)
+        Assert.Contains("Ponto de resumo do documento alfa.", summaryReader.ReadToEnd())
         for entry in archive.Entries do
             Assert.DoesNotContain("index", entry.FullName, StringComparison.OrdinalIgnoreCase)
             Assert.DoesNotContain("fts", entry.FullName, StringComparison.OrdinalIgnoreCase)
@@ -225,8 +327,12 @@ let ``export ZIP excludes derived index dumps, host logs never contain queries o
                 Assert.DoesNotContain("CANARIO_TEXTO_DOCUMENTO_ALFA_F008", content)
                 Assert.DoesNotContain("CANARIO_TEXTO_DOCUMENTO_BETA_F008", content)
 
-        // 2. Host logs contain zero search queries, PDF text, or snippets
-        for canary in [ queryCanary; "CANARIO_TEXTO_DOCUMENTO_ALFA_F008"; "CANARIO_TEXTO_DOCUMENTO_BETA_F008" ] do
+        // 2. Host logs were actually captured (the failed-indexing warning is present)
+        // and contain zero search queries, PDF text, or snippets.
+        Assert.NotEmpty(logs.Lines)
+        Assert.Contains(logs.Lines, fun line -> line.Contains("Local retrieval indexing failed for document", StringComparison.OrdinalIgnoreCase))
+        Assert.Contains(logs.Lines, fun line -> line.Contains(doc3.ToString("D"), StringComparison.OrdinalIgnoreCase))
+        for canary in [ queryCanary; "CANARIO_TEXTO_DOCUMENTO_ALFA_F008"; "CANARIO_TEXTO_DOCUMENTO_BETA_F008"; failureCanary ] do
             Assert.DoesNotContain(logs.Lines, fun line -> line.Contains(canary, StringComparison.OrdinalIgnoreCase))
 
         // 3. F011 grounding port: Retrieval.search + Retrieval.loadPassages across multiple project PDFs
@@ -235,7 +341,23 @@ let ``export ZIP excludes derived index dumps, host logs never contain queries o
         | Error err -> Assert.Fail $"Expected Ok from Retrieval.search, got {err}"
         | Ok page ->
             Assert.Equal(2, page.TotalHits)
+            Assert.Equal(2, page.Coverage.TotalDocuments)
             Assert.Equal(2, page.Coverage.IndexedDocuments)
+            Assert.Equal(0, page.Coverage.PendingDocuments)
+            Assert.Equal(0, page.Coverage.FailedDocuments)
+            // Deterministic ordering: BM25 asc, then document id, then page (the repository ORDER BY).
+            let byRank (a: RetrievedPassage) (b: RetrievedPassage) =
+                let byScore = compare a.Score b.Score
+                if byScore <> 0 then byScore
+                else
+                    let byDocument = String.CompareOrdinal(a.DocumentId.ToString("D"), b.DocumentId.ToString("D"))
+                    if byDocument <> 0 then byDocument else compare a.PageNumber b.PageNumber
+            let hitKeys = page.Hits |> List.map (fun h -> h.DocumentId, h.PageNumber, h.Score)
+            Assert.Equal<(Guid * int * float) list>(hitKeys, page.Hits |> List.sortWith byRank |> List.map (fun h -> h.DocumentId, h.PageNumber, h.Score))
+            match Retrieval.search store (RetrievalScope.Project projectId) "especific*" None None with
+            | Ok again ->
+                Assert.Equal<(Guid * int * float) list>(hitKeys, again.Hits |> List.map (fun h -> h.DocumentId, h.PageNumber, h.Score))
+            | Error err -> Assert.Fail $"Expected Ok from repeated Retrieval.search, got {err}"
             let refs = page.Hits |> List.map (fun h -> h.DocumentId, h.PageNumber)
             let grounded = Retrieval.loadPassages store refs
             Assert.Equal(2, grounded.Length)
