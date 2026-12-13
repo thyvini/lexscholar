@@ -943,7 +943,10 @@ let ``confirming a selected-pages send repeats the selection and names its page 
     let asked, _ = update (Responded (1, Error (ConfirmationRequired target))) asking
     assertState (Confirming target) asked.State
     Assert.Equal(Some 3, target.SelectedPageCount)
-    let _, sent = update ConfirmSend asked
+    // Frozen consent invariant: selection cannot mutate while Confirming or Generating.
+    let mutatedWhileConfirming, _ = update (SetSelectedPages [ 1; 2 ]) asked
+    assertState [ 105; 110; 118 ] mutatedWhileConfirming.SelectedPages
+    let _, sent = update ConfirmSend mutatedWhileConfirming
     assertState (Some (Send (2, project, document, true, [ 105; 110; 118 ]))) sent
     // A whole-document confirmation has no selected count.
     let wholeTarget =

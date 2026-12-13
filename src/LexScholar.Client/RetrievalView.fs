@@ -276,24 +276,31 @@ let private selectorHitItem (model: Retrieval.Model) (dispatch: Retrieval.Messag
             attr.rel "noopener noreferrer"
             text (Texts.retrievalOpenPage hit.PageNumber)
         }
+        cond (not hit.Snippet.IsEmpty) <| function
+            | false -> empty ()
+            | true ->
+                p {
+                    attr.``class`` "retrieval-snippet"
+                    forEach hit.Snippet renderSnippetSegment
+                }
     }
 
 /// In-document search and bounded page selection for large (>100-page) documents (F008 US2).
 /// All copy is Brazilian Portuguese and all hit text renders as plain text (zero raw HTML).
-let largeDocumentSelector (model: Retrieval.Model) (docIndex: Retrieval.DocumentIndex option) (dispatch: Retrieval.Message -> unit) : Node =
-    let totalPages =
+let largeDocumentSelector (documentId: System.Guid) (totalPages: int) (model: Retrieval.Model) (docIndex: Retrieval.DocumentIndex option) (dispatch: Retrieval.Message -> unit) : Node =
+    let effectiveTotalPages =
         match docIndex with
-        | Some info -> info.TotalPages
-        | None ->
-            model.Response
-            |> Option.map (fun response ->
-                match response.Hits with
-                | [] -> 0
-                | hits -> hits |> List.map (fun hit -> hit.PageCount) |> List.max)
-            |> Option.defaultValue 0
+        | Some info when info.DocumentId = documentId && info.TotalPages > 0 -> info.TotalPages
+        | _ -> totalPages
     let unreadablePageNumbers =
-        docIndex |> Option.map (fun info -> info.UnreadablePageNumbers) |> Option.defaultValue []
+        match docIndex with
+        | Some info when info.DocumentId = documentId -> info.UnreadablePageNumbers
+        | _ -> []
     let selectedUnreadable = Retrieval.selectedUnreadablePages unreadablePageNumbers model.SelectedPages
+    let documentResponse =
+        match model.Response with
+        | Some response when response.Scope = Retrieval.Scope.Document documentId -> Some response
+        | _ -> None
     section {
         attr.``class`` "retrieval-large-selector"
         "data-testid" => "large-document-selector"
@@ -302,7 +309,7 @@ let largeDocumentSelector (model: Retrieval.Model) (docIndex: Retrieval.Document
         form {
             attr.``class`` "retrieval-selector-search"
             "novalidate" => true
-            on.submit (fun _ -> dispatch Retrieval.Message.SubmitSearch)
+            on.submit (fun _ -> dispatch (Retrieval.Message.SubmitDocumentSearch documentId))
             "onsubmit:preventDefault" => true
             label {
                 "for" => "retrieval-large-query"
@@ -325,11 +332,26 @@ let largeDocumentSelector (model: Retrieval.Model) (docIndex: Retrieval.Document
                 text (if model.Searching then Texts.retrievalSearching else Texts.retrievalSubmit)
             }
         }
-        cond model.Response <| function
+        cond model.SearchError <| function
+            | Some problem ->
+                p {
+                    attr.``class`` "error"
+                    "role" => "alert"
+                    "data-testid" => "retrieval-large-search-error"
+                    text (FailureTexts.retrievalProblem problem)
+                }
+            | None -> empty ()
+        cond documentResponse <| function
             | None -> empty ()
             | Some response ->
-                cond response.Hits.IsEmpty <| function
-                    | true -> empty ()
+                let docHits = response.Hits |> List.filter (fun hit -> hit.DocumentId = documentId)
+                cond docHits.IsEmpty <| function
+                    | true ->
+                        div {
+                            attr.``class`` "retrieval-empty"
+                            "data-testid" => "retrieval-large-empty"
+                            p { text (Texts.retrievalEmptyResults response.Query) }
+                        }
                     | false ->
                         div {
                             attr.``class`` "retrieval-selection-hits"
@@ -343,7 +365,7 @@ let largeDocumentSelector (model: Retrieval.Model) (docIndex: Retrieval.Document
                             ul {
                                 attr.``class`` "retrieval-selection-hits-list"
                                 "data-testid" => "retrieval-selection-hits"
-                                forEach response.Hits (selectorHitItem model dispatch)
+                                forEach docHits (selectorHitItem model dispatch)
                             }
                         }
         div {
@@ -366,7 +388,7 @@ let largeDocumentSelector (model: Retrieval.Model) (docIndex: Retrieval.Document
                 attr.``type`` "button"
                 attr.``class`` "retrieval-apply-range"
                 "data-testid" => "retrieval-apply-range"
-                on.click (fun _ -> dispatch (Retrieval.Message.ApplyRangeExpression totalPages))
+                on.click (fun _ -> dispatch (Retrieval.Message.ApplyRangeExpression effectiveTotalPages))
                 text Texts.applyRangeExpression
             }
         }

@@ -106,6 +106,7 @@ type Message =
     | EditQuery of string
     | SetScope of Scope
     | SubmitSearch
+    | SubmitDocumentSearch of documentId: Guid
     | SearchCompleted of request: int * Result<SearchResponse, RetrievalProblem>
     | NextPage
     | PreviousPage
@@ -295,6 +296,29 @@ let update (message: Message) (model: Model) : Model * Effect option =
                 Searching = true
                 SearchError = None },
             Some (Effect.Search (req, model.Scope, parsed.Raw, model.Limit, 0))
+
+    | Message.SubmitDocumentSearch documentId ->
+        let targetScope = Scope.Document documentId
+        let sameScope = model.Scope = targetScope
+        match RetrievalQuery.parse model.QueryDraft with
+        | Error err ->
+            { model with
+                Scope = targetScope
+                Response = if sameScope then model.Response else None
+                Searching = false
+                SearchError = Some (mapQueryError err) },
+            None
+        | Ok parsed ->
+            let req = model.SearchRequest + 1
+            { model with
+                Scope = targetScope
+                SubmittedQuery = Some parsed.Raw
+                Offset = 0
+                SearchRequest = req
+                Searching = true
+                Response = if sameScope then model.Response else None
+                SearchError = None },
+            Some (Effect.Search (req, targetScope, parsed.Raw, model.Limit, 0))
 
     | Message.SearchCompleted (req, result) when req = model.SearchRequest ->
         match result with
@@ -532,9 +556,12 @@ let update (message: Message) (model: Model) : Model * Effect option =
 
     | Message.SelectHitPages ->
         let hitPages =
-            match model.Response with
-            | Some response -> response.Hits |> List.map (fun hit -> hit.PageNumber)
-            | None -> []
+            match model.Scope, model.Response with
+            | Scope.Document docId, Some response when response.Scope = Scope.Document docId ->
+                response.Hits
+                |> List.filter (fun hit -> hit.DocumentId = docId)
+                |> List.map (fun hit -> hit.PageNumber)
+            | _ -> []
         let uniqueHitPages = hitPages |> List.distinct
         let selected = uniqueHitPages |> List.truncate PageSelection.maximumPages |> Set.ofList
         let error =

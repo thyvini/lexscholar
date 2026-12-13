@@ -475,17 +475,32 @@ let ``toggling pages adds and removes them and stops at the 100-page cap`` () =
     Assert.Equal(None, removed.SelectionError)
 
 [<Fact; Trait("Task", "T009")>]
-let ``selecting hit pages deduplicates them and caps the selection at 100`` () =
+let ``selecting hit pages scopes strictly to the target document, deduplicates, and caps at 100`` () =
     let docId = Guid.NewGuid()
+    let otherDocId = Guid.NewGuid()
     let cov = sampleCoverage 0 0 0 0 0
-    let hits = [ sampleHit docId 105; sampleHit docId 110; sampleHit docId 105; sampleHit docId 118 ]
-    let m0 = { initial with Response = Some (sampleResponse Scope.Library "q" hits.Length 0 cov hits) }
+    let docScope = Scope.Document docId
+    let hits = [ sampleHit docId 105; sampleHit otherDocId 99; sampleHit docId 110; sampleHit docId 105; sampleHit docId 118 ]
+    let m0 = { initial with Scope = docScope; Response = Some (sampleResponse docScope "q" hits.Length 0 cov hits) }
     let m1, _ = update Message.SelectHitPages m0
     Assert.Equal<Set<int>>(Set.ofList [ 105; 110; 118 ], m1.SelectedPages)
     Assert.Equal(None, m1.SelectionError)
 
+    // Library-scope hits are never merged into a single-document selection.
+    let mLib = { initial with Scope = Scope.Library; Response = Some (sampleResponse Scope.Library "q" hits.Length 0 cov hits) }
+    let libSelected, _ = update Message.SelectHitPages mLib
+    Assert.Equal<Set<int>>(Set.empty, libSelected.SelectedPages)
+    Assert.Equal(Some LexScholar.Domain.PageSelectionError.EmptySelection, libSelected.SelectionError)
+
+    // SubmitDocumentSearch forces Scope.Document docId atomically.
+    let mDocSearch, docEffect =
+        { initial with Scope = Scope.Library; QueryDraft = "constituicao" }
+        |> update (Message.SubmitDocumentSearch docId)
+    Assert.Equal(docScope, mDocSearch.Scope)
+    Assert.Equal(Some (Effect.Search (1, docScope, "constituicao", defaultLimit, 0)), docEffect)
+
     let manyHits = [ for page in 1..120 -> sampleHit docId page ]
-    let mMany = { initial with Response = Some (sampleResponse Scope.Library "q" manyHits.Length 0 cov manyHits) }
+    let mMany = { initial with Scope = docScope; Response = Some (sampleResponse docScope "q" manyHits.Length 0 cov manyHits) }
     let capped, _ = update Message.SelectHitPages mMany
     Assert.Equal(100, capped.SelectedPages.Count)
     Assert.Equal<Set<int>>(Set.ofList [ 1..100 ], capped.SelectedPages)

@@ -179,6 +179,17 @@ let replacementBusy (model: Model) =
         || model.Submissions |> List.exists (fun (_, p, d) -> (p, d) = (project, document))
     | _ -> false
 
+/// Whether `SelectedPages` and `IsLargeDocument` can be modified: frozen during confirmation,
+/// in-flight generation/replacement, or deletion confirmation so consent always matches what is sent.
+let private selectionEditable (model: Model) =
+    match model.State with
+    | Idle | Failed _ -> true
+    | Shown _ ->
+        match model.Replacement with
+        | None | Some (ReplacementFailed _) -> not (replacementBusy model)
+        | _ -> false
+    | Confirming _ | Generating _ | Running | ConfirmingDelete _ | Dismissing _ -> false
+
 let private changeCancellation pair delta model =
     let count = (Map.tryFind pair model.ReplacementCancels |> Option.defaultValue 0) + delta
     { model with ReplacementCancels = if count > 0 then Map.add pair count model.ReplacementCancels else Map.remove pair model.ReplacementCancels }
@@ -203,11 +214,20 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
             | Some instruction -> SendWithInstruction (request, project, document, confirmSend, instruction, model.SelectedPages)
         { model with State = Generating request; Progress = None; Request = request; Claim = request }, Some effect
     match message with
-    | SetSelectedPages pages ->
-        let pages = if isNull (box pages) then [] else pages |> List.distinct |> List.sort
+    | SetSelectedPages pages when selectionEditable model ->
+        let pages =
+            if isNull (box pages) then []
+            else
+                pages
+                |> List.filter (fun p -> p >= 1)
+                |> List.distinct
+                |> List.sort
+                |> List.truncate LexScholar.Domain.PageSelection.maximumPages
         { model with SelectedPages = pages }, None
-    | SetLargeDocument isLarge ->
+    | SetSelectedPages _ -> model, None
+    | SetLargeDocument isLarge when selectionEditable model ->
         { model with IsLargeDocument = isLarge }, None
+    | SetLargeDocument _ -> model, None
     | EditInstruction value when model.State = Idle ->
         let value = if isNull value then "" else value
         if value.Length <= LexScholar.Domain.SummaryInstruction.maximumCharacters then

@@ -363,7 +363,9 @@ let rangeExpressionHint = "Informe páginas e intervalos separados por vírgula,
 let applyRangeExpression = "Aplicar páginas"
 let clearSelectedPages = "Limpar seleção"
 let selectedPagesCounter (count: int) = $"{count} / {LexScholar.Domain.PageSelection.maximumPages} páginas"
-let selectedPageCountNotice (count: int) = $"Serão enviadas {pageCount count} selecionadas e qualquer instrução opcional."
+let selectedPageCountNotice (count: int) =
+    if count = 1 then "Será enviada 1 página selecionada e qualquer instrução opcional."
+    else $"Serão enviadas {count} páginas selecionadas e qualquer instrução opcional."
 let selectedUnreadableWarning (pageList: int list) = $"Atenção: páginas selecionadas sem camada de texto (sem OCR): {pages pageList}. Elas não poderão ser resumidas."
 let pageSelectionErrorEmpty = "Nenhuma página selecionada. Selecione ao menos uma página."
 let pageSelectionErrorTooMany = $"Selecione no máximo {LexScholar.Domain.PageSelection.maximumPages} páginas."
