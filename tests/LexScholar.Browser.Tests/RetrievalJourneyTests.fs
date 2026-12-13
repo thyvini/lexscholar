@@ -68,7 +68,8 @@ let ``search finds accented phrases across scopes, highlights snippets, jumps to
             do! Assertions.Expect(hits.First.Locator("mark")).ToBeVisibleAsync()
             let link = hits.First.GetByTestId("retrieval-hit-link")
             let! href = link.GetAttributeAsync("href")
-            Assert.Matches("""/api/documents/[0-9a-fA-F-]+/content#page=\d+$""", href)
+            Assert.Matches("""/api/documents/[0-9a-fA-F-]+/content#page=1$""", href)
+            do! Assertions.Expect(hits.First.Locator(".retrieval-page-badge")).ToContainTextAsync("1")
             do! Assertions.Expect(link).ToHaveAttributeAsync("target", "_blank")
             do! Assertions.Expect(link).ToHaveAttributeAsync("rel", "noopener noreferrer")
 

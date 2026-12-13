@@ -172,6 +172,8 @@ small { color: #596778; }
 .retrieval-view { display: grid; gap: 1.25rem; padding: 1.5rem 0 3rem; max-width: 60rem; }
 .retrieval-form { display: grid; gap: .75rem; }
 .retrieval-scope { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.retrieval-scope-button { border: 1px solid var(--control-border); background: var(--surface); color: var(--text); }
+.retrieval-scope-button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; }
 .retrieval-input-row { display: flex; gap: .5rem; }
 .retrieval-query-input { flex: 1; min-width: 0; height: 2.75rem; padding: 0 .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); font: inherit; }
 .retrieval-submit { background: var(--accent); border-color: var(--accent); color: var(--surface); padding: 0 1.1rem; font-weight: 600; }

@@ -632,7 +632,7 @@ module RetrievalApi =
                 let status =
                     match root.GetProperty("status").GetString(), optionalString root "errorCode" with
                     | "pending", _ -> Retrieval.IndexStatus.Pending
-                    | "failed", Some code -> Retrieval.IndexStatus.Failed code
+                    | "failed", code -> Retrieval.IndexStatus.Failed (defaultArg code "index_failed")
                     | _ -> Retrieval.IndexStatus.Indexed
                 let parsed : Retrieval.DocumentIndex =
                     { DocumentId = root.GetProperty("documentId").GetGuid()
@@ -902,7 +902,9 @@ module private Ui =
                 else state.Provider
             let showLibrary =
                 if googleDocs.Project.ViewerOpen then false else state.ShowLibrary
-            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary },
+            let showRetrieval =
+                if googleDocs.Project.ViewerOpen then false else state.ShowRetrieval
+            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval },
             googleDocsCommand http navigation effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
