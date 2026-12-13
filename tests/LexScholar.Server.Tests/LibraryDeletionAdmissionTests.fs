@@ -176,6 +176,8 @@ let ``invalid unknown or mismatched selections never journal`` () =
 [<Fact; Trait("Task", "T017")>]
 let ``production preview returns complete impact without paths summary text or mutation`` () =
     use h = TestHarness.Start()
+    // Let startup backfill finish on the empty database before seeding raw rows and snapshotting SQLite bytes.
+    RetrievalIndexerAccess.waitForIdle(h.App).GetAwaiter().GetResult()
     let now = DateTimeOffset.UtcNow
     let workspace, first, second, shared, alone = Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()
     do
