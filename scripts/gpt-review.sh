@@ -13,10 +13,12 @@
 # check can't come from anyone else's token.
 #
 # Environment variables:
-#   REVIEW_PROVIDER   gemini (default, via `agy -p`) or codex (via `codex exec`)
+#   REVIEW_PROVIDER   gemini (default, via `agy -p`), codex (via `codex exec`),
+#                     or opencode (via `opencode run --agent sentinel`)
 #   GEMINI_MODEL      Model for `agy` (default: gemini-4-hydrogen-medium)
 #   GEMINI_EFFORT     Effort for `agy` (default: medium)
 #   CODEX_MODEL       Model override for Codex CLI
+#   OPENCODE_MODEL    Model for OpenCode CLI (default: opencode/deepseek-v4.1-flash-free)
 #   REVIEWER_CONFIG_DIR
 #                     Directory with `app-id` and `private-key.pem` for --post
 #                     (default: ~/.config/pull-request-reviewer)
@@ -34,8 +36,11 @@ case "$provider" in
   codex)
     command -v codex >/dev/null || { echo "Codex CLI not found; install it and run 'codex login'." >&2; exit 1; }
     ;;
+  opencode)
+    command -v opencode >/dev/null || { echo "OpenCode CLI not found; install it first." >&2; exit 1; }
+    ;;
   *)
-    echo "Unsupported REVIEW_PROVIDER '$provider'; expected 'gemini' or 'codex'." >&2
+    echo "Unsupported REVIEW_PROVIDER '$provider'; expected 'gemini', 'codex', or 'opencode'." >&2
     exit 1
     ;;
 esac
@@ -200,6 +205,45 @@ with open(sys.argv[2], "w", encoding="utf-8") as out:
   model="$gemini_model"
   cli_label="Antigravity CLI"
   reviewer_label="Gemini"
+elif [ "$provider" = "opencode" ]; then
+  opencode_model="${OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}"
+  if ! (cd "$review_tree" && opencode run --agent sentinel --model "$opencode_model" \
+      --archived --auto --format json \
+      "Read $work/prompt.md and follow its instructions exactly. Your final message must be only the review it asks for.") \
+      >"$work/opencode.jsonl" 2>"$log"; then
+    echo "OpenCode CLI failed; see $log" >&2
+    tail -5 "$log" >&2
+    exit 1
+  fi
+  if ! python3 -c '
+import json, sys
+last_text = ""
+with open(sys.argv[1], encoding="utf-8") as fh:
+    for raw in fh:
+        raw = raw.strip()
+        if not raw or not raw.startswith("{"):
+            continue
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") == "text":
+            text = ((event.get("part") or {}).get("text") or "").strip()
+            if text:
+                last_text = text
+if not last_text:
+    sys.exit(1)
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    out.write(last_text.rstrip() + "\n")
+' "$work/opencode.jsonl" "$work/review.md" 2>>"$log"; then
+    echo "OpenCode CLI did not return a text review; see $log" >&2
+    cat "$work/opencode.jsonl" >>"$log" 2>/dev/null || true
+    tail -5 "$log" >&2
+    exit 1
+  fi
+  model="$opencode_model"
+  cli_label="OpenCode CLI"
+  reviewer_label="OpenCode"
 else
   model_args=()
   [ -n "${CODEX_MODEL:-}" ] && model_args=(-m "$CODEX_MODEL")
