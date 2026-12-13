@@ -449,3 +449,143 @@ let ``FailureTexts and Texts map every retrieval problem and explicit Portuguese
     Assert.Contains("não realiza OCR", noOcr)
 
     Assert.Equal("p. 142 de 450", Texts.retrievalPageBadge 142 450)
+
+// ---- F008 T009: large-document page selection ----
+
+[<Fact; Trait("Task", "T009")>]
+let ``toggling pages adds and removes them and stops at the 100-page cap`` () =
+    let docId = Guid.NewGuid()
+    let m0 = { initial with Response = Some (sampleResponse Scope.Library "constituicao" 3 0 (sampleCoverage 0 0 0 0 0) [ sampleHit docId 105; sampleHit docId 110; sampleHit docId 118 ]) }
+    let m1, _ = update (Message.TogglePage 105) m0
+    Assert.Equal<Set<int>>(Set.ofList [ 105 ], m1.SelectedPages)
+    Assert.Equal(None, m1.SelectionError)
+    let m2, _ = update (Message.TogglePage 118) m1
+    Assert.Equal<Set<int>>(Set.ofList [ 105; 118 ], m2.SelectedPages)
+    let m3, _ = update (Message.TogglePage 105) m2
+    Assert.Equal<Set<int>>(Set.ofList [ 118 ], m3.SelectedPages)
+    Assert.Equal<int list>([ 118 ], selectedPagesList m3)
+
+    let full = { initial with SelectedPages = Set.ofList [ 1..100 ] }
+    let capped, _ = update (Message.TogglePage 101) full
+    Assert.Equal(100, capped.SelectedPages.Count)
+    Assert.False(Set.contains 101 capped.SelectedPages)
+    Assert.Equal(Some (LexScholar.Domain.PageSelectionError.TooManySelectedPages 100), capped.SelectionError)
+    let removed, _ = update (Message.TogglePage 100) capped
+    Assert.Equal(99, removed.SelectedPages.Count)
+    Assert.Equal(None, removed.SelectionError)
+
+[<Fact; Trait("Task", "T009")>]
+let ``selecting hit pages deduplicates them and caps the selection at 100`` () =
+    let docId = Guid.NewGuid()
+    let cov = sampleCoverage 0 0 0 0 0
+    let hits = [ sampleHit docId 105; sampleHit docId 110; sampleHit docId 105; sampleHit docId 118 ]
+    let m0 = { initial with Response = Some (sampleResponse Scope.Library "q" hits.Length 0 cov hits) }
+    let m1, _ = update Message.SelectHitPages m0
+    Assert.Equal<Set<int>>(Set.ofList [ 105; 110; 118 ], m1.SelectedPages)
+    Assert.Equal(None, m1.SelectionError)
+
+    let manyHits = [ for page in 1..120 -> sampleHit docId page ]
+    let mMany = { initial with Response = Some (sampleResponse Scope.Library "q" manyHits.Length 0 cov manyHits) }
+    let capped, _ = update Message.SelectHitPages mMany
+    Assert.Equal(100, capped.SelectedPages.Count)
+    Assert.Equal<Set<int>>(Set.ofList [ 1..100 ], capped.SelectedPages)
+    Assert.Equal(Some (LexScholar.Domain.PageSelectionError.TooManySelectedPages 100), capped.SelectionError)
+
+    let empty, _ = update Message.SelectHitPages initial
+    Assert.Equal<Set<int>>(Set.empty, empty.SelectedPages)
+    Assert.Equal(Some LexScholar.Domain.PageSelectionError.EmptySelection, empty.SelectionError)
+
+[<Fact; Trait("Task", "T009")>]
+let ``range expression parses pages and intervals and reports every selection error`` () =
+    let apply (expr: string) (model: Model) =
+        model
+        |> update (Message.EditRangeExpression expr) |> fst
+        |> update (Message.ApplyRangeExpression 120) |> fst
+
+    let applied = apply "1-25, 42, 105-120" initial
+    Assert.Equal(None, applied.SelectionError)
+    Assert.Equal(42, applied.SelectedPages.Count)
+    Assert.Contains(1, applied.SelectedPages)
+    Assert.Contains(25, applied.SelectedPages)
+    Assert.Contains(42, applied.SelectedPages)
+    Assert.Contains(105, applied.SelectedPages)
+    Assert.Contains(120, applied.SelectedPages)
+    Assert.Equal<int list>([ 1..25 ] @ [ 42 ] @ [ 105..120 ], selectedPagesList applied)
+
+    // A rejected expression keeps the previous selection untouched.
+    for expr, expectedError in
+        [ "20-10", LexScholar.Domain.PageSelectionError.InvalidSyntax
+          "abc", LexScholar.Domain.PageSelectionError.InvalidSyntax
+          "121", LexScholar.Domain.PageSelectionError.PageOutOfRange(121, 120)
+          "0", LexScholar.Domain.PageSelectionError.PageOutOfRange(0, 120)
+          "", LexScholar.Domain.PageSelectionError.EmptySelection
+          "1-101", LexScholar.Domain.PageSelectionError.TooManySelectedPages 100 ] do
+        let rejected = apply expr applied
+        Assert.Equal(Some expectedError, rejected.SelectionError)
+        Assert.Equal<Set<int>>(applied.SelectedPages, rejected.SelectedPages)
+
+    // Editing the expression clears the previous error.
+    let withError = { applied with SelectionError = Some LexScholar.Domain.PageSelectionError.InvalidSyntax }
+    let edited, _ = update (Message.EditRangeExpression "105") withError
+    Assert.Equal(None, edited.SelectionError)
+    Assert.Equal("105", edited.RangeExpression)
+
+[<Fact; Trait("Task", "T009")>]
+let ``clearing selection and document or project changes clear the page selection`` () =
+    let docA = Guid.NewGuid()
+    let docB = Guid.NewGuid()
+    let withSelection =
+        { initial with
+            SelectedPages = Set.ofList [ 105; 110 ]
+            RangeExpression = "105-110"
+            SelectionError = Some LexScholar.Domain.PageSelectionError.InvalidSyntax
+            DocumentIndexTarget = Some docA }
+
+    let cleared, _ = update Message.ClearSelectedPages withSelection
+    Assert.Equal<Set<int>>(Set.empty, cleared.SelectedPages)
+    Assert.Equal(None, cleared.SelectionError)
+
+    // Loading another document clears it; reloading the same document keeps it.
+    let otherDoc, _ = update (Message.LoadDocumentIndex docB) withSelection
+    Assert.Equal<Set<int>>(Set.empty, otherDoc.SelectedPages)
+    Assert.Equal("", otherDoc.RangeExpression)
+    Assert.Equal(None, otherDoc.SelectionError)
+    let sameDoc, _ = update (Message.LoadDocumentIndex docA) withSelection
+    Assert.Equal<Set<int>>(Set.ofList [ 105; 110 ], sameDoc.SelectedPages)
+
+    // Scope/document and project changes clear it too.
+    let scoped, _ = update (Message.SetScope (Scope.Document docB)) withSelection
+    Assert.Equal<Set<int>>(Set.empty, scoped.SelectedPages)
+    Assert.Equal("", scoped.RangeExpression)
+    let projected, _ = update (Message.SetActiveProject (Some (Guid.NewGuid()))) withSelection
+    Assert.Equal<Set<int>>(Set.empty, projected.SelectedPages)
+    let inDocScope = { withSelection with Scope = Scope.Document docA }
+    let backToFull, _ = update Message.ClearDocumentScope inDocScope
+    Assert.Equal<Set<int>>(Set.empty, backToFull.SelectedPages)
+
+[<Fact; Trait("Task", "T009")>]
+let ``unreadable-page overlap is detected for selected pages`` () =
+    let unreadable = [ 14; 105; 118; 450 ]
+    Assert.Equal<int list>([ 105; 118 ], selectedUnreadablePages unreadable (Set.ofList [ 118; 42; 105 ]))
+    Assert.True(hasSelectedUnreadablePages unreadable (Set.ofList [ 105 ]))
+    Assert.False(hasSelectedUnreadablePages unreadable (Set.ofList [ 42; 43 ]))
+    Assert.False(hasSelectedUnreadablePages [] (Set.ofList [ 105 ]))
+    Assert.Contains("sem OCR", Texts.selectedUnreadableWarning [ 105; 118 ])
+    Assert.Contains("105", Texts.selectedUnreadableWarning [ 105; 118 ])
+    Assert.Contains("118", Texts.selectedUnreadableWarning [ 105; 118 ])
+
+[<Fact; Trait("Task", "T009")>]
+let ``partial coverage and selection copy and page-selection errors are Brazilian Portuguese`` () =
+    Assert.Equal("Resumo parcial: 3 de 120 páginas", Texts.partialCoverageNotice 3 120)
+    Assert.Equal("Selecionar páginas encontradas (até 100)", Texts.selectHitPages)
+    Assert.Equal("3 / 100 páginas", Texts.selectedPagesCounter 3)
+    Assert.Equal("1-25, 42, 105-120", Texts.rangeExpressionPlaceholder)
+    Assert.Contains("Limpar seleção", Texts.clearSelectedPages)
+
+    Assert.Contains("Nenhuma página", FailureTexts.pageSelectionError LexScholar.Domain.PageSelectionError.EmptySelection)
+    Assert.Contains("100 páginas", FailureTexts.pageSelectionError (LexScholar.Domain.PageSelectionError.TooManySelectedPages 100))
+    let outOfRange = FailureTexts.pageSelectionError (LexScholar.Domain.PageSelectionError.PageOutOfRange(121, 120))
+    Assert.Contains("121", outOfRange)
+    Assert.Contains("120", outOfRange)
+    Assert.Contains("Formato inválido", FailureTexts.pageSelectionError LexScholar.Domain.PageSelectionError.InvalidSyntax)
+    Assert.Contains("1-25, 42, 105-120", FailureTexts.pageSelectionError LexScholar.Domain.PageSelectionError.InvalidSyntax)

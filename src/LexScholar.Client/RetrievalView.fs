@@ -238,6 +238,172 @@ let private resultsSection (model: Retrieval.Model) (dispatch: Retrieval.Message
                         paginationControls model response dispatch
                     }
 
+/// Partial-coverage disclosure shown when a summary covered fewer pages than the document has.
+let partialCoverageBanner (pagesCoveredCount: int) (totalPages: int) : Node =
+    cond (pagesCoveredCount < totalPages) <| function
+        | false -> empty ()
+        | true ->
+            div {
+                attr.``class`` "retrieval-partial-coverage"
+                "data-testid" => "partial-coverage-banner"
+                "role" => "note"
+                p { text (Texts.partialCoverageNotice pagesCoveredCount totalPages) }
+            }
+
+let private selectorHitItem (model: Retrieval.Model) (dispatch: Retrieval.Message -> unit) (hit: Retrieval.SearchHit) : Node =
+    li {
+        attr.``class`` "retrieval-selection-hit"
+        "data-testid" => "retrieval-selection-hit"
+        label {
+            attr.``class`` "retrieval-selection-hit-label"
+            input {
+                attr.``type`` "checkbox"
+                "data-testid" => "retrieval-page-checkbox"
+                "checked" => Set.contains hit.PageNumber model.SelectedPages
+                on.change (fun _ -> dispatch (Retrieval.Message.TogglePage hit.PageNumber))
+            }
+            text (Texts.selectPageLabel hit.PageNumber)
+        }
+        span {
+            attr.``class`` "retrieval-page-badge"
+            text (Texts.retrievalPageBadge hit.PageNumber hit.PageCount)
+        }
+        a {
+            attr.``class`` "retrieval-hit-link"
+            "data-testid" => "retrieval-hit-link"
+            attr.href hit.PageUrl
+            attr.target "_blank"
+            attr.rel "noopener noreferrer"
+            text (Texts.retrievalOpenPage hit.PageNumber)
+        }
+    }
+
+/// In-document search and bounded page selection for large (>100-page) documents (F008 US2).
+/// All copy is Brazilian Portuguese and all hit text renders as plain text (zero raw HTML).
+let largeDocumentSelector (model: Retrieval.Model) (docIndex: Retrieval.DocumentIndex option) (dispatch: Retrieval.Message -> unit) : Node =
+    let totalPages =
+        match docIndex with
+        | Some info -> info.TotalPages
+        | None ->
+            model.Response
+            |> Option.map (fun response ->
+                match response.Hits with
+                | [] -> 0
+                | hits -> hits |> List.map (fun hit -> hit.PageCount) |> List.max)
+            |> Option.defaultValue 0
+    let unreadablePageNumbers =
+        docIndex |> Option.map (fun info -> info.UnreadablePageNumbers) |> Option.defaultValue []
+    let selectedUnreadable = Retrieval.selectedUnreadablePages unreadablePageNumbers model.SelectedPages
+    section {
+        attr.``class`` "retrieval-large-selector"
+        "data-testid" => "large-document-selector"
+        "aria-label" => Texts.largeDocumentSelectorTitle
+        h3 { text Texts.largeDocumentSelectorTitle }
+        form {
+            attr.``class`` "retrieval-selector-search"
+            "novalidate" => true
+            on.submit (fun _ -> dispatch Retrieval.Message.SubmitSearch)
+            "onsubmit:preventDefault" => true
+            label {
+                "for" => "retrieval-large-query"
+                text Texts.largeDocumentSearchLabel
+            }
+            input {
+                attr.id "retrieval-large-query"
+                attr.``type`` "search"
+                attr.``class`` "retrieval-query-input"
+                "data-testid" => "retrieval-large-query"
+                attr.placeholder Texts.largeDocumentSearchPlaceholder
+                attr.value model.QueryDraft
+                on.input (fun event -> dispatch (Retrieval.Message.EditQuery (string event.Value)))
+            }
+            button {
+                attr.``type`` "submit"
+                attr.``class`` "retrieval-submit"
+                "data-testid" => "retrieval-large-submit"
+                attr.disabled model.Searching
+                text (if model.Searching then Texts.retrievalSearching else Texts.retrievalSubmit)
+            }
+        }
+        cond model.Response <| function
+            | None -> empty ()
+            | Some response ->
+                cond response.Hits.IsEmpty <| function
+                    | true -> empty ()
+                    | false ->
+                        div {
+                            attr.``class`` "retrieval-selection-hits"
+                            button {
+                                attr.``type`` "button"
+                                attr.``class`` "retrieval-select-hits"
+                                "data-testid" => "retrieval-select-hit-pages"
+                                on.click (fun _ -> dispatch Retrieval.Message.SelectHitPages)
+                                text Texts.selectHitPages
+                            }
+                            ul {
+                                attr.``class`` "retrieval-selection-hits-list"
+                                "data-testid" => "retrieval-selection-hits"
+                                forEach response.Hits (selectorHitItem model dispatch)
+                            }
+                        }
+        div {
+            attr.``class`` "retrieval-range-selection"
+            label {
+                "for" => "retrieval-range-expression"
+                text Texts.rangeExpressionLabel
+            }
+            input {
+                attr.id "retrieval-range-expression"
+                attr.``type`` "text"
+                attr.``class`` "retrieval-range-input"
+                "data-testid" => "retrieval-range-expression"
+                attr.placeholder Texts.rangeExpressionPlaceholder
+                attr.value model.RangeExpression
+                on.input (fun event -> dispatch (Retrieval.Message.EditRangeExpression (string event.Value)))
+            }
+            p { attr.``class`` "muted retrieval-hint"; text Texts.rangeExpressionHint }
+            button {
+                attr.``type`` "button"
+                attr.``class`` "retrieval-apply-range"
+                "data-testid" => "retrieval-apply-range"
+                on.click (fun _ -> dispatch (Retrieval.Message.ApplyRangeExpression totalPages))
+                text Texts.applyRangeExpression
+            }
+        }
+        p {
+            attr.``class`` "retrieval-selected-counter"
+            "data-testid" => "retrieval-selected-counter"
+            "role" => "status"
+            text (Texts.selectedPagesCounter model.SelectedPages.Count)
+        }
+        cond model.SelectionError <| function
+            | Some error ->
+                p {
+                    attr.``class`` "error"
+                    "role" => "alert"
+                    "data-testid" => "retrieval-selection-error"
+                    text (FailureTexts.pageSelectionError error)
+                }
+            | None -> empty ()
+        cond (not selectedUnreadable.IsEmpty) <| function
+            | false -> empty ()
+            | true ->
+                p {
+                    attr.``class`` "error retrieval-selected-unreadable"
+                    "role" => "alert"
+                    "data-testid" => "retrieval-selected-unreadable"
+                    text (Texts.selectedUnreadableWarning selectedUnreadable)
+                }
+        button {
+            attr.``type`` "button"
+            attr.``class`` "retrieval-clear-selection"
+            "data-testid" => "retrieval-clear-selection"
+            attr.disabled model.SelectedPages.IsEmpty
+            on.click (fun _ -> dispatch Retrieval.Message.ClearSelectedPages)
+            text Texts.clearSelectedPages
+        }
+    }
+
 /// Top-level local retrieval workspace view.
 let view (model: Retrieval.Model) (dispatch: Retrieval.Message -> unit) : Node =
     section {

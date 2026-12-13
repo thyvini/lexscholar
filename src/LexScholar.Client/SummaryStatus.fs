@@ -75,6 +75,7 @@ let failureOfCode (code: string) : Summary.Failure =
     | "rate_limited" -> Summary.RateLimited
     | "provider_changed" -> Summary.ProviderChanged
     | "service_failed" -> Summary.ServiceFailed None
+    | "invalid_page_selection" -> Summary.InvalidPageSelection ""
     | _ -> Summary.RequestFailed
 
 /// An error response's failure. A 409 `confirmation_required` carries the active provider label,
@@ -89,10 +90,21 @@ let failureOfBody (body: string) : Summary.Failure =
                 match root.TryGetProperty (name: string) with
                 | true, value when value.ValueKind = JsonValueKind.String -> value.GetString()
                 | _ -> ""
+            let selectedPageCount =
+                match root.TryGetProperty "selectedPageCount" with
+                | true, value when value.ValueKind = JsonValueKind.Number -> Some (value.GetInt32())
+                | _ -> None
             Summary.ConfirmationRequired
                 { ProviderLabel = text "providerLabel"
                   ServiceHost = text "serviceHost"
-                  Model = text "model" }
+                  Model = text "model"
+                  SelectedPageCount = selectedPageCount }
+        | "invalid_page_selection" ->
+            let reason =
+                match root.TryGetProperty "reason" with
+                | true, value when value.ValueKind = JsonValueKind.String -> value.GetString()
+                | _ -> ""
+            Summary.InvalidPageSelection reason
         | code -> failureOfCode code
     with _ -> Summary.RequestFailed
 
@@ -114,6 +126,18 @@ let requestBodyWithInstruction (confirmSend: bool) (instruction: string option) 
         [ yield! instruction |> Option.bind LexScholar.Domain.SummaryInstruction.normalize |> Option.map (fun value -> "instruction", box value) |> Option.toList
           yield "confirmSend", box confirmSend ]
     JsonSerializer.Serialize(dict fields)
+
+/// Request body carrying `selectedPages` only when a non-empty subset was supplied;
+/// an empty selection preserves the exact whole-document JSON above.
+let requestBodyWithInstructionAndPages (confirmSend: bool) (instruction: string option) (selectedPages: int list) : string =
+    if selectedPages.IsEmpty then
+        requestBodyWithInstruction confirmSend instruction
+    else
+        let fields =
+            [ yield! instruction |> Option.bind LexScholar.Domain.SummaryInstruction.normalize |> Option.map (fun value -> "instruction", box value) |> Option.toList
+              yield "confirmSend", box confirmSend
+              yield "selectedPages", box selectedPages ]
+        JsonSerializer.Serialize(dict fields)
 
 let parseRemote (body: string) : Summary.Remote option =
     try

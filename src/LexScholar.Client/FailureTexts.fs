@@ -25,6 +25,14 @@ let project = function
     | Projects.NotFound -> Texts.missingProject
     | Projects.RequestFailed -> Texts.genericFailure
 
+let invalidPageSelection (reason: string) = Texts.invalidPageSelection reason
+
+let pageSelectionError = function
+    | LexScholar.Domain.PageSelectionError.EmptySelection -> Texts.pageSelectionErrorEmpty
+    | LexScholar.Domain.PageSelectionError.TooManySelectedPages _ -> Texts.pageSelectionErrorTooMany
+    | LexScholar.Domain.PageSelectionError.PageOutOfRange(page, totalPages) -> Texts.pageSelectionErrorOutOfRange page totalPages
+    | LexScholar.Domain.PageSelectionError.InvalidSyntax -> Texts.pageSelectionErrorInvalidFormat
+
 let summary = function
     | Summary.Unavailable -> Texts.summaryUnavailable
     | Summary.NoText -> Texts.summaryNoText
@@ -33,6 +41,7 @@ let summary = function
     | Summary.NotConfigured -> Texts.summaryNotConfigured
     | Summary.RateLimited -> Texts.summaryRateLimited
     | Summary.ProviderChanged -> Texts.summaryProviderChanged
+    | Summary.InvalidPageSelection reason -> invalidPageSelection reason
     | Summary.ServiceFailed _ | Summary.RequestFailed | Summary.ConfirmationRequired _ -> Texts.genericFailure
 
 let summaryCode = function

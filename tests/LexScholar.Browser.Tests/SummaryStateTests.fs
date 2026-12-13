@@ -21,8 +21,8 @@ let private generated =
       ServiceHost = "127.0.0.1:9"
       Model = "m" }
 
-let private targetA : ConfirmTarget = { ProviderLabel = "Google Gemini"; ServiceHost = "generativelanguage.googleapis.com"; Model = "gemini-3.5-flash-lite" }
-let private targetB : ConfirmTarget = { ProviderLabel = "OpenAI (GPT)"; ServiceHost = "api.openai.com"; Model = "gpt-5-mini" }
+let private targetA : ConfirmTarget = { ProviderLabel = "Google Gemini"; ServiceHost = "generativelanguage.googleapis.com"; Model = "gemini-3.5-flash-lite"; SelectedPageCount = None }
+let private targetB : ConfirmTarget = { ProviderLabel = "OpenAI (GPT)"; ServiceHost = "api.openai.com"; Model = "gpt-5-mini"; SelectedPageCount = None }
 
 let private reading = update (ReaderChanged (Some project, Some document)) { initial with Available = { Configured = true; IsLocal = false } } |> fst
 
@@ -221,7 +221,7 @@ let ``replacement keeps old summary through consent running failure and navigati
     let cancelled = update CancelSend confirming |> fst
     assertState draft.Feedback cancelled.Feedback
     let sending, effect = update ConfirmSend confirming
-    assertState (Some (RegenerateSummary (1, project, document, draft.Feedback, true))) effect
+    assertState (Some (RegenerateSummary (1, project, document, draft.Feedback, true, []))) effect
     let running, _ = update (ReplacementAnswered (1, project, document, Ok (RemoteRunning None))) sending
     assertState (Shown generated) running.State
     let failed, _ = update (ReplacementPolled (running.Watch, Some (RemoteFailed RequestFailed))) running
@@ -277,13 +277,13 @@ let ``feedback is bounded and cancel failure leaves old summary without deleting
 let ``instruction is frozen across consent preserved on cancel and cleared on document change`` () =
     let draft = update (EditInstruction "  Compare os argumentos  ") reading |> fst
     let requesting, effect = update Summarize draft
-    assertState (Some (SendWithInstruction (1, project, document, false, "Compare os argumentos"))) effect
+    assertState (Some (SendWithInstruction (1, project, document, false, "Compare os argumentos", []))) effect
     let confirming = update (Responded (1, Error (ConfirmationRequired targetA))) requesting |> fst
     assertState confirming (update (EditInstruction "changed behind modal") confirming |> fst)
     let cancelled = update CancelSend confirming |> fst
     assertState draft.Instruction cancelled.Instruction
     let _, sent = update ConfirmSend confirming
-    assertState (Some (SendWithInstruction (2, project, document, true, "Compare os argumentos"))) sent
+    assertState (Some (SendWithInstruction (2, project, document, true, "Compare os argumentos", []))) sent
     let moved = update (ReaderChanged (Some other, Some document)) cancelled |> fst
     assertState "" moved.Instruction
     let accepted = update (Accepted (1, project, document, RemoteRunning None)) requesting |> fst
@@ -314,7 +314,7 @@ let ``following opened document fetches its job and invalidates old results`` ()
 let ``requesting a summary starts generating and sends one request`` () =
     let model, effect = update Summarize reading
     assertState (Generating 1) model.State
-    assertState (Some (Send (1, project, document, false))) effect
+    assertState (Some (Send (1, project, document, false, []))) effect
 
 [<Fact; Trait("Task", "T004"); Trait("Task", "T007")>]
 let ``requesting without an open document does nothing`` () =
@@ -345,7 +345,7 @@ let ``a failure is kept as the state and the researcher can ask again`` () =
     // After a failure the researcher can ask again.
     let again, effect = update Summarize failed
     assertState (Generating 2) again.State
-    assertState (Some (Send (2, project, document, false))) effect
+    assertState (Some (Send (2, project, document, false, []))) effect
 
 [<Fact; Trait("Task", "T004"); Trait("Task", "T007")>]
 let ``dismissing returns to idle and drops a late result`` () =
@@ -389,7 +389,7 @@ let ``a confirmation required answer asks the researcher and sends nothing more`
 let ``confirming repeats the request with the confirmed host and model under a new request number`` () =
     let model, effect = update ConfirmSend confirming
     assertState (Generating 2) model.State
-    assertState (Some (Send (2, project, document, true))) effect
+    assertState (Some (Send (2, project, document, true, []))) effect
 
 [<Fact; Trait("Task", "T007")>]
 let ``cancelling returns to idle and emits no effect`` () =
@@ -401,7 +401,7 @@ let ``cancelling returns to idle and emits no effect`` () =
     assertState Idle late.State
     assertState None lateEffect
     let _, again = update Summarize model
-    assertState (Some (Send (2, project, document, false))) again
+    assertState (Some (Send (2, project, document, false, []))) again
 
 [<Fact; Trait("Task", "T007")>]
 let ``confirm and cancel do nothing unless a confirmation is open, and a reader change closes it`` () =
@@ -445,7 +445,7 @@ let ``a service failure is kept as the state and offers another try that asks ag
     assertState (Failed (ServiceFailed (Some detail))) failed.State
     let again, effect = update Summarize failed
     assertState (Generating 2) again.State
-    assertState (Some (Send (2, project, document, false))) effect
+    assertState (Some (Send (2, project, document, false, []))) effect
     let late, _ = update (Responded (1, Error (ServiceFailed None))) again
     assertState (Generating 2) late.State
 
@@ -480,7 +480,7 @@ let ``local provider regeneration skips off-machine consent and submits immediat
     let shown = { withAvailable localConfigured with State = Shown generated }
     let sending, effect = update (Regenerate None) shown
     assertState (Some (Submitting 1)) sending.Replacement
-    assertState (Some (RegenerateSummary (1, project, document, "", false))) effect
+    assertState (Some (RegenerateSummary (1, project, document, "", false, []))) effect
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
 let ``confirming off-machine send names target and repeats with confirmSend true`` () =
@@ -490,7 +490,7 @@ let ``confirming off-machine send names target and repeats with confirmSend true
     assertState (Confirming targetA) asked.State
     let confirmed, effect = update ConfirmSend asked
     assertState (Generating 2) confirmed.State
-    assertState (Some (Send (2, project, document, true))) effect
+    assertState (Some (Send (2, project, document, true, []))) effect
 
 [<Fact; Trait("Task", "T010"); Trait("Task", "T007")>]
 let ``cancelling off-machine confirmation sends nothing`` () =
@@ -540,7 +540,7 @@ let ``confirming sends even if availability changed`` () =
     let asked = update (Responded (1, Error (ConfirmationRequired targetA))) generating |> fst
     let changed = update (AvailabilityChanged unconfigured) asked |> fst
     let _, effect = update ConfirmSend changed
-    assertState (Some (Send (2, project, document, true))) effect
+    assertState (Some (Send (2, project, document, true, []))) effect
 
 // F004 T002: the server owns the summary job; the client follows it by polling.
 
@@ -610,7 +610,7 @@ let ``a fetched state for a document she has left is dropped`` () =
 let ``leaving while the POST of a plan summary is in flight does not abort it`` () =
     let configured, _ = update (AvailabilityChanged cloudConfigured) reading
     let asking, sent = update Summarize configured
-    assertState (Some (Send (1, project, document, false))) sent
+    assertState (Some (Send (1, project, document, false, []))) sent
     let away, cancel = update (ReaderChanged (Some project, Some (Guid.NewGuid()))) asking
     assertState Idle away.State
     assertState None cancel
@@ -913,6 +913,115 @@ let ``a delete that fails while she is away is reported when she is back`` () =
     let last, _ = update (Dismissed (project, document, true)) failedFirst
     let back2, _ = update (ReaderChanged (Some project, Some document)) last
     assertState true (fst (update Refresh back2)).DismissFailed
+
+// ---- F008 T009: selected pages on send/regenerate, consent count and invalid selection ----
+
+let private largeGenerated =
+    { generated with PagesCovered = [ 105; 110; 118 ]; Points = [ { Text = "Main idea"; Pages = [ 105 ] } ] }
+
+[<Fact; Trait("Task", "T009")>]
+let ``selected pages are carried on Send and SendWithInstruction and cleared on reader change`` () =
+    let selected, _ = update (SetSelectedPages [ 118; 105; 105; 110 ]) reading
+    assertState [ 105; 110; 118 ] selected.SelectedPages
+    let _, sent = update Summarize selected
+    assertState (Some (Send (1, project, document, false, [ 105; 110; 118 ]))) sent
+    let withInstruction, _ =
+        selected
+        |> update (EditInstruction "  Foco  ")
+    let _, sentWithInstruction = update Summarize withInstruction
+    assertState (Some (SendWithInstruction (1, project, document, false, "Foco", [ 105; 110; 118 ]))) sentWithInstruction
+    let moved, _ = update (ReaderChanged (Some project, Some other)) selected
+    assertState [] moved.SelectedPages
+    let cleared, _ = update (SetSelectedPages []) selected
+    assertState [] cleared.SelectedPages
+
+[<Fact; Trait("Task", "T009")>]
+let ``confirming a selected-pages send repeats the selection and names its page count`` () =
+    let target : ConfirmTarget = { targetA with SelectedPageCount = Some 3 }
+    let selected, _ = update (SetSelectedPages [ 105; 110; 118 ]) reading
+    let asking, _ = update Summarize selected
+    let asked, _ = update (Responded (1, Error (ConfirmationRequired target))) asking
+    assertState (Confirming target) asked.State
+    Assert.Equal(Some 3, target.SelectedPageCount)
+    let _, sent = update ConfirmSend asked
+    assertState (Some (Send (2, project, document, true, [ 105; 110; 118 ]))) sent
+    // A whole-document confirmation has no selected count.
+    let wholeTarget =
+        match LexScholar.Client.SummaryStatus.failureOfBody """{"code":"confirmation_required","providerLabel":"Google Gemini","serviceHost":"generativelanguage.googleapis.com","model":"gemini-3.5-flash-lite"}""" with
+        | ConfirmationRequired value -> value
+        | other -> failwithf "Expected ConfirmationRequired, got %A" other
+    Assert.Equal(None, wholeTarget.SelectedPageCount)
+
+[<Fact; Trait("Task", "T009")>]
+let ``regeneration carries the current selection or defaults to the saved pages covered on large documents`` () =
+    let smallShown = { withAvailable localConfigured with State = Shown generated }
+    // On <=100-page documents with no explicit selection, regeneration sends [] (whole document).
+    let _, smallDefaulted = update (Regenerate None) smallShown
+    assertState (Some (RegenerateSummary (1, project, document, "", false, []))) smallDefaulted
+
+    let localShown = { withAvailable localConfigured with State = Shown largeGenerated; IsLargeDocument = true }
+    // On >100-page documents with no explicit selection: regeneration defaults to the saved summary's pages.
+    let _, defaulted = update (Regenerate None) localShown
+    assertState (Some (RegenerateSummary (1, project, document, "", false, [ 105; 110; 118 ]))) defaulted
+    assertState [ 105; 110; 118 ] (regenerationPages true [] (Shown largeGenerated))
+    assertState [] (regenerationPages false [] (Shown largeGenerated))
+    assertState [ 42 ] (regenerationPages true [ 42 ] (Shown largeGenerated))
+    assertState [] (regenerationPages true [] Idle)
+    // An explicit current selection wins over the saved coverage.
+    let selected, _ = update (SetSelectedPages [ 105; 110 ]) localShown
+    let _, explicit = update (Regenerate None) selected
+    assertState (Some (RegenerateSummary (1, project, document, "", false, [ 105; 110 ]))) explicit
+    // A cloud regeneration confirmed on the dialog mount keeps the same pages.
+    let cloudSelected, _ = update (SetSelectedPages [ 105; 110; 118 ]) { withAvailable cloudConfigured with State = Shown largeGenerated; IsLargeDocument = true }
+    let consenting, _ = update (Regenerate (Some targetA)) cloudSelected
+    let _, confirmed = update ConfirmSend consenting
+    assertState (Some (RegenerateSummary (1, project, document, "", true, [ 105; 110; 118 ]))) confirmed
+
+[<Fact; Trait("Task", "T009")>]
+let ``request body with pages omits selectedPages when empty and carries them when supplied`` () =
+    // Empty selection preserves the exact whole-document JSON.
+    assertState
+        (LexScholar.Client.SummaryStatus.requestBodyWithInstruction false None)
+        (LexScholar.Client.SummaryStatus.requestBodyWithInstructionAndPages false None [])
+    assertState
+        (LexScholar.Client.SummaryStatus.requestBodyWithInstruction true (Some "Foco"))
+        (LexScholar.Client.SummaryStatus.requestBodyWithInstructionAndPages true (Some "Foco") [])
+    let parse (body: string) =
+        use json = System.Text.Json.JsonDocument.Parse(body)
+        json.RootElement.Clone()
+    let withPages = parse (LexScholar.Client.SummaryStatus.requestBodyWithInstructionAndPages false (Some "Foco") [ 105; 110; 118 ])
+    Assert.False(withPages.GetProperty("confirmSend").GetBoolean())
+    Assert.Equal("Foco", withPages.GetProperty("instruction").GetString())
+    Assert.Equal<int list>([ 105; 110; 118 ], [ for page in withPages.GetProperty("selectedPages").EnumerateArray() -> page.GetInt32() ])
+    let malicious = "\"selectedPages\":[1]"
+    let escaped = parse (LexScholar.Client.SummaryStatus.requestBodyWithInstructionAndPages false (Some malicious) [ 105 ])
+    Assert.Equal(malicious, escaped.GetProperty("instruction").GetString())
+    Assert.Equal<int list>([ 105 ], [ for page in escaped.GetProperty("selectedPages").EnumerateArray() -> page.GetInt32() ])
+
+[<Fact; Trait("Task", "T009")>]
+let ``confirmation_required parses selectedPageCount and invalid_page_selection parses its reason`` () =
+    assertState
+        (ConfirmationRequired { targetA with SelectedPageCount = Some 3 })
+        (LexScholar.Client.SummaryStatus.failureOfBody """{"code":"confirmation_required","providerLabel":"Google Gemini","serviceHost":"generativelanguage.googleapis.com","model":"gemini-3.5-flash-lite","selectedPageCount":3}""")
+    for reason in [ "empty_selection"; "too_many_selected_pages"; "page_out_of_range"; "invalid_selection_format" ] do
+        assertState
+            (InvalidPageSelection reason)
+            (LexScholar.Client.SummaryStatus.failureOfBody ("{\"code\":\"invalid_page_selection\",\"reason\":\"" + reason + "\"}"))
+    assertState
+        (InvalidPageSelection "")
+        (LexScholar.Client.SummaryStatus.failureOfBody """{"code":"invalid_page_selection"}""")
+    // A failed job state maps the code the same way, without inventing a reason.
+    assertState
+        (Some (RemoteFailed (InvalidPageSelection "")))
+        (LexScholar.Client.SummaryStatus.parseRemote """{"status":"failed","code":"invalid_page_selection"}""")
+
+[<Fact; Trait("Task", "T009")>]
+let ``invalid page selection failures are explained in Brazilian Portuguese`` () =
+    Assert.Contains("Nenhuma página", LexScholar.Client.FailureTexts.summary (InvalidPageSelection "empty_selection"))
+    Assert.Contains("100 páginas", LexScholar.Client.FailureTexts.summary (InvalidPageSelection "too_many_selected_pages"))
+    Assert.Contains("fora do intervalo", LexScholar.Client.FailureTexts.summary (InvalidPageSelection "page_out_of_range"))
+    Assert.Contains("Formato inválido", LexScholar.Client.FailureTexts.summary (InvalidPageSelection "invalid_selection_format"))
+    Assert.Contains("Formato inválido", LexScholar.Client.FailureTexts.summary (InvalidPageSelection "unknown_reason"))
 
 [<Fact; Trait("Task", "T008")>]
 let ``delete confirmation can be cancelled or confirmed and failure closes immediately`` () =

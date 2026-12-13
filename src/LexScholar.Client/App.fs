@@ -276,7 +276,7 @@ module Api =
 
     let dismissSummary http project document = dismissSummaryAt false http project document
 
-    let summarize replacement (http: HttpClient) (projectId: Guid) (documentId: Guid) (confirmSend: bool) (instruction: string option) (cancellation: Threading.CancellationToken) : Async<Result<Summary.Remote, Summary.Failure>> = async {
+    let summarize replacement (http: HttpClient) (projectId: Guid) (documentId: Guid) (confirmSend: bool) (instruction: string option) (selectedPages: int list) (cancellation: Threading.CancellationToken) : Async<Result<Summary.Remote, Summary.Failure>> = async {
         try
             use! tokenResponse = http.GetAsync("api/antiforgery", cancellation) |> Async.AwaitTask
             if not tokenResponse.IsSuccessStatusCode then return Error Summary.RequestFailed
@@ -286,7 +286,7 @@ module Api =
                 let suffix = if replacement then "/regenerate" else ""
                 use request = new HttpRequestMessage(HttpMethod.Post, $"api/projects/{projectId:D}/documents/{documentId:D}/summary{suffix}")
                 request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
-                request.Content <- new StringContent(SummaryStatus.requestBodyWithInstruction confirmSend instruction, Encoding.UTF8, "application/json")
+                request.Content <- new StringContent(SummaryStatus.requestBodyWithInstructionAndPages confirmSend instruction selectedPages, Encoding.UTF8, "application/json")
                 use! response = http.SendAsync(request, cancellation) |> Async.AwaitTask
                 let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
                 if not response.IsSuccessStatusCode then return Error (SummaryStatus.failureOfBody body)
@@ -621,17 +621,17 @@ module private Ui =
     let private summaryPollMilliseconds = 2000
 
     let private summaryCommand http (effect: Summary.Effect option) : Cmd<Msg> =
-        let send request projectId documentId confirmSend instruction =
+        let send request projectId documentId confirmSend instruction selectedPages =
             Cmd.ofEffect (fun dispatch ->
                 Async.StartImmediate(async {
-                    match! Api.summarize false http projectId documentId confirmSend instruction Threading.CancellationToken.None with
+                    match! Api.summarize false http projectId documentId confirmSend instruction selectedPages Threading.CancellationToken.None with
                     | Ok remote -> dispatch (SummaryMsg (Summary.Accepted (request, projectId, documentId, remote)))
                     | Error failure -> dispatch (SummaryMsg (Summary.Responded (request, Error failure))) }))
         match effect with
-        | Some (Summary.RegenerateSummary (request, project, document, feedback, confirmSend)) ->
+        | Some (Summary.RegenerateSummary (request, project, document, feedback, confirmSend, selectedPages)) ->
             Cmd.ofEffect (fun dispatch ->
                 Async.StartImmediate(async {
-                    let! result = Api.summarize true http project document confirmSend (LexScholar.Domain.SummaryInstruction.normalize feedback) Threading.CancellationToken.None
+                    let! result = Api.summarize true http project document confirmSend (LexScholar.Domain.SummaryInstruction.normalize feedback) selectedPages Threading.CancellationToken.None
                     dispatch (SummaryMsg (Summary.ReplacementAnswered (request, project, document, result))) }))
         | Some (Summary.FetchReplacement (watch, project, document, delay)) ->
             Cmd.ofEffect (fun dispatch ->
@@ -645,10 +645,10 @@ module private Ui =
                 Async.StartImmediate(async {
                     let! succeeded = Api.dismissSummaryAt true http project document
                     dispatch (SummaryMsg (Summary.ReplacementCancelled (watch, project, document, succeeded))) }))
-        | Some (Summary.Send (request, project, document, confirmSend)) ->
-            send request project document confirmSend None
-        | Some (Summary.SendWithInstruction (request, project, document, confirmSend, instruction)) ->
-            send request project document confirmSend (Some instruction)
+        | Some (Summary.Send (request, project, document, confirmSend, selectedPages)) ->
+            send request project document confirmSend None selectedPages
+        | Some (Summary.SendWithInstruction (request, project, document, confirmSend, instruction, selectedPages)) ->
+            send request project document confirmSend (Some instruction) selectedPages
         | Some (Summary.Fetch (watch, projectId, documentId, delay)) ->
             Cmd.ofEffect (fun dispatch ->
                 Async.StartImmediate(async {
@@ -1855,7 +1855,7 @@ module private Ui =
                                     match activeProvider with
                                     | Some active when active.IsLocal -> dispatch (Summary.Regenerate None)
                                     | Some active ->
-                                        dispatch (Summary.Regenerate (Some { ProviderLabel = active.Label; ServiceHost = active.Host; Model = active.Model }))
+                                        dispatch (Summary.Regenerate (Some { ProviderLabel = active.Label; ServiceHost = active.Host; Model = active.Model; SelectedPageCount = None }))
                                     | None -> ())
                                 text Texts.regenerate
                             }
