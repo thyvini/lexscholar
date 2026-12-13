@@ -90,3 +90,25 @@ let ``an original that cannot be parsed is reported unavailable, not thrown`` ()
         File.WriteAllBytes(path, Array.create (int document.ByteLength) (byte 'x'))
         File.SetUnixFileMode(path, UnixFileMode.UserRead)
         Assert.Equal(Error Summarize.ExtractionError.DocumentUnavailable, extract workspace document.Id))
+
+[<Fact; Trait("Task", "T004")>]
+let ``extractAllPages extracts every physical page of a >100-page PDF without hitting the summary cap`` () =
+    withWorkspace (fun workspace ->
+        let document = import workspace "too-long.pdf"
+        Assert.True(document.PageCount > PdfText.maximumPages, $"Expected >100 pages, got {document.PageCount}")
+        match (PdfText.extractAllPages workspace document.Id CancellationToken.None).GetAwaiter().GetResult() with
+        | Error err -> Assert.Fail $"Expected Ok, got Error {err}"
+        | Ok pages ->
+            Assert.Equal(document.PageCount, pages.Length)
+            Assert.Equal<int list>([ 1 .. document.PageCount ], pages |> List.map _.Number))
+
+[<Fact; Trait("Task", "T004")>]
+let ``extractSelectedPages extracts only validated physical pages of a >100-page PDF without renumbering`` () =
+    withWorkspace (fun workspace ->
+        let document = import workspace "too-long.pdf"
+        let requested = [ document.PageCount; 1; 50; 75; 50 ]
+        match (PdfText.extractSelectedPages workspace document.Id requested CancellationToken.None).GetAwaiter().GetResult() with
+        | Error err -> Assert.Fail $"Expected Ok, got Error {err}"
+        | Ok pages ->
+            Assert.Equal<int list>([ 1; 50; 75; document.PageCount ], pages |> List.map _.Number)
+            Assert.All(pages, fun p -> Assert.False(String.IsNullOrWhiteSpace p.Text)))

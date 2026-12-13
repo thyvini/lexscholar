@@ -28,6 +28,7 @@
     <Compile Include="ChatCompletionsTests.fs" />
     <Compile Include="SummaryProviderStoreTests.fs" />
     <Compile Include="SummaryRepositoryTests.fs" />
+    <Compile Include="RetrievalRepositoryTests.fs" />
     <Compile Include="ProjectGoogleDocRepositoryTests.fs" />
     <Compile Include="GoogleDocsAuthStoreTests.fs" />
     <Compile Include="GoogleDocsClientsTests.fs" />
