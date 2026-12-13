@@ -19,7 +19,7 @@ specification or approval of every design decision:
 | Feature | Direction | Status |
 | --- | --- | --- |
 | F007 | Read-only Google Docs | Planned direction; specify the boundary before implementation. |
-| F008 | Large PDFs and local retrieval | Planned direction; specify the boundary before implementation. |
+| F008 | Large PDFs and local retrieval | Complete on `release/0.7.0` (`T001`–`T012`). |
 | F009 | Self-contained email readings taking 10–15 minutes | Planned direction; specify the boundary before implementation. |
 | F010 | Notebook | Tentative. |
 | F011 | Questions and answers | Tentative. |
