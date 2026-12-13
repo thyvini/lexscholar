@@ -93,6 +93,24 @@ type ProjectGoogleDocRow() =
     member val DocumentId = "" with get, set
     member val LinkedUtc = DateTimeOffset.MinValue with get, set
 
+type DocumentIndexStateRow() =
+    member val DocumentId = Guid.Empty with get, set
+    member val Status = "" with get, set
+    member val IndexedPageCount = 0 with get, set
+    member val ReadablePageCount = 0 with get, set
+    member val UnreadablePageCount = 0 with get, set
+    member val IndexVersion = 1 with get, set
+    member val UpdatedUtc = DateTimeOffset.MinValue with get, set
+    member val ErrorCode: string = null with get, set
+
+type DocumentPageRow() =
+    member val Id = 0L with get, set
+    member val DocumentId = Guid.Empty with get, set
+    member val PageNumber = 0 with get, set
+    member val IsReadable = 0 with get, set
+    member val CharCount = 0 with get, set
+    member val Text = "" with get, set
+
 type WorkspaceDb(options: DbContextOptions) =
     inherit DbContext(options)
     override _.ConfigureConventions(builder: ModelConfigurationBuilder) =
@@ -159,6 +177,27 @@ type WorkspaceDb(options: DbContextOptions) =
         googleDoc.Property<Guid>("ProjectId").ValueGeneratedNever() |> ignore
         googleDoc.Property<string>("DocumentId").IsRequired() |> ignore
         googleDoc.HasOne<ResearchProjectRow>().WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let indexState = model.Entity<DocumentIndexStateRow>()
+        indexState.ToTable("DocumentIndexStates", fun (table: TableBuilder<DocumentIndexStateRow>) ->
+            table.HasCheckConstraint("CK_DocumentIndexStates_Status", "Status IN ('pending', 'indexed', 'failed')") |> ignore
+            table.HasCheckConstraint("CK_DocumentIndexStates_Counts", "IndexedPageCount >= 0 AND ReadablePageCount >= 0 AND UnreadablePageCount >= 0 AND IndexedPageCount = ReadablePageCount + UnreadablePageCount") |> ignore
+            table.HasCheckConstraint("CK_DocumentIndexStates_IndexVersion", "IndexVersion >= 1") |> ignore
+            table.HasCheckConstraint("CK_DocumentIndexStates_ErrorCode", "(ErrorCode IS NULL OR ErrorCode IN ('document_unavailable', 'extraction_failed')) AND ((Status = 'failed' AND ErrorCode IS NOT NULL) OR (Status <> 'failed' AND ErrorCode IS NULL))") |> ignore) |> ignore
+        indexState.HasKey("DocumentId") |> ignore
+        indexState.Property<Guid>("DocumentId").ValueGeneratedNever() |> ignore
+        indexState.Property<string>("Status").IsRequired() |> ignore
+        indexState.HasOne<LibraryDocumentRow>().WithMany().HasForeignKey("DocumentId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let docPage = model.Entity<DocumentPageRow>()
+        docPage.ToTable("DocumentPages", fun (table: TableBuilder<DocumentPageRow>) ->
+            table.HasCheckConstraint("CK_DocumentPages_PageNumber", "PageNumber >= 1") |> ignore
+            table.HasCheckConstraint("CK_DocumentPages_IsReadable", "IsReadable IN (0, 1)") |> ignore
+            table.HasCheckConstraint("CK_DocumentPages_CharCount", "CharCount >= 0") |> ignore) |> ignore
+        docPage.HasKey("Id") |> ignore
+        docPage.Property<int64>("Id").ValueGeneratedOnAdd() |> ignore
+        docPage.Property<string>("Text").IsRequired() |> ignore
+        docPage.HasIndex([| "DocumentId"; "PageNumber" |]).IsUnique() |> ignore
+        docPage.HasIndex([| "DocumentId"; "PageNumber" |]).HasDatabaseName("IX_DocumentPages_Unreadable").HasFilter("IsReadable = 0") |> ignore
+        docPage.HasOne<LibraryDocumentRow>().WithMany().HasForeignKey("DocumentId").OnDelete(DeleteBehavior.Cascade) |> ignore
 
 module WorkspaceDb =
     let databasePath dataDirectory = Path.Combine(dataDirectory, "workspace.sqlite")

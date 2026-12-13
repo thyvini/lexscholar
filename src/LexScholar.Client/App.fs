@@ -276,7 +276,7 @@ module Api =
 
     let dismissSummary http project document = dismissSummaryAt false http project document
 
-    let summarize replacement (http: HttpClient) (projectId: Guid) (documentId: Guid) (confirmSend: bool) (instruction: string option) (cancellation: Threading.CancellationToken) : Async<Result<Summary.Remote, Summary.Failure>> = async {
+    let summarize replacement (http: HttpClient) (projectId: Guid) (documentId: Guid) (confirmSend: bool) (instruction: string option) (selectedPages: int list) (cancellation: Threading.CancellationToken) : Async<Result<Summary.Remote, Summary.Failure>> = async {
         try
             use! tokenResponse = http.GetAsync("api/antiforgery", cancellation) |> Async.AwaitTask
             if not tokenResponse.IsSuccessStatusCode then return Error Summary.RequestFailed
@@ -286,7 +286,7 @@ module Api =
                 let suffix = if replacement then "/regenerate" else ""
                 use request = new HttpRequestMessage(HttpMethod.Post, $"api/projects/{projectId:D}/documents/{documentId:D}/summary{suffix}")
                 request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
-                request.Content <- new StringContent(SummaryStatus.requestBodyWithInstruction confirmSend instruction, Encoding.UTF8, "application/json")
+                request.Content <- new StringContent(SummaryStatus.requestBodyWithInstructionAndPages confirmSend instruction selectedPages, Encoding.UTF8, "application/json")
                 use! response = http.SendAsync(request, cancellation) |> Async.AwaitTask
                 let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
                 if not response.IsSuccessStatusCode then return Error (SummaryStatus.failureOfBody body)
@@ -533,18 +533,159 @@ module GoogleDocsApi =
             return Error (GoogleDocs.readProblemOfCode (tryJsonString body "code"))
         | None -> return Error GoogleDocs.ReadProblem.RequestFailed }
 
+/// HTTP client for the local retrieval endpoints (F008 US1): search, coverage,
+/// per-document index status and reindex. Failures never carry response details.
+module RetrievalApi =
+    let private scopeQuery (scope: Retrieval.Scope) =
+        match scope with
+        | Retrieval.Scope.Library -> "scope=library"
+        | Retrieval.Scope.Project projectId -> $"scope=project&projectId={projectId:D}"
+        | Retrieval.Scope.Document documentId -> $"scope=document&documentId={documentId:D}"
+
+    let private scopeOf (name: string) (projectId: string) (documentId: string) =
+        match name, projectId, documentId with
+        | "project", id, _ when not (isNull id) -> Retrieval.Scope.Project (Guid.Parse id)
+        | "document", _, id when not (isNull id) -> Retrieval.Scope.Document (Guid.Parse id)
+        | _ -> Retrieval.Scope.Library
+
+    let private coverageOf (element: JsonElement) : Retrieval.Coverage =
+        { TotalDocuments = element.GetProperty("totalDocuments").GetInt32()
+          IndexedDocuments = element.GetProperty("indexedDocuments").GetInt32()
+          PendingDocuments = element.GetProperty("pendingDocuments").GetInt32()
+          FailedDocuments = element.GetProperty("failedDocuments").GetInt32()
+          UnreadablePages = element.GetProperty("unreadablePages").GetInt32()
+          DocumentsWithUnreadablePages = element.GetProperty("documentsWithUnreadablePages").GetInt32()
+          FullyUnreadableDocuments = element.GetProperty("fullyUnreadableDocuments").GetInt32() }
+
+    let private snippetSegment (element: JsonElement) : Retrieval.SnippetSegment =
+        { Text = element.GetProperty("text").GetString()
+          IsMatch = element.GetProperty("isMatch").GetBoolean() }
+
+    let private hit (element: JsonElement) : Retrieval.SearchHit =
+        { DocumentId = element.GetProperty("documentId").GetGuid()
+          OriginalFileName = element.GetProperty("originalFileName").GetString()
+          PageCount = element.GetProperty("pageCount").GetInt32()
+          PageNumber = element.GetProperty("pageNumber").GetInt32()
+          ContentUrl = element.GetProperty("contentUrl").GetString()
+          PageUrl = element.GetProperty("pageUrl").GetString()
+          Score = element.GetProperty("score").GetDouble()
+          Snippet = element.GetProperty("snippet").EnumerateArray() |> Seq.map snippetSegment |> Seq.toList }
+
+    let private optionalString (element: JsonElement) (name: string) =
+        let mutable value = Unchecked.defaultof<JsonElement>
+        if element.TryGetProperty(name, &value) && value.ValueKind = JsonValueKind.String then Some (value.GetString())
+        else None
+
+    let private problemOf (status: int) (body: string) =
+        try
+            use json = JsonDocument.Parse(body)
+            let root = json.RootElement
+            let code = optionalString root "code"
+            let reason = optionalString root "reason"
+            match status, code with
+            | 404, Some "not_found" -> Retrieval.RetrievalProblem.DocumentNotFound
+            | _ -> Retrieval.problemOfCode code reason
+        with _ -> Retrieval.RetrievalProblem.Transport
+
+    let search (http: HttpClient) (scope: Retrieval.Scope) (query: string) (limit: int) (offset: int) = async {
+        try
+            let path = $"api/retrieval/search?q={Uri.EscapeDataString query}&{scopeQuery scope}&limit={limit}&offset={offset}"
+            use! response = http.GetAsync(path) |> Async.AwaitTask
+            let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error (problemOf (int response.StatusCode) body)
+            else
+                use json = JsonDocument.Parse(body)
+                let root = json.RootElement
+                let parsed : Retrieval.SearchResponse =
+                    { Query = root.GetProperty("query").GetString()
+                      Scope =
+                        scopeOf
+                            (root.GetProperty("scope").GetString())
+                            (optionalString root "projectId" |> Option.defaultValue null)
+                            (optionalString root "documentId" |> Option.defaultValue null)
+                      TotalHits = root.GetProperty("totalHits").GetInt32()
+                      Limit = root.GetProperty("limit").GetInt32()
+                      Offset = root.GetProperty("offset").GetInt32()
+                      Hits = root.GetProperty("hits").EnumerateArray() |> Seq.map hit |> Seq.toList
+                      Coverage = coverageOf (root.GetProperty("coverage")) }
+                return Ok parsed
+        with _ -> return Error Retrieval.RetrievalProblem.Transport }
+
+    let status (http: HttpClient) (scope: Retrieval.Scope) = async {
+        try
+            use! response = http.GetAsync($"api/retrieval/status?{scopeQuery scope}") |> Async.AwaitTask
+            let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error (problemOf (int response.StatusCode) body)
+            else
+                use json = JsonDocument.Parse(body)
+                return Ok (coverageOf (json.RootElement.GetProperty("coverage")))
+        with _ -> return Error Retrieval.RetrievalProblem.Transport }
+
+    let documentIndex (http: HttpClient) (documentId: Guid) = async {
+        try
+            use! response = http.GetAsync($"api/documents/{documentId:D}/index") |> Async.AwaitTask
+            let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error (problemOf (int response.StatusCode) body)
+            else
+                use json = JsonDocument.Parse(body)
+                let root = json.RootElement
+                let status =
+                    match root.GetProperty("status").GetString(), optionalString root "errorCode" with
+                    | "pending", _ -> Retrieval.IndexStatus.Pending
+                    | "failed", code -> Retrieval.IndexStatus.Failed (defaultArg code "index_failed")
+                    | _ -> Retrieval.IndexStatus.Indexed
+                let parsed : Retrieval.DocumentIndex =
+                    { DocumentId = root.GetProperty("documentId").GetGuid()
+                      Status = status
+                      TotalPages = root.GetProperty("totalPages").GetInt32()
+                      IndexedPages = root.GetProperty("indexedPages").GetInt32()
+                      ReadablePages = root.GetProperty("readablePages").GetInt32()
+                      UnreadablePages = root.GetProperty("unreadablePages").GetInt32()
+                      UnreadablePageNumbers =
+                        root.GetProperty("unreadablePageNumbers").EnumerateArray() |> Seq.map _.GetInt32() |> Seq.toList
+                      UpdatedUtc =
+                        optionalString root "updatedUtc"
+                        |> Option.bind (fun value ->
+                            match DateTimeOffset.TryParse value with
+                            | true, instant -> Some instant
+                            | false, _ -> None) }
+                return Ok parsed
+        with _ -> return Error Retrieval.RetrievalProblem.Transport }
+
+    let reindex (http: HttpClient) (documentId: Guid option) = async {
+        try
+            use! tokenResponse = http.GetAsync("api/antiforgery") |> Async.AwaitTask
+            if not tokenResponse.IsSuccessStatusCode then return Error Retrieval.RetrievalProblem.Transport
+            else
+                let! tokenBody = tokenResponse.Content.ReadAsStringAsync() |> Async.AwaitTask
+                use tokenJson = JsonDocument.Parse(tokenBody)
+                use request = new HttpRequestMessage(HttpMethod.Post, "api/retrieval/reindex")
+                request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
+                let payload =
+                    documentId |> Option.map (fun id -> JsonSerializer.Serialize({| documentId = id |})) |> Option.defaultValue "{}"
+                request.Content <- new StringContent(payload, Encoding.UTF8, "application/json")
+                use! response = http.SendAsync(request) |> Async.AwaitTask
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                if not response.IsSuccessStatusCode then return Error (problemOf (int response.StatusCode) body)
+                else
+                    use json = JsonDocument.Parse(body)
+                    return Ok (json.RootElement.GetProperty("enqueued").GetInt32())
+        with _ -> return Error Retrieval.RetrievalProblem.Transport }
+
 /// The whole page: projects, shared library, summary provider setup, Google Docs, and the opened document's summary.
-type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; ShowLibrary: bool; PendingProjectOpen: bool; Onboarding: bool option }
+type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; ShowLibrary: bool; ShowRetrieval: bool; PendingProjectOpen: bool; Onboarding: bool option }
 
 type Msg =
     | FinishOnboarding
     | ShowLibrary
+    | ShowRetrieval
     | ProjectsMsg of Message
     | LibraryMsg of Library.Message
     | SummaryMsg of Summary.Message
     | ProviderMsg of SummaryProvider.Message
     | GoogleDocsMsg of GoogleDocs.Message
     | StatusMsg of SummaryStatus.StatusMessage
+    | RetrievalMsg of Retrieval.Message
 
 module private Ui =
     let command http = function
@@ -611,8 +752,9 @@ module private Ui =
             if changedResults then Library.update Library.Refresh library
             else library, None
         let showLibrary = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowLibrary
+        let showRetrieval = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowRetrieval
         let pendingProjectOpen = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.PendingProjectOpen
-        { state with Library = library; ShowLibrary = showLibrary; PendingProjectOpen = pendingProjectOpen },
+        { state with Library = library; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; PendingProjectOpen = pendingProjectOpen },
         Cmd.batch [
             effect |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none
             refresh |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none ]
@@ -621,17 +763,17 @@ module private Ui =
     let private summaryPollMilliseconds = 2000
 
     let private summaryCommand http (effect: Summary.Effect option) : Cmd<Msg> =
-        let send request projectId documentId confirmSend instruction =
+        let send request projectId documentId confirmSend instruction selectedPages =
             Cmd.ofEffect (fun dispatch ->
                 Async.StartImmediate(async {
-                    match! Api.summarize false http projectId documentId confirmSend instruction Threading.CancellationToken.None with
+                    match! Api.summarize false http projectId documentId confirmSend instruction selectedPages Threading.CancellationToken.None with
                     | Ok remote -> dispatch (SummaryMsg (Summary.Accepted (request, projectId, documentId, remote)))
                     | Error failure -> dispatch (SummaryMsg (Summary.Responded (request, Error failure))) }))
         match effect with
-        | Some (Summary.RegenerateSummary (request, project, document, feedback, confirmSend)) ->
+        | Some (Summary.RegenerateSummary (request, project, document, feedback, confirmSend, selectedPages)) ->
             Cmd.ofEffect (fun dispatch ->
                 Async.StartImmediate(async {
-                    let! result = Api.summarize true http project document confirmSend (LexScholar.Domain.SummaryInstruction.normalize feedback) Threading.CancellationToken.None
+                    let! result = Api.summarize true http project document confirmSend (LexScholar.Domain.SummaryInstruction.normalize feedback) selectedPages Threading.CancellationToken.None
                     dispatch (SummaryMsg (Summary.ReplacementAnswered (request, project, document, result))) }))
         | Some (Summary.FetchReplacement (watch, project, document, delay)) ->
             Cmd.ofEffect (fun dispatch ->
@@ -645,10 +787,10 @@ module private Ui =
                 Async.StartImmediate(async {
                     let! succeeded = Api.dismissSummaryAt true http project document
                     dispatch (SummaryMsg (Summary.ReplacementCancelled (watch, project, document, succeeded))) }))
-        | Some (Summary.Send (request, project, document, confirmSend)) ->
-            send request project document confirmSend None
-        | Some (Summary.SendWithInstruction (request, project, document, confirmSend, instruction)) ->
-            send request project document confirmSend (Some instruction)
+        | Some (Summary.Send (request, project, document, confirmSend, selectedPages)) ->
+            send request project document confirmSend None selectedPages
+        | Some (Summary.SendWithInstruction (request, project, document, confirmSend, instruction, selectedPages)) ->
+            send request project document confirmSend (Some instruction) selectedPages
         | Some (Summary.Fetch (watch, projectId, documentId, delay)) ->
             Cmd.ofEffect (fun dispatch ->
                 Async.StartImmediate(async {
@@ -672,6 +814,25 @@ module private Ui =
                     if delay then do! Async.Sleep summaryPollMilliseconds
                     let! result = Api.summaryStatuses http
                     dispatch (StatusMsg (SummaryStatus.StatusesLoaded (watch, result))) }))
+        | None -> Cmd.none
+
+    let retrievalCommand (http: HttpClient) (effect: Retrieval.Effect option) : Cmd<Msg> =
+        let toMessage message = RetrievalMsg message
+        let perform work toResult =
+            Cmd.OfAsync.perform work () (toResult >> toMessage)
+        match effect with
+        | Some (Retrieval.Effect.Search (request, scope, query, limit, offset)) ->
+            perform (fun () -> RetrievalApi.search http scope query limit offset) (fun result -> Retrieval.Message.SearchCompleted (request, result))
+        | Some (Retrieval.Effect.LoadCoverage (scope, request)) ->
+            perform (fun () -> RetrievalApi.status http scope) (fun result -> Retrieval.Message.CoverageLoaded (request, result))
+        | Some (Retrieval.Effect.ScheduleCoveragePoll (scope, request)) ->
+            perform (fun () -> async {
+                do! Async.Sleep 1000
+                return scope, request }) (fun (scope, request) -> Retrieval.Message.CoveragePollTick (scope, request))
+        | Some (Retrieval.Effect.Reindex documentId) ->
+            perform (fun () -> RetrievalApi.reindex http documentId) (fun result -> Retrieval.Message.Reindexed result)
+        | Some (Retrieval.Effect.LoadDocumentIndex (documentId, request)) ->
+            perform (fun () -> RetrievalApi.documentIndex http documentId) (fun result -> Retrieval.Message.DocumentIndexLoaded (documentId, request, result))
         | None -> Cmd.none
 
     let providerCommand http (effect: SummaryProvider.Effect option) : Cmd<Msg> =
@@ -717,7 +878,15 @@ module private Ui =
             let library, _ = Library.update Library.HideOptions state.Library
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             updateLibrary http javascript (Library.DeletionMsg Library.Deletion.Load)
-                { state with ShowLibrary = true; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
+                { state with ShowLibrary = true; ShowRetrieval = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
+        | ShowRetrieval ->
+            let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
+            let retrieval, effect = Retrieval.update Retrieval.Message.LoadCoverage state.Retrieval
+            { state with ShowRetrieval = true; ShowLibrary = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Retrieval = retrieval },
+            retrievalCommand http effect
+        | RetrievalMsg message ->
+            let retrieval, effect = Retrieval.update message state.Retrieval
+            { state with Retrieval = retrieval }, retrievalCommand http effect
         | ProviderMsg message ->
             let provider, effect = SummaryProvider.update message state.Provider
             let googleDocs =
@@ -733,7 +902,9 @@ module private Ui =
                 else state.Provider
             let showLibrary =
                 if googleDocs.Project.ViewerOpen then false else state.ShowLibrary
-            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary },
+            let showRetrieval =
+                if googleDocs.Project.ViewerOpen then false else state.ShowRetrieval
+            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval },
             googleDocsCommand http navigation effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
@@ -806,6 +977,51 @@ module private Ui =
             else state.GoogleDocs, None
         let state = { state with GoogleDocs = googleDocs }
         let command = Cmd.batch [ command; googleDocsCommand http navigation googleSyncEffect ]
+        // The retrieval scope follows the active project, and any import or confirmed
+        // deletion can change what is indexed, so coverage is reloaded while searching.
+        let retrieval, retrievalEffects =
+            let activeChanged =
+                state.Projects.HasLoaded && state.Retrieval.ActiveProjectId <> state.Projects.Snapshot.Active
+            let reloadCoverage =
+                match msg with
+                | LibraryMsg (Library.Uploaded (Ok (Library.Imported _)))
+                | LibraryMsg (Library.DeletionMsg (Library.Deletion.Loaded (_, Ok _, _))) -> state.ShowRetrieval
+                | _ -> false
+            if activeChanged then
+                let retrieval, effect =
+                    Retrieval.update (Retrieval.Message.SetActiveProject state.Projects.Snapshot.Active) state.Retrieval
+                if reloadCoverage then
+                    let retrieval, coverageEffect = Retrieval.update Retrieval.Message.LoadCoverage retrieval
+                    retrieval, [ effect; coverageEffect ]
+                else
+                    retrieval, [ effect ]
+            elif reloadCoverage then
+                let retrieval, effect = Retrieval.update Retrieval.Message.LoadCoverage state.Retrieval
+                retrieval, [ effect ]
+            else
+                state.Retrieval, []
+
+        // A newly opened document loads its per-document index when large
+        // (>100 pages) and clears the retrieval selection otherwise, so a
+        // selection never leaks across documents (F008 US2).
+        let retrieval, retrievalEffects =
+            if before = viewOf state then
+                retrieval, retrievalEffects
+            else
+                match snd (viewOf state) with
+                | Some documentId ->
+                    match state.Library.Associations |> List.tryFind (fun item -> item.Document.Id = documentId) with
+                    | Some association when association.Document.PageCount > PageSelection.maximumPages ->
+                        let retrieval, effect = Retrieval.update (Retrieval.Message.LoadDocumentIndex documentId) retrieval
+                        retrieval, retrievalEffects @ [ effect ]
+                    | Some _ ->
+                        let retrieval, effect = Retrieval.update Retrieval.Message.ClearDocumentScope retrieval
+                        retrieval, retrievalEffects @ [ effect ]
+                    | None -> retrieval, retrievalEffects
+                | None -> retrieval, retrievalEffects
+        let state = { state with Retrieval = retrieval }
+        let command =
+            Cmd.batch [ command; yield! retrievalEffects |> List.map (retrievalCommand http) ]
         let statuses, statusEffect =
             match msg with
             | SummaryMsg (Summary.Accepted _ | Summary.Responded _ | Summary.Dismissed _)
@@ -823,6 +1039,23 @@ module private Ui =
         let summary, _ = Summary.update (Summary.AvailabilityChanged available) state.Summary
         let state = { state with Summary = summary }
         let summary, effects = Summary.followOpened state.Library state.Summary
+        // Keep the summary's large-document flag and selected pages in step
+        // with the opened document and the retrieval selection (F008 US2).
+        // Summary ignores these while a send is frozen, so consent always
+        // matches what is sent.
+        let isLarge =
+            match state.Library.Opened with
+            | Some documentId ->
+                state.Library.Associations
+                |> List.exists (fun item -> item.Document.Id = documentId && item.Document.PageCount > PageSelection.maximumPages)
+            | None -> false
+        let summary =
+            let summary =
+                if summary.IsLargeDocument = isLarge then summary
+                else fst (Summary.update (Summary.SetLargeDocument isLarge) summary)
+            let selectedPages = Retrieval.selectedPagesList state.Retrieval
+            if summary.SelectedPages = selectedPages then summary
+            else fst (Summary.update (Summary.SetSelectedPages selectedPages) summary)
         { state with Summary = summary }, Cmd.batch [ command; yield! effects |> List.map (Some >> summaryCommand http) ]
 
     let roleLabel = function
@@ -1121,6 +1354,9 @@ module private Ui =
                     text Texts.space
                     text (Texts.providerFeedbackPrivacy target.ProviderLabel target.ServiceHost target.Model)
             }
+            cond target.SelectedPageCount <| function
+                | Some count -> p { attr.``class`` "send-selected-pages"; text (Texts.selectedPageCountNotice count) }
+                | None -> empty ()
             p { attr.id "send-information"; attr.``class`` "send-info"; text Texts.providerConfirmPrivacyNote }
             div {
                 attr.``class`` "send-actions"
@@ -1713,9 +1949,12 @@ module private Ui =
                     }
         }
 
-    let summaryView (document: Library.Document) (summary: Summary.Model) (provider: SummaryProvider.Model) dispatch dispatchProvider =
+    let summaryView (document: Library.Document) (summary: Summary.Model) (provider: SummaryProvider.Model) (retrieval: Retrieval.Model) dispatchRetrieval dispatch dispatchProvider =
         let activeProvider = SummaryProvider.activeOf provider
         concat {
+            cond (document.PageCount > PageSelection.maximumPages) <| function
+                | true -> RetrievalView.largeDocumentSelector document.Id document.PageCount retrieval retrieval.DocumentIndex dispatchRetrieval
+                | false -> empty ()
             cond summary.State <| function
                 | Summary.Generating _ ->
                     span {
@@ -1802,7 +2041,11 @@ module private Ui =
                 | true -> p { attr.``class`` "error"; "role" => "alert"; text Texts.dismissFailed }
                 | false -> empty ()
             cond summary.State <| function
-                | Summary.Shown generated -> summaryPanel document generated (match summary.Replacement with None | Some (Summary.ReplacementFailed _) -> false | _ -> true) dispatch
+                | Summary.Shown generated ->
+                    concat {
+                        summaryPanel document generated (match summary.Replacement with None | Some (Summary.ReplacementFailed _) -> false | _ -> true) dispatch
+                        RetrievalView.partialCoverageBanner generated.PagesCovered.Length document.PageCount
+                    }
                 | Summary.ConfirmingDelete generated -> summaryPanel document generated false dispatch
                 | _ -> empty ()
             cond summary.State <| function
@@ -1855,7 +2098,9 @@ module private Ui =
                                     match activeProvider with
                                     | Some active when active.IsLocal -> dispatch (Summary.Regenerate None)
                                     | Some active ->
-                                        dispatch (Summary.Regenerate (Some { ProviderLabel = active.Label; ServiceHost = active.Host; Model = active.Model }))
+                                        let pages = Summary.regenerationPages summary.IsLargeDocument summary.SelectedPages summary.State
+                                        let count = if pages.IsEmpty then None else Some pages.Length
+                                        dispatch (Summary.Regenerate (Some { ProviderLabel = active.Label; ServiceHost = active.Host; Model = active.Model; SelectedPageCount = count }))
                                     | None -> ())
                                 text Texts.regenerate
                             }
@@ -1969,7 +2214,8 @@ module private Ui =
         let opened = state.Library.Associations |> List.tryFind (fun item -> Some item.Document.Id = state.Library.Opened)
         let projectLabel = projectName |> Option.defaultValue ""
         let location =
-            if state.ShowLibrary then Some Texts.library
+            if state.ShowRetrieval then Some Texts.retrievalTitle
+            elif state.ShowLibrary then Some Texts.library
             elif state.GoogleDocs.Project.ViewerOpen then Some Texts.googleDocsManuscriptHeading
             else opened |> Option.map (fun item -> item.Document.FileName)
         let breadcrumb = [ projectName; location ] |> List.choose id |> String.concat Texts.breadcrumbSeparator
@@ -2072,6 +2318,14 @@ module private Ui =
                                 | true -> small { attr.``class`` "library-count"; text (string state.Library.Documents.Length) }
                                 | false -> empty ()
                         }
+                        button {
+                            attr.``type`` "button"
+                            "aria-label" => Texts.retrievalTitle
+                            "data-testid" => "retrieval-navigation"
+                            attr.``class`` (if state.ShowRetrieval then "library-navigation selected" else "library-navigation")
+                            on.click (fun _ -> dispatch' ShowRetrieval)
+                            text Texts.retrievalNavButton
+                        }
                         projectForm model dispatch
                         section {
                             h2 { text Texts.projects }
@@ -2136,10 +2390,13 @@ module private Ui =
                         cond state.ShowLibrary <| function
                             | true -> libraryView state.Library (LibraryMsg >> dispatch')
                             | false -> empty ()
-                        cond (not state.ShowLibrary && state.GoogleDocs.Project.ViewerOpen) <| function
+                        cond state.ShowRetrieval <| function
+                            | true -> RetrievalView.view state.Retrieval (RetrievalMsg >> dispatch')
+                            | false -> empty ()
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && state.GoogleDocs.Project.ViewerOpen) <| function
                             | true -> manuscriptView state.GoogleDocs (GoogleDocsMsg >> dispatch')
                             | false -> empty ()
-                        cond (not state.ShowLibrary && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
                             | true -> p { attr.``class`` "empty-main"; text Texts.chooseDocument }
                             | false -> empty ()
                         cond state.Library.RoleError <| function
@@ -2150,7 +2407,7 @@ module private Ui =
                                     text (FailureTexts.library failure)
                                 }
                             | None -> empty ()
-                        cond (if state.ShowLibrary || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
+                        cond (if state.ShowRetrieval || state.ShowLibrary || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
                             | Some association ->
                                 section {
                                     let document = association.Document
@@ -2171,7 +2428,7 @@ module private Ui =
                                             span { "aria-hidden" => "true"; text "↗" }
                                         }
                                     }
-                                    summaryView document state.Summary state.Provider (SummaryMsg >> dispatch') (ProviderMsg >> dispatch')
+                                    summaryView document state.Summary state.Provider state.Retrieval (RetrievalMsg >> dispatch') (SummaryMsg >> dispatch') (ProviderMsg >> dispatch')
                                 }
                             | None -> empty ()
                     }
@@ -2222,7 +2479,7 @@ type App() =
                 let target = UriBuilder(entryUri)
                 target.Host <- "127.0.0.1"
                 target.Path <- "/index.html"
-                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = None },
+                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; ShowLibrary = false; ShowRetrieval = false; PendingProjectOpen = false; Onboarding = None },
                 Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo(target.Uri.ToString(), forceLoad = true, replace = true))
             else
                 let library, libraryEffect = Library.update Library.LoadLibrary Library.initial
@@ -2235,7 +2492,7 @@ type App() =
                     | None -> GoogleDocs.initial, Cmd.none
                 let googleDocs, googleEffect = GoogleDocs.update GoogleDocs.LoadConnection googleBase
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses
-                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; ShowLibrary = false; PendingProjectOpen = false; Onboarding = remembered },
+                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; ShowLibrary = false; ShowRetrieval = false; PendingProjectOpen = false; Onboarding = remembered },
                 Cmd.batch [ stripQueryCmd
                             Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect

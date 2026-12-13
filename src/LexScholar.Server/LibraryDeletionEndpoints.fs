@@ -78,6 +78,9 @@ let private map order (app: WebApplication) (directory: string) (autoStart: bool
             let jobs = (app :> IApplicationBuilder).Properties["LexScholar.SummaryJobs"] :?> SummaryJobs
             match LibraryDeletion.admitFenced jobs (LibraryDeletionRepository.admit coordination directory) operation ids revision with
             | Ok id ->
+                match (app :> IApplicationBuilder).Properties.TryGetValue("LexScholar.RetrievalIndexer") with
+                | true, (:? RetrievalIndexer as indexer) -> indexer.FenceDocuments ids
+                | _ -> ()
                 if autoStart then operations.Start id |> ignore
                 Results.Accepted(value = {| operationId = id |})
             | Error LibraryDeletion.AdmissionError.InvalidSelection -> invalid ()

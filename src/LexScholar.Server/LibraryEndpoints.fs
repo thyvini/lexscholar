@@ -88,7 +88,7 @@ let associationRequest (request: HttpRequest) = task {
         return role, documentId
     with :? JsonException -> return None, None }
 
-let map (app: WebApplication) (configuration: WorkspaceConfiguration) (jobs: SummaryJobs) (coordination: LibraryCoordination) =
+let map (app: WebApplication) (configuration: WorkspaceConfiguration) (jobs: SummaryJobs) (coordination: LibraryCoordination) (indexer: RetrievalIndexer) =
     let directory = configuration.DataDirectory
     let store : Library.Store =
         { ListDocuments = fun () -> LibraryRepository.list directory
@@ -131,7 +131,10 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) (jobs: Sum
             | Ok outcome ->
                 let document = Library.documentView outcome.Document
                 if outcome.Reused then return Results.Ok(document)
-                else return Results.Created(document.ContentUrl, document) })) |> ignore
+                else
+                    RetrievalRepository.markPending coordination directory outcome.Document.Id
+                    indexer.Enqueue outcome.Document.Id
+                    return Results.Created(document.ContentUrl, document) })) |> ignore
 
     app.MapGet("/api/projects/{projectId:guid}/documents", Func<Guid, IResult>(fun projectId ->
         match Library.listForProject store projectId with

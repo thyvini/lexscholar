@@ -89,3 +89,34 @@ type WorkspaceDbModelSnapshot() =
         googleDoc.Property<System.DateTimeOffset>("LinkedUtc").HasConversion<UtcDateTimeOffsetConverter>().HasColumnType("TEXT") |> ignore
         googleDoc.HasKey("ProjectId") |> ignore
         googleDoc.HasOne("LexScholar.Infrastructure.ResearchProjectRow", null).WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let indexState = model.Entity("LexScholar.Infrastructure.DocumentIndexStateRow")
+        indexState.ToTable("DocumentIndexStates", fun (table: TableBuilder) ->
+            table.HasCheckConstraint("CK_DocumentIndexStates_Status", "Status IN ('pending', 'indexed', 'failed')") |> ignore
+            table.HasCheckConstraint("CK_DocumentIndexStates_Counts", "IndexedPageCount >= 0 AND ReadablePageCount >= 0 AND UnreadablePageCount >= 0 AND IndexedPageCount = ReadablePageCount + UnreadablePageCount") |> ignore
+            table.HasCheckConstraint("CK_DocumentIndexStates_IndexVersion", "IndexVersion >= 1") |> ignore
+            table.HasCheckConstraint("CK_DocumentIndexStates_ErrorCode", "(ErrorCode IS NULL OR ErrorCode IN ('document_unavailable', 'extraction_failed')) AND ((Status = 'failed' AND ErrorCode IS NOT NULL) OR (Status <> 'failed' AND ErrorCode IS NULL))") |> ignore) |> ignore
+        indexState.Property<System.Guid>("DocumentId").ValueGeneratedNever().HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        indexState.Property<string>("Status").IsRequired().HasColumnType("TEXT") |> ignore
+        indexState.Property<int>("IndexedPageCount").HasColumnType("INTEGER") |> ignore
+        indexState.Property<int>("ReadablePageCount").HasColumnType("INTEGER") |> ignore
+        indexState.Property<int>("UnreadablePageCount").HasColumnType("INTEGER") |> ignore
+        indexState.Property<int>("IndexVersion").HasColumnType("INTEGER") |> ignore
+        indexState.Property<System.DateTimeOffset>("UpdatedUtc").HasConversion<UtcDateTimeOffsetConverter>().HasColumnType("TEXT") |> ignore
+        indexState.Property<string>("ErrorCode").HasColumnType("TEXT") |> ignore
+        indexState.HasKey("DocumentId") |> ignore
+        indexState.HasOne("LexScholar.Infrastructure.LibraryDocumentRow", null).WithMany().HasForeignKey("DocumentId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let docPage = model.Entity("LexScholar.Infrastructure.DocumentPageRow")
+        docPage.ToTable("DocumentPages", fun (table: TableBuilder) ->
+            table.HasCheckConstraint("CK_DocumentPages_PageNumber", "PageNumber >= 1") |> ignore
+            table.HasCheckConstraint("CK_DocumentPages_IsReadable", "IsReadable IN (0, 1)") |> ignore
+            table.HasCheckConstraint("CK_DocumentPages_CharCount", "CharCount >= 0") |> ignore) |> ignore
+        docPage.Property<int64>("Id").ValueGeneratedOnAdd().HasColumnType("INTEGER") |> ignore
+        docPage.Property<System.Guid>("DocumentId").HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        docPage.Property<int>("PageNumber").HasColumnType("INTEGER") |> ignore
+        docPage.Property<int>("IsReadable").HasColumnType("INTEGER") |> ignore
+        docPage.Property<int>("CharCount").HasColumnType("INTEGER") |> ignore
+        docPage.Property<string>("Text").IsRequired().HasColumnType("TEXT") |> ignore
+        docPage.HasKey("Id") |> ignore
+        docPage.HasIndex([| "DocumentId"; "PageNumber" |]).IsUnique() |> ignore
+        docPage.HasIndex([| "DocumentId"; "PageNumber" |]).HasDatabaseName("IX_DocumentPages_Unreadable").HasFilter("IsReadable = 0") |> ignore
+        docPage.HasOne("LexScholar.Infrastructure.LibraryDocumentRow", null).WithMany().HasForeignKey("DocumentId").OnDelete(DeleteBehavior.Cascade) |> ignore

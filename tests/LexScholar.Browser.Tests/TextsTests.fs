@@ -38,7 +38,7 @@ let ``project and library failures have Portuguese messages and unknown codes ar
 
 [<Fact; Trait("Task", "T010")>]
 let ``summary failures are Portuguese and unknown details are never shown`` () =
-    let target : Summary.ConfirmTarget = { ProviderLabel = "Google Gemini"; ServiceHost = "generativelanguage.googleapis.com"; Model = "gemini-3.5-flash-lite" }
+    let target : Summary.ConfirmTarget = { ProviderLabel = "Google Gemini"; ServiceHost = "generativelanguage.googleapis.com"; Model = "gemini-3.5-flash-lite"; SelectedPageCount = None }
     let failures = [ Summary.Unavailable; Summary.NoText; Summary.NotEnoughText; Summary.TooManyPages; Summary.NotConfigured; Summary.RateLimited; Summary.ProviderChanged; Summary.ServiceFailed None; Summary.ServiceFailed (Some "technical details"); Summary.RequestFailed; Summary.ConfirmationRequired target ]
     for failure in failures do Assert.False(String.IsNullOrWhiteSpace(FailureTexts.summary failure))
     Assert.Equal(Texts.genericFailure, FailureTexts.summary (Summary.ServiceFailed (Some "technical details")))

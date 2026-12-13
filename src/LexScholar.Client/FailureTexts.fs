@@ -25,6 +25,14 @@ let project = function
     | Projects.NotFound -> Texts.missingProject
     | Projects.RequestFailed -> Texts.genericFailure
 
+let invalidPageSelection (reason: string) = Texts.invalidPageSelection reason
+
+let pageSelectionError = function
+    | LexScholar.Domain.PageSelectionError.EmptySelection -> Texts.pageSelectionErrorEmpty
+    | LexScholar.Domain.PageSelectionError.TooManySelectedPages _ -> Texts.pageSelectionErrorTooMany
+    | LexScholar.Domain.PageSelectionError.PageOutOfRange(page, totalPages) -> Texts.pageSelectionErrorOutOfRange page totalPages
+    | LexScholar.Domain.PageSelectionError.InvalidSyntax -> Texts.pageSelectionErrorInvalidFormat
+
 let summary = function
     | Summary.Unavailable -> Texts.summaryUnavailable
     | Summary.NoText -> Texts.summaryNoText
@@ -33,6 +41,7 @@ let summary = function
     | Summary.NotConfigured -> Texts.summaryNotConfigured
     | Summary.RateLimited -> Texts.summaryRateLimited
     | Summary.ProviderChanged -> Texts.summaryProviderChanged
+    | Summary.InvalidPageSelection reason -> invalidPageSelection reason
     | Summary.ServiceFailed _ | Summary.RequestFailed | Summary.ConfirmationRequired _ -> Texts.genericFailure
 
 let summaryCode = function
@@ -99,3 +108,19 @@ let googleReadProblem = function
     | GoogleDocs.ReadProblem.Disconnected -> Texts.googleDocsErrorDisconnected
     | GoogleDocs.ReadProblem.Unreachable -> Texts.googleDocsErrorUnreachable
     | GoogleDocs.ReadProblem.RequestFailed -> Texts.genericFailure
+
+let retrievalProblem = function
+    | Retrieval.RetrievalProblem.InvalidQuery "empty_query" -> Texts.retrievalErrorEmptyQuery
+    | Retrieval.RetrievalProblem.InvalidQuery "query_too_long" -> Texts.retrievalErrorQueryTooLong
+    | Retrieval.RetrievalProblem.InvalidQuery "no_searchable_terms" -> Texts.retrievalErrorNoSearchableTerms
+    | Retrieval.RetrievalProblem.InvalidQuery "too_many_clauses" -> Texts.retrievalErrorTooManyClauses
+    | Retrieval.RetrievalProblem.InvalidQuery _ -> Texts.retrievalErrorNoSearchableTerms
+    | Retrieval.RetrievalProblem.InvalidScope -> Texts.retrievalErrorInvalidScope
+    | Retrieval.RetrievalProblem.InvalidPagination -> Texts.retrievalErrorInvalidPagination
+    | Retrieval.RetrievalProblem.ProjectNotFound -> Texts.retrievalErrorProjectNotFound
+    | Retrieval.RetrievalProblem.DocumentNotFound -> Texts.retrievalErrorDocumentNotFound
+    | Retrieval.RetrievalProblem.Transport -> Texts.retrievalErrorTransport
+
+let retrievalIndexError = function
+    | "document_unavailable" -> Texts.retrievalDocIndexFailedUnavailable
+    | _ -> Texts.retrievalDocIndexFailed

@@ -280,3 +280,102 @@ let googleDocsErrorUnsupportedDoc = "Este arquivo não é um Google Doc nativo e
 let googleDocsErrorRateLimited = "O Google Docs limitou temporariamente as requisições. Aguarde alguns instantes e tente novamente."
 let googleDocsErrorDisconnected = "A leitura foi interrompida porque o Google Docs foi desconectado ou suas credenciais foram alteradas."
 let googleDocsErrorUnreachable = "Não foi possível alcançar o Google Docs agora. O vínculo foi mantido; tente novamente."
+
+let retrievalTitle = "Buscar nos PDFs"
+let retrievalNavButton = "Buscar"
+let retrievalQueryLabel = "Termos ou frase exata"
+let retrievalQueryPlaceholder = "ex.: constituição, \"danos morais\", trabalhador*"
+let retrievalQueryHint = "Busca local neste computador, sem enviar dados. Use aspas para frases exatas e * ao final da palavra para prefixos."
+let retrievalSubmit = "Buscar"
+let retrievalSearching = "Buscando…"
+let retrievalScopeLabel = "Escopo da busca"
+let retrievalScopeProject = "Projeto atual"
+let retrievalScopeLibrary = "Biblioteca compartilhada"
+let retrievalScopeDocument = "Este documento"
+let retrievalClearDocumentScope = "Voltar ao escopo completo"
+let retrievalIndexingPending (pending: int) (total: int) =
+    if pending = 1 then
+        $"Indexação local em andamento: 1 de {total} documentos ainda está sendo indexado."
+    else
+        $"Indexação local em andamento: {pending} de {total} documentos ainda estão sendo indexados."
+let retrievalIndexingFailed (failed: int) =
+    if failed = 1 then
+        "1 documento não pôde ser indexado localmente. Verifique o arquivo ou reindexe."
+    else
+        $"{failed} documentos não puderam ser indexados localmente. Verifique os arquivos ou reindexe."
+let retrievalCoverageSummary (indexed: int) (total: int) =
+    if total = 1 then
+        $"{indexed} de 1 documento indexado localmente."
+    else
+        $"{indexed} de {total} documentos indexados localmente."
+let retrievalReindex = "Reindexar"
+let retrievalReindexing = "Reindexando…"
+let retrievalReindexEnqueued (count: int) =
+    if count = 0 then
+        "Nenhum documento pendente ou com falha para reindexar."
+    elif count = 1 then
+        "1 documento enviado para reindexação local."
+    else
+        $"{count} documentos enviados para reindexação local."
+let retrievalNoOcrNotice (unreadablePages: int) (docsWithUnreadable: int) (fullyUnreadableDocs: int) =
+    let affectedDocs = max docsWithUnreadable fullyUnreadableDocs
+    let pagesText = pageCount unreadablePages
+    let docsText = documentCount affectedDocs
+    let fullyText =
+        if fullyUnreadableDocs <= 0 then ""
+        elif fullyUnreadableDocs = 1 then " (1 PDF inteiramente sem camada de texto)"
+        else $" ({fullyUnreadableDocs} PDFs inteiramente sem camada de texto)"
+    $"Aviso (sem OCR): {pagesText} em {docsText}{fullyText} não possuem camada de texto legível (páginas escaneadas ou em imagem) e não podem ser pesquisadas. O LexScholar não realiza OCR."
+let retrievalResultsCount (total: int) =
+    if total = 1 then "1 passagem encontrada"
+    else $"{total} passagens encontradas"
+let retrievalPageBadge (pageNumber: int) (totalPages: int) = $"p. {pageNumber} de {totalPages}"
+let retrievalOpenPage (pageNumber: int) = $"Abrir p. {pageNumber}"
+let retrievalEmptyResults (query: string) = $"Nenhuma passagem encontrada para \"{query}\"."
+let retrievalEmptyHint = "Tente termos diferentes, use prefixo com * (ex.: trabalhador*) ou verifique se há documentos pendentes ou sem camada de texto."
+let retrievalPaginationLabel = "Paginação dos resultados"
+let retrievalPreviousPage = "Anterior"
+let retrievalNextPage = "Próxima"
+let retrievalPageIndicator (current: int) (total: int) = $"Página {current} de {total}"
+let retrievalDocIndexPending = "Indexação local pendente para este PDF."
+let retrievalDocIndexFailed = "A indexação local deste PDF falhou. Tente reindexar."
+let retrievalDocIndexFailedUnavailable = "O arquivo original deste PDF está ausente ou alterado e não pôde ser indexado."
+let retrievalDocIndexReady (readable: int) (total: int) = $"Indexado localmente: {readable} de {total} páginas com texto pesquisável."
+let retrievalDocUnreadablePages (pageList: int list) = $"Sem camada de texto (sem OCR): {pages pageList}."
+let retrievalErrorEmptyQuery = "Digite ao menos um termo para buscar."
+let retrievalErrorQueryTooLong = "A consulta ultrapassa o limite de 500 caracteres. Encurte a busca e tente novamente."
+let retrievalErrorNoSearchableTerms = "Informe ao menos uma palavra ou número pesquisável (pontuação isolada não é pesquisável)."
+let retrievalErrorTooManyClauses = "A busca ultrapassa o limite de 20 termos ou frases. Reduza a consulta e tente novamente."
+let retrievalErrorInvalidScope = "O escopo de busca selecionado é inválido. Selecione um projeto ou a biblioteca e tente novamente."
+let retrievalErrorInvalidPagination = "A página de resultados solicitada é inválida. Volte ao início da busca."
+let retrievalErrorProjectNotFound = missingProject
+let retrievalErrorDocumentNotFound = missingDocument
+let retrievalErrorTransport = "Não foi possível concluir a busca local. Tente novamente."
+let partialCoverageNotice (pagesCoveredCount: int) (totalPages: int) = $"Resumo parcial: {pagesCoveredCount} de {totalPages} páginas"
+let largeDocumentSelectorTitle = "Selecionar páginas deste documento"
+let largeDocumentSearchLabel = "Buscar neste documento"
+let largeDocumentSearchPlaceholder = "Termos ou frase exata para encontrar páginas"
+let selectHitPages = "Selecionar páginas encontradas (até 100)"
+let selectPageLabel (pageNumber: int) = $"Selecionar página {pageNumber}"
+let rangeExpressionLabel = "Páginas e intervalos"
+let rangeExpressionPlaceholder = "1-25, 42, 105-120"
+let rangeExpressionHint = "Informe páginas e intervalos separados por vírgula, por exemplo: 1-25, 42, 105-120."
+let applyRangeExpression = "Aplicar páginas"
+let clearSelectedPages = "Limpar seleção"
+let selectedPagesCounter (count: int) = $"{count} / {LexScholar.Domain.PageSelection.maximumPages} páginas"
+let selectedPageCountNotice (count: int) =
+    if count = 1 then "Será enviada 1 página selecionada e qualquer instrução opcional."
+    else $"Serão enviadas {count} páginas selecionadas e qualquer instrução opcional."
+let selectedUnreadableWarning (pageList: int list) = $"Atenção: páginas selecionadas sem camada de texto (sem OCR): {pages pageList}. Elas não poderão ser resumidas."
+let pageSelectionErrorEmpty = "Nenhuma página selecionada. Selecione ao menos uma página."
+let pageSelectionErrorTooMany = $"Selecione no máximo {LexScholar.Domain.PageSelection.maximumPages} páginas."
+let pageSelectionErrorOutOfRange (page: int) (totalPages: int) = $"A página {page} está fora do intervalo de 1 a {totalPages} páginas."
+let pageSelectionErrorOutOfRangeGeneric = "A seleção inclui uma página fora do intervalo deste documento."
+let pageSelectionErrorInvalidFormat = "Formato inválido. Use páginas e intervalos separados por vírgula, por exemplo: 1-25, 42, 105-120."
+let invalidPageSelection (reason: string) =
+    match reason with
+    | "empty_selection" -> pageSelectionErrorEmpty
+    | "too_many_selected_pages" -> pageSelectionErrorTooMany
+    | "page_out_of_range" -> pageSelectionErrorOutOfRangeGeneric
+    | "invalid_selection_format" -> pageSelectionErrorInvalidFormat
+    | _ -> pageSelectionErrorInvalidFormat

@@ -6,6 +6,7 @@
     <Compile Include="Projects.fs" />
     <Compile Include="Documents.fs" />
     <Compile Include="Summaries.fs" />
+    <Compile Include="Retrieval.fs" />
     <Compile Include="SummaryProvider.fs" />
     <Compile Include="GoogleDocs.fs" />
   </ItemGroup>
