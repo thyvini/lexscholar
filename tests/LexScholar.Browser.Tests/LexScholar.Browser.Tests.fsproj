@@ -33,6 +33,7 @@
     <Compile Include="GoogleDocsStateTests.fs" />
     <Compile Include="RetrievalStateTests.fs" />
     <Compile Include="RetrievalJourneyTests.fs" />
+    <Compile Include="LargePdfSummaryJourneyTests.fs" />
     <Compile Include="SummaryProviderJourneyTests.fs" />
     <Compile Include="GoogleDocsJourneyTests.fs" />
     <Compile Include="SummaryStatusStateTests.fs" />

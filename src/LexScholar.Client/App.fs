@@ -1000,6 +1000,25 @@ module private Ui =
                 retrieval, [ effect ]
             else
                 state.Retrieval, []
+
+        // A newly opened document loads its per-document index when large
+        // (>100 pages) and clears the retrieval selection otherwise, so a
+        // selection never leaks across documents (F008 US2).
+        let retrieval, retrievalEffects =
+            if before = viewOf state then
+                retrieval, retrievalEffects
+            else
+                match snd (viewOf state) with
+                | Some documentId ->
+                    match state.Library.Associations |> List.tryFind (fun item -> item.Document.Id = documentId) with
+                    | Some association when association.Document.PageCount > PageSelection.maximumPages ->
+                        let retrieval, effect = Retrieval.update (Retrieval.Message.LoadDocumentIndex documentId) retrieval
+                        retrieval, retrievalEffects @ [ effect ]
+                    | Some _ ->
+                        let retrieval, effect = Retrieval.update Retrieval.Message.ClearDocumentScope retrieval
+                        retrieval, retrievalEffects @ [ effect ]
+                    | None -> retrieval, retrievalEffects
+                | None -> retrieval, retrievalEffects
         let state = { state with Retrieval = retrieval }
         let command =
             Cmd.batch [ command; yield! retrievalEffects |> List.map (retrievalCommand http) ]
@@ -1020,6 +1039,23 @@ module private Ui =
         let summary, _ = Summary.update (Summary.AvailabilityChanged available) state.Summary
         let state = { state with Summary = summary }
         let summary, effects = Summary.followOpened state.Library state.Summary
+        // Keep the summary's large-document flag and selected pages in step
+        // with the opened document and the retrieval selection (F008 US2).
+        // Summary ignores these while a send is frozen, so consent always
+        // matches what is sent.
+        let isLarge =
+            match state.Library.Opened with
+            | Some documentId ->
+                state.Library.Associations
+                |> List.exists (fun item -> item.Document.Id = documentId && item.Document.PageCount > PageSelection.maximumPages)
+            | None -> false
+        let summary =
+            let summary =
+                if summary.IsLargeDocument = isLarge then summary
+                else fst (Summary.update (Summary.SetLargeDocument isLarge) summary)
+            let selectedPages = Retrieval.selectedPagesList state.Retrieval
+            if summary.SelectedPages = selectedPages then summary
+            else fst (Summary.update (Summary.SetSelectedPages selectedPages) summary)
         { state with Summary = summary }, Cmd.batch [ command; yield! effects |> List.map (Some >> summaryCommand http) ]
 
     let roleLabel = function
@@ -1318,6 +1354,9 @@ module private Ui =
                     text Texts.space
                     text (Texts.providerFeedbackPrivacy target.ProviderLabel target.ServiceHost target.Model)
             }
+            cond target.SelectedPageCount <| function
+                | Some count -> p { attr.``class`` "send-selected-pages"; text (Texts.selectedPageCountNotice count) }
+                | None -> empty ()
             p { attr.id "send-information"; attr.``class`` "send-info"; text Texts.providerConfirmPrivacyNote }
             div {
                 attr.``class`` "send-actions"
@@ -1910,9 +1949,12 @@ module private Ui =
                     }
         }
 
-    let summaryView (document: Library.Document) (summary: Summary.Model) (provider: SummaryProvider.Model) dispatch dispatchProvider =
+    let summaryView (document: Library.Document) (summary: Summary.Model) (provider: SummaryProvider.Model) (retrieval: Retrieval.Model) dispatchRetrieval dispatch dispatchProvider =
         let activeProvider = SummaryProvider.activeOf provider
         concat {
+            cond (document.PageCount > PageSelection.maximumPages) <| function
+                | true -> RetrievalView.largeDocumentSelector document.Id document.PageCount retrieval retrieval.DocumentIndex dispatchRetrieval
+                | false -> empty ()
             cond summary.State <| function
                 | Summary.Generating _ ->
                     span {
@@ -1999,7 +2041,11 @@ module private Ui =
                 | true -> p { attr.``class`` "error"; "role" => "alert"; text Texts.dismissFailed }
                 | false -> empty ()
             cond summary.State <| function
-                | Summary.Shown generated -> summaryPanel document generated (match summary.Replacement with None | Some (Summary.ReplacementFailed _) -> false | _ -> true) dispatch
+                | Summary.Shown generated ->
+                    concat {
+                        summaryPanel document generated (match summary.Replacement with None | Some (Summary.ReplacementFailed _) -> false | _ -> true) dispatch
+                        RetrievalView.partialCoverageBanner generated.PagesCovered.Length document.PageCount
+                    }
                 | Summary.ConfirmingDelete generated -> summaryPanel document generated false dispatch
                 | _ -> empty ()
             cond summary.State <| function
@@ -2052,7 +2098,9 @@ module private Ui =
                                     match activeProvider with
                                     | Some active when active.IsLocal -> dispatch (Summary.Regenerate None)
                                     | Some active ->
-                                        dispatch (Summary.Regenerate (Some { ProviderLabel = active.Label; ServiceHost = active.Host; Model = active.Model; SelectedPageCount = None }))
+                                        let pages = Summary.regenerationPages summary.IsLargeDocument summary.SelectedPages summary.State
+                                        let count = if pages.IsEmpty then None else Some pages.Length
+                                        dispatch (Summary.Regenerate (Some { ProviderLabel = active.Label; ServiceHost = active.Host; Model = active.Model; SelectedPageCount = count }))
                                     | None -> ())
                                 text Texts.regenerate
                             }
@@ -2380,7 +2428,7 @@ module private Ui =
                                             span { "aria-hidden" => "true"; text "↗" }
                                         }
                                     }
-                                    summaryView document state.Summary state.Provider (SummaryMsg >> dispatch') (ProviderMsg >> dispatch')
+                                    summaryView document state.Summary state.Provider state.Retrieval (RetrievalMsg >> dispatch') (SummaryMsg >> dispatch') (ProviderMsg >> dispatch')
                                 }
                             | None -> empty ()
                     }
