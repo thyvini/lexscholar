@@ -492,12 +492,27 @@ let ``selecting hit pages scopes strictly to the target document, deduplicates, 
     Assert.Equal<Set<int>>(Set.empty, libSelected.SelectedPages)
     Assert.Equal(Some LexScholar.Domain.PageSelectionError.EmptySelection, libSelected.SelectionError)
 
-    // SubmitDocumentSearch forces Scope.Document docId atomically.
+    // SubmitDocumentSearch forces Scope.Document docId atomically and clears prior cross-document selection/coverage.
     let mDocSearch, docEffect =
-        { initial with Scope = Scope.Library; QueryDraft = "constituicao" }
+        { initial with
+            Scope = Scope.Document otherDocId
+            QueryDraft = "constituicao"
+            SelectedPages = Set.ofList [ 1; 2 ]
+            RangeExpression = "1-2"
+            Coverage = Some cov }
         |> update (Message.SubmitDocumentSearch docId)
     Assert.Equal(docScope, mDocSearch.Scope)
+    Assert.Equal<Set<int>>(Set.empty, mDocSearch.SelectedPages)
+    Assert.Equal("", mDocSearch.RangeExpression)
+    Assert.Equal(None, mDocSearch.Coverage)
     Assert.Equal(Some (Effect.Search (1, docScope, "constituicao", defaultLimit, 0)), docEffect)
+    // Error path bumps SearchRequest so any late in-flight completion is ignored.
+    let mBadDocSearch, badDocEffect =
+        { mDocSearch with QueryDraft = "   " }
+        |> update (Message.SubmitDocumentSearch docId)
+    Assert.Equal(None, badDocEffect)
+    Assert.Equal(2, mBadDocSearch.SearchRequest)
+    Assert.Equal(None, mBadDocSearch.SubmittedQuery)
 
     let manyHits = [ for page in 1..120 -> sampleHit docId page ]
     let mMany = { initial with Scope = docScope; Response = Some (sampleResponse docScope "q" manyHits.Length 0 cov manyHits) }

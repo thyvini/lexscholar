@@ -299,26 +299,39 @@ let update (message: Message) (model: Model) : Model * Effect option =
 
     | Message.SubmitDocumentSearch documentId ->
         let targetScope = Scope.Document documentId
-        let sameScope = model.Scope = targetScope
-        match RetrievalQuery.parse model.QueryDraft with
+        let scopedModel =
+            if model.Scope = targetScope then
+                model
+            else
+                { model with
+                    Scope = targetScope
+                    Response = None
+                    SubmittedQuery = None
+                    Offset = 0
+                    Coverage = None
+                    CoverageError = None
+                    CoverageLoading = false
+                    CoverageRequest = model.CoverageRequest + 1
+                    SelectedPages = Set.empty
+                    RangeExpression = ""
+                    SelectionError = None }
+        let req = scopedModel.SearchRequest + 1
+        match RetrievalQuery.parse scopedModel.QueryDraft with
         | Error err ->
-            { model with
-                Scope = targetScope
-                Response = if sameScope then model.Response else None
+            { scopedModel with
+                SearchRequest = req
+                SubmittedQuery = None
                 Searching = false
                 SearchError = Some (mapQueryError err) },
             None
         | Ok parsed ->
-            let req = model.SearchRequest + 1
-            { model with
-                Scope = targetScope
+            { scopedModel with
                 SubmittedQuery = Some parsed.Raw
                 Offset = 0
                 SearchRequest = req
                 Searching = true
-                Response = if sameScope then model.Response else None
                 SearchError = None },
-            Some (Effect.Search (req, targetScope, parsed.Raw, model.Limit, 0))
+            Some (Effect.Search (req, targetScope, parsed.Raw, scopedModel.Limit, 0))
 
     | Message.SearchCompleted (req, result) when req = model.SearchRequest ->
         match result with
