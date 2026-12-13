@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Review of a pull request through Antigravity CLI (`agy -p`, default) or
-# Codex CLI (`REVIEW_PROVIDER=codex`). A different model family from the Claude
-# developer, so its mistakes are less likely to overlap. Every PR needs it (see
-# the merge gate in AGENTS.md).
+# Review of a pull request through Antigravity CLI (`agy -p`, default), Codex
+# CLI (`REVIEW_PROVIDER=codex`) or OpenCode (`REVIEW_PROVIDER=opencode`, whose
+# free models need neither agy nor API credit). A different model family from
+# the Claude developer, so its mistakes are less likely to overlap. Every PR
+# needs it (see the merge gate in AGENTS.md).
 #
 #   scripts/gpt-review.sh <pr> [--post]
 #
@@ -13,10 +14,12 @@
 # check can't come from anyone else's token.
 #
 # Environment variables:
-#   REVIEW_PROVIDER   gemini (default, via `agy -p`) or codex (via `codex exec`)
+#   REVIEW_PROVIDER   gemini (default, via `agy -p`), codex (via `codex exec`)
+#                     or opencode (via `opencode run`, for when agy quota is out)
 #   GEMINI_MODEL      Model for `agy` (default: gemini-4-hydrogen-medium)
 #   GEMINI_EFFORT     Effort for `agy` (default: medium)
 #   CODEX_MODEL       Model override for Codex CLI
+#   OPENCODE_MODEL    Model for `opencode run` (default: opencode/muse-ember-1.1-free#high)
 #   REVIEWER_CONFIG_DIR
 #                     Directory with `app-id` and `private-key.pem` for --post
 #                     (default: ~/.config/pull-request-reviewer)
@@ -34,8 +37,11 @@ case "$provider" in
   codex)
     command -v codex >/dev/null || { echo "Codex CLI not found; install it and run 'codex login'." >&2; exit 1; }
     ;;
+  opencode)
+    command -v opencode >/dev/null || { echo "OpenCode CLI not found; install it from opencode.ai." >&2; exit 1; }
+    ;;
   *)
-    echo "Unsupported REVIEW_PROVIDER '$provider'; expected 'gemini' or 'codex'." >&2
+    echo "Unsupported REVIEW_PROVIDER '$provider'; expected 'gemini', 'codex' or 'opencode'." >&2
     exit 1
     ;;
 esac
@@ -200,7 +206,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as out:
   model="$gemini_model"
   cli_label="Antigravity CLI"
   reviewer_label="Gemini"
-else
+elif [ "$provider" = "codex" ]; then
   model_args=()
   [ -n "${CODEX_MODEL:-}" ] && model_args=(-m "$CODEX_MODEL")
   if ! codex exec --sandbox read-only --cd "$review_tree" "${model_args[@]}" --output-last-message "$work/review.md" \
@@ -216,6 +222,83 @@ else
   model="${model:-unknown model}"
   cli_label="Codex CLI"
   reviewer_label="GPT"
+else
+  # OpenCode has no read-only sandbox flag, so it runs from this trusted scratch
+  # directory, not the PR checkout: the PR tree is readable data only, its own
+  # config and agents never load, and the agent below denies every edit, shell
+  # command, network call, subagent and read outside the PR tree (so it cannot
+  # reach the reviewer app key).
+  opencode_model="${OPENCODE_MODEL:-opencode/muse-ember-1.1-free#high}"
+  cat >"$work/opencode.jsonc" <<'EOF'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "reviewer",
+  "agents": {
+    "reviewer": {
+      "description": "Read-only pull request reviewer",
+      "mode": "primary",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "external_directory", "resource": "{env:REVIEW_TREE}/*", "effect": "allow" }
+      ]
+    }
+  }
+}
+EOF
+  if ! (cd "$work" && REVIEW_TREE="$review_tree" opencode run --archived --format json \
+      --agent reviewer --model "$opencode_model" \
+      "The PR head checkout is $review_tree; read its files by absolute path. Read $work/prompt.md and follow its instructions exactly. Your final message must be only the review it asks for.") \
+      >"$work/opencode.ndjson" 2>"$log"; then
+    echo "OpenCode failed; see $log" >&2
+    tail -5 "$log" >&2
+    exit 1
+  fi
+  # Keep only the text of the last assistant message; the rest is session
+  # bookkeeping and tool events. Text parts are grouped by message rather than
+  # assumed consecutive, so interleaved tool events cannot split the answer.
+  if ! python3 - "$work/opencode.ndjson" "$work/review.md" <<'PY' 2>>"$log"; then
+import json, sys
+messages = {}
+order = []
+with open(sys.argv[1], encoding="utf-8") as events:
+    for line in events:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        part = event.get("part") or {}
+        if event.get("type") != "text" or not part.get("text"):
+            continue
+        message_id = part.get("messageID") or ""
+        if message_id not in messages:
+            messages[message_id] = []
+            order.append(message_id)
+        messages[message_id].append(part["text"])
+text = ""
+for message_id in reversed(order):
+    candidate = "".join(messages[message_id]).strip()
+    if candidate:
+        text = candidate
+        break
+if not text:
+    sys.exit(1)
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    out.write(text + "\n")
+PY
+    echo "OpenCode did not return a successful review; see $log" >&2
+    tail -5 "$log" >&2
+    exit 1
+  fi
+  model="${opencode_model##*/}"
+  model="${model%%#*}"
+  cli_label="OpenCode"
+  reviewer_label="OpenCode"
 fi
 
 cat "$work/review.md"
