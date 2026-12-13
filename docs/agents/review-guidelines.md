@@ -1,6 +1,6 @@
 # Review guidelines
 
-What a reviewer checks on a LexScholar pull request. `scripts/gpt-review.sh` gives this file to the reviewer agent (`agy` or Codex); any other reviewer (a person, Greptile's custom instructions) can use it too. AGENTS.md and `docs/agents/codebase.md` are the background.
+What a reviewer checks on a LexScholar pull request. `scripts/gpt-review.sh` gives this file to the reviewer agent (`agy`, Codex or OpenCode); any other reviewer (a person, Greptile's custom instructions) can use it too. AGENTS.md and `docs/agents/codebase.md` are the background.
 
 ## What to check, in this order
 
