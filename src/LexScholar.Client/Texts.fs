@@ -351,3 +351,31 @@ let retrievalErrorInvalidPagination = "A página de resultados solicitada é inv
 let retrievalErrorProjectNotFound = missingProject
 let retrievalErrorDocumentNotFound = missingDocument
 let retrievalErrorTransport = "Não foi possível concluir a busca local. Tente novamente."
+let partialCoverageNotice (pagesCoveredCount: int) (totalPages: int) = $"Resumo parcial: {pagesCoveredCount} de {totalPages} páginas"
+let largeDocumentSelectorTitle = "Selecionar páginas deste documento"
+let largeDocumentSearchLabel = "Buscar neste documento"
+let largeDocumentSearchPlaceholder = "Termos ou frase exata para encontrar páginas"
+let selectHitPages = "Selecionar páginas encontradas (até 100)"
+let selectPageLabel (pageNumber: int) = $"Selecionar página {pageNumber}"
+let rangeExpressionLabel = "Páginas e intervalos"
+let rangeExpressionPlaceholder = "1-25, 42, 105-120"
+let rangeExpressionHint = "Informe páginas e intervalos separados por vírgula, por exemplo: 1-25, 42, 105-120."
+let applyRangeExpression = "Aplicar páginas"
+let clearSelectedPages = "Limpar seleção"
+let selectedPagesCounter (count: int) = $"{count} / {LexScholar.Domain.PageSelection.maximumPages} páginas"
+let selectedPageCountNotice (count: int) =
+    if count = 1 then "Será enviada 1 página selecionada e qualquer instrução opcional."
+    else $"Serão enviadas {count} páginas selecionadas e qualquer instrução opcional."
+let selectedUnreadableWarning (pageList: int list) = $"Atenção: páginas selecionadas sem camada de texto (sem OCR): {pages pageList}. Elas não poderão ser resumidas."
+let pageSelectionErrorEmpty = "Nenhuma página selecionada. Selecione ao menos uma página."
+let pageSelectionErrorTooMany = $"Selecione no máximo {LexScholar.Domain.PageSelection.maximumPages} páginas."
+let pageSelectionErrorOutOfRange (page: int) (totalPages: int) = $"A página {page} está fora do intervalo de 1 a {totalPages} páginas."
+let pageSelectionErrorOutOfRangeGeneric = "A seleção inclui uma página fora do intervalo deste documento."
+let pageSelectionErrorInvalidFormat = "Formato inválido. Use páginas e intervalos separados por vírgula, por exemplo: 1-25, 42, 105-120."
+let invalidPageSelection (reason: string) =
+    match reason with
+    | "empty_selection" -> pageSelectionErrorEmpty
+    | "too_many_selected_pages" -> pageSelectionErrorTooMany
+    | "page_out_of_range" -> pageSelectionErrorOutOfRangeGeneric
+    | "invalid_selection_format" -> pageSelectionErrorInvalidFormat
+    | _ -> pageSelectionErrorInvalidFormat

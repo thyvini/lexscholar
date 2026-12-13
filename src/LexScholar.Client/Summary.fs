@@ -26,7 +26,9 @@ type Progress =
 type ConfirmTarget =
     { ProviderLabel: string
       ServiceHost: string
-      Model: string }
+      Model: string
+      /// Readable selected pages about to leave this machine, when a subset was supplied (F008 US2).
+      SelectedPageCount: int option }
 
 type Failure =
     | Unavailable
@@ -39,6 +41,8 @@ type Failure =
     /// The server's own explanation, when it gave one.
     | ServiceFailed of detail: string option
     | RequestFailed
+    /// The supplied page selection was rejected (`reason`: `empty_selection`, `too_many_selected_pages`, `page_out_of_range` or `invalid_selection_format`).
+    | InvalidPageSelection of reason: string
     /// What is about to leave this machine and has not been confirmed.
     | ConfirmationRequired of ConfirmTarget
 
@@ -92,7 +96,11 @@ type Model =
       CancelledReplacements: int list
       ReplacementCancels: Map<Guid * Guid, int>
       Submissions: (int * Guid * Guid) list
-      UncertainReplacements: (Guid * Guid) list }
+      UncertainReplacements: (Guid * Guid) list
+      /// Physical pages selected for a subset summary; empty means the whole document (F008 US2).
+      SelectedPages: int list
+      /// Whether the open document exceeds 100 pages (so regeneration without a new selection defaults to saved PagesCovered).
+      IsLargeDocument: bool }
 
 type Message =
     | EditFeedback of string
@@ -102,6 +110,8 @@ type Message =
     | CancelReplacement
     | ReplacementCancelled of watch: int * project: Guid * document: Guid * succeeded: bool
     | EditInstruction of string
+    | SetSelectedPages of int list
+    | SetLargeDocument of bool
     | Summarize
     | Dismiss
     | Delete
@@ -120,11 +130,11 @@ type Message =
     | ReaderChanged of project: Guid option * document: Guid option
 
 type Effect =
-    | RegenerateSummary of request: int * project: Guid * document: Guid * feedback: string * confirmSend: bool
+    | RegenerateSummary of request: int * project: Guid * document: Guid * feedback: string * confirmSend: bool * selectedPages: int list
     | FetchReplacement of watch: int * project: Guid * document: Guid * delay: bool
     | CancelRegeneration of watch: int * project: Guid * document: Guid
-    | Send of request: int * project: Guid * document: Guid * confirmSend: bool
-    | SendWithInstruction of request: int * project: Guid * document: Guid * confirmSend: bool * instruction: string
+    | Send of request: int * project: Guid * document: Guid * confirmSend: bool * selectedPages: int list
+    | SendWithInstruction of request: int * project: Guid * document: Guid * confirmSend: bool * instruction: string * selectedPages: int list
     | Fetch of watch: int * project: Guid * document: Guid * delay: bool
     | DeleteSummary of project: Guid * document: Guid
 
@@ -147,7 +157,19 @@ let initial =
       CancelledReplacements = []
       ReplacementCancels = Map.empty
       Submissions = []
-      UncertainReplacements = [] }
+      UncertainReplacements = []
+      SelectedPages = []
+      IsLargeDocument = false }
+
+/// Pages a regeneration should send: the current explicit selection, or — for >100-page
+/// documents when none was supplied — the pages the saved summary covered.
+let regenerationPages (isLargeDocument: bool) (selectedPages: int list) (state: State) : int list =
+    if not selectedPages.IsEmpty then selectedPages
+    elif not isLargeDocument then []
+    else
+        match state with
+        | Shown generated -> generated.PagesCovered
+        | _ -> []
 
 /// Pending admission/cancellation belongs to a pair, never to the currently displayed view.
 let replacementBusy (model: Model) =
@@ -156,6 +178,17 @@ let replacementBusy (model: Model) =
         Map.containsKey (project, document) model.ReplacementCancels
         || model.Submissions |> List.exists (fun (_, p, d) -> (p, d) = (project, document))
     | _ -> false
+
+/// Whether `SelectedPages` and `IsLargeDocument` can be modified: frozen during confirmation,
+/// in-flight generation/replacement, or deletion confirmation so consent always matches what is sent.
+let private selectionEditable (model: Model) =
+    match model.State with
+    | Idle | Failed _ -> true
+    | Shown _ ->
+        match model.Replacement with
+        | None | Some (ReplacementFailed _) -> not (replacementBusy model)
+        | _ -> false
+    | Confirming _ | Generating _ | Running | ConfirmingDelete _ | Dismissing _ -> false
 
 let private changeCancellation pair delta model =
     let count = (Map.tryFind pair model.ReplacementCancels |> Option.defaultValue 0) + delta
@@ -177,10 +210,24 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
         let request = model.Request + 1
         let effect =
             match LexScholar.Domain.SummaryInstruction.normalize model.Instruction with
-            | None -> Send (request, project, document, confirmSend)
-            | Some instruction -> SendWithInstruction (request, project, document, confirmSend, instruction)
+            | None -> Send (request, project, document, confirmSend, model.SelectedPages)
+            | Some instruction -> SendWithInstruction (request, project, document, confirmSend, instruction, model.SelectedPages)
         { model with State = Generating request; Progress = None; Request = request; Claim = request }, Some effect
     match message with
+    | SetSelectedPages pages when selectionEditable model ->
+        let pages =
+            if isNull (box pages) then []
+            else
+                pages
+                |> List.filter (fun p -> p >= 1)
+                |> List.distinct
+                |> List.sort
+                |> List.truncate LexScholar.Domain.PageSelection.maximumPages
+        { model with SelectedPages = pages }, None
+    | SetSelectedPages _ -> model, None
+    | SetLargeDocument isLarge when selectionEditable model ->
+        { model with IsLargeDocument = isLarge }, None
+    | SetLargeDocument _ -> model, None
     | EditInstruction value when model.State = Idle ->
         let value = if isNull value then "" else value
         if value.Length <= LexScholar.Domain.SummaryInstruction.maximumCharacters then
@@ -287,7 +334,7 @@ let private updateCore (message: Message) (model: Model) : Model * Effect option
         | Error failure -> { model with State = Failed failure; Progress = None }, None
     | ReaderChanged (project, document) when (project, document) <> (model.Project, model.Document) ->
         let abandoned, effect = abandon model
-        { abandoned with Project = project; Document = document; DismissFailed = false; Instruction = "" }, effect
+        { abandoned with Project = project; Document = document; DismissFailed = false; Instruction = ""; SelectedPages = []; IsLargeDocument = false }, effect
     | _ -> model, None
 
 /// Replacement jobs never enter the legacy destructive dismissal lifecycle.
@@ -319,7 +366,7 @@ let update message model =
         | Some project, Some document ->
             let request = model.Request + 1
             { model with Replacement = Some (Submitting request); Request = request; Watch = model.Watch + 1; Submissions = (request, project, document) :: model.Submissions },
-            Some (RegenerateSummary (request, project, document, model.Feedback, confirmSend))
+            Some (RegenerateSummary (request, project, document, model.Feedback, confirmSend, regenerationPages model.IsLargeDocument model.SelectedPages model.State))
         | _ -> model, None
     match message with
     | EditFeedback value when editable model ->
