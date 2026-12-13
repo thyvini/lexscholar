@@ -672,8 +672,112 @@ module RetrievalApi =
                     return Ok (json.RootElement.GetProperty("enqueued").GetInt32())
         with _ -> return Error Retrieval.RetrievalProblem.Transport }
 
+/// HTTP client for the project notebook endpoints (F010 US1): note CRUD under
+/// `/api/projects/{id}/notes`, with antiforgery tokens on unsafe requests.
+/// Failures map through `Notebook.problemOfCode`; no response details leak.
+module NotebookApi =
+    let private optionalString (element: JsonElement) (name: string) =
+        let mutable value = Unchecked.defaultof<JsonElement>
+        if element.TryGetProperty(name, &value) && value.ValueKind = JsonValueKind.String then Some (value.GetString())
+        else None
+
+    let private instantOf (element: JsonElement) (name: string) : DateTimeOffset =
+        match optionalString element name with
+        | Some value ->
+            match DateTimeOffset.TryParse(value, Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.RoundtripKind) with
+            | true, instant -> instant
+            | false, _ -> DateTimeOffset.MinValue
+        | None -> DateTimeOffset.MinValue
+
+    let private citationOf (element: JsonElement) : ResolvedNoteCitation =
+        let status =
+            match optionalString element "status" with
+            | Some "available" -> CitationStatus.Available
+            | Some "unassociated" -> CitationStatus.Unassociated
+            | _ -> CitationStatus.DocumentDeleted
+        { DocumentId = element.GetProperty("documentId").GetGuid()
+          DocumentFileName = element.GetProperty("documentFileName").GetString()
+          PageNumber = element.GetProperty("pageNumber").GetInt32()
+          Label = optionalString element "label"
+          Status = status
+          ContentUrl = optionalString element "contentUrl" }
+
+    let private noteOf (element: JsonElement) : ProjectNote =
+        { Id = element.GetProperty("id").GetGuid()
+          ProjectId = element.GetProperty("projectId").GetGuid()
+          Title = element.GetProperty("title").GetString()
+          Body = element.GetProperty("body").GetString()
+          Citations = element.GetProperty("citations").EnumerateArray() |> Seq.map citationOf |> Seq.toList
+          CreatedUtc = instantOf element "createdUtc"
+          UpdatedUtc = instantOf element "updatedUtc" }
+
+    let private problemOf (body: string) : Notebook.Problem =
+        try
+            use doc = JsonDocument.Parse(body)
+            Notebook.problemOfCode (optionalString doc.RootElement "code") (optionalString doc.RootElement "reason")
+        with _ -> Notebook.Problem.Transport
+
+    let private sendUnsafe (http: HttpClient) (method: HttpMethod) (path: string) (content: HttpContent option) = async {
+        try
+            use! tokenResponse = http.GetAsync("api/antiforgery") |> Async.AwaitTask
+            if not tokenResponse.IsSuccessStatusCode then return None
+            else
+                let! tokenBody = tokenResponse.Content.ReadAsStringAsync() |> Async.AwaitTask
+                use tokenJson = JsonDocument.Parse(tokenBody)
+                use request = new HttpRequestMessage(method, path)
+                request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
+                content |> Option.iter (fun body -> request.Content <- body)
+                use! response = http.SendAsync(request) |> Async.AwaitTask
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                return Some (int response.StatusCode, body)
+        with _ -> return None }
+
+    let loadNotes (http: HttpClient) (projectId: Guid) : Async<Result<ProjectNote list, Notebook.Problem>> = async {
+        try
+            use! response = http.GetAsync($"api/projects/{projectId:D}/notes") |> Async.AwaitTask
+            let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error (problemOf body)
+            else
+                use doc = JsonDocument.Parse(body)
+                return Ok (doc.RootElement.GetProperty("notes").EnumerateArray() |> Seq.map noteOf |> Seq.toList)
+        with _ -> return Error Notebook.Problem.Transport }
+
+    let private payload (input: ValidatedNoteInput) : string =
+        JsonSerializer.Serialize(
+            {| title = input.Title
+               body = input.Body
+               citations =
+                input.Citations
+                |> List.map (fun citation ->
+                    {| documentId = citation.DocumentId
+                       pageNumber = citation.PageNumber
+                       label = match citation.Label with | Some value -> value | None -> null |}) |})
+
+    let private saveNote (http: HttpClient) (method: HttpMethod) (path: string) (input: ValidatedNoteInput) : Async<Result<ProjectNote, Notebook.Problem>> = async {
+        use content = new StringContent(payload input, Encoding.UTF8, "application/json")
+        match! sendUnsafe http method path (Some (content :> HttpContent)) with
+        | Some (status, body) when status >= 200 && status < 300 ->
+            try
+                use doc = JsonDocument.Parse(body)
+                return Ok (noteOf doc.RootElement)
+            with _ -> return Error Notebook.Problem.Transport
+        | Some (_, body) -> return Error (problemOf body)
+        | None -> return Error Notebook.Problem.Transport }
+
+    let createNote (http: HttpClient) (projectId: Guid) (input: ValidatedNoteInput) =
+        saveNote http HttpMethod.Post $"api/projects/{projectId:D}/notes" input
+
+    let updateNote (http: HttpClient) (projectId: Guid) (noteId: Guid) (input: ValidatedNoteInput) =
+        saveNote http HttpMethod.Put $"api/projects/{projectId:D}/notes/{noteId:D}" input
+
+    let deleteNote (http: HttpClient) (projectId: Guid) (noteId: Guid) : Async<Result<Guid, Notebook.Problem>> = async {
+        match! sendUnsafe http HttpMethod.Delete $"api/projects/{projectId:D}/notes/{noteId:D}" None with
+        | Some (status, _) when status >= 200 && status < 300 -> return Ok noteId
+        | Some (_, body) -> return Error (problemOf body)
+        | None -> return Error Notebook.Problem.Transport }
+
 /// The whole page: projects, shared library, summary provider setup, Google Docs, and the opened document's summary.
-type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; ShowLibrary: bool; ShowRetrieval: bool; PendingProjectOpen: bool; Onboarding: bool option }
+type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; PendingProjectOpen: bool; Onboarding: bool option }
 
 type Msg =
     | FinishOnboarding
@@ -686,6 +790,7 @@ type Msg =
     | GoogleDocsMsg of GoogleDocs.Message
     | StatusMsg of SummaryStatus.StatusMessage
     | RetrievalMsg of Retrieval.Message
+    | NotebookMsg of Notebook.Message
 
 module private Ui =
     let command http = function
@@ -753,8 +858,9 @@ module private Ui =
             else library, None
         let showLibrary = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowLibrary
         let showRetrieval = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowRetrieval
+        let showNotebook = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowNotebook
         let pendingProjectOpen = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.PendingProjectOpen
-        { state with Library = library; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; PendingProjectOpen = pendingProjectOpen },
+        { state with Library = library; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; PendingProjectOpen = pendingProjectOpen },
         Cmd.batch [
             effect |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none
             refresh |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none ]
@@ -835,6 +941,20 @@ module private Ui =
             perform (fun () -> RetrievalApi.documentIndex http documentId) (fun result -> Retrieval.Message.DocumentIndexLoaded (documentId, request, result))
         | None -> Cmd.none
 
+    let notebookCommand (http: HttpClient) (effect: Notebook.Effect option) : Cmd<Msg> =
+        let perform work toResult =
+            Cmd.OfAsync.perform work () (toResult >> NotebookMsg)
+        match effect with
+        | Some (Notebook.Effect.LoadNotes (request, projectId)) ->
+            perform (fun () -> NotebookApi.loadNotes http projectId) (fun result -> Notebook.Message.NotesLoaded (request, projectId, result))
+        | Some (Notebook.Effect.CreateNote (request, projectId, input)) ->
+            perform (fun () -> NotebookApi.createNote http projectId input) (fun result -> Notebook.Message.NoteSaved (request, result))
+        | Some (Notebook.Effect.UpdateNote (request, projectId, noteId, input)) ->
+            perform (fun () -> NotebookApi.updateNote http projectId noteId input) (fun result -> Notebook.Message.NoteSaved (request, result))
+        | Some (Notebook.Effect.DeleteNote (request, projectId, noteId)) ->
+            perform (fun () -> NotebookApi.deleteNote http projectId noteId) (fun result -> Notebook.Message.NoteDeleted (request, result))
+        | None -> Cmd.none
+
     let providerCommand http (effect: SummaryProvider.Effect option) : Cmd<Msg> =
         let toMessage message = ProviderMsg message
         match effect with
@@ -878,15 +998,30 @@ module private Ui =
             let library, _ = Library.update Library.HideOptions state.Library
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             updateLibrary http javascript (Library.DeletionMsg Library.Deletion.Load)
-                { state with ShowLibrary = true; ShowRetrieval = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
+                { state with ShowLibrary = true; ShowRetrieval = false; ShowNotebook = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
         | ShowRetrieval ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             let retrieval, effect = Retrieval.update Retrieval.Message.LoadCoverage state.Retrieval
-            { state with ShowRetrieval = true; ShowLibrary = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Retrieval = retrieval },
+            { state with ShowRetrieval = true; ShowLibrary = false; ShowNotebook = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Retrieval = retrieval },
             retrievalCommand http effect
         | RetrievalMsg message ->
             let retrieval, effect = Retrieval.update message state.Retrieval
             { state with Retrieval = retrieval }, retrievalCommand http effect
+        | NotebookMsg message ->
+            let notebook, effect = Notebook.update message state.Notebook
+            let opening = message = Notebook.Message.SetViewerOpen true
+            let closing = message = Notebook.Message.SetViewerOpen false
+            let googleDocs =
+                if opening then fst (GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs)
+                else state.GoogleDocs
+            { state with
+                Notebook = notebook
+                ShowNotebook = if opening then true elif closing then false else state.ShowNotebook
+                ShowLibrary = if opening then false else state.ShowLibrary
+                ShowRetrieval = if opening then false else state.ShowRetrieval
+                PendingProjectOpen = if opening then false else state.PendingProjectOpen
+                GoogleDocs = googleDocs },
+            notebookCommand http effect
         | ProviderMsg message ->
             let provider, effect = SummaryProvider.update message state.Provider
             let googleDocs =
@@ -904,7 +1039,9 @@ module private Ui =
                 if googleDocs.Project.ViewerOpen then false else state.ShowLibrary
             let showRetrieval =
                 if googleDocs.Project.ViewerOpen then false else state.ShowRetrieval
-            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval },
+            let showNotebook =
+                if googleDocs.Project.ViewerOpen then false else state.ShowNotebook
+            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook },
             googleDocsCommand http navigation effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
@@ -1032,6 +1169,45 @@ module private Ui =
             | _ -> SummaryStatus.followView before (viewOf state) state.Statuses
         let state = { state with Statuses = statuses }
         let command = Cmd.batch [ command; statusCommand http statusEffect ]
+        // The notebook follows the active project and its documents, and is
+        // refreshed after a project reload, a document removal, or a completed
+        // library deletion (citation statuses may have changed). Its viewer
+        // flag mirrors the main-area switch, so opening any other area (which
+        // clears ShowNotebook above) also closes the notebook view state.
+        let notebook, notebookEffects =
+            let notebook, projectEffect =
+                if state.Projects.HasLoaded && state.Notebook.ProjectId <> state.Projects.Snapshot.Active then
+                    Notebook.update (Notebook.Message.ActiveProjectChanged state.Projects.Snapshot.Active) state.Notebook
+                else
+                    state.Notebook, None
+            let notebook, viewerEffect =
+                if notebook.ViewerOpen = state.ShowNotebook then
+                    notebook, None
+                else
+                    Notebook.update (Notebook.Message.SetViewerOpen state.ShowNotebook) notebook
+            let documents : Notebook.CitationDocument list =
+                if state.Projects.HasLoaded && state.Library.HasLoadedProject && state.Library.Project = state.Projects.Snapshot.Active && state.Projects.Snapshot.Active.IsSome then
+                    state.Library.Associations
+                    |> List.map (fun association ->
+                        { DocumentId = association.Document.Id
+                          FileName = association.Document.FileName
+                          PageCount = association.Document.PageCount })
+                else
+                    []
+            let notebook =
+                if notebook.ProjectDocuments = documents then notebook
+                else fst (Notebook.update (Notebook.Message.SetProjectDocuments documents) notebook)
+            let refresh =
+                match msg with
+                | ProjectsMsg Reload -> true
+                | LibraryMsg (Library.Removed (_, _, Ok ())) -> true
+                | LibraryMsg (Library.DeletionMsg (Library.Deletion.Loaded (_, Ok _, _))) -> true
+                | _ -> false
+            let notebook, refreshEffect =
+                if refresh then Notebook.update Notebook.Message.Refresh notebook
+                else notebook, None
+            notebook, [ projectEffect; viewerEffect; refreshEffect ]
+        let state = { state with Notebook = notebook }
         let active = SummaryProvider.activeOf state.Provider
         let available : Summary.Available =
             { Configured = active.IsSome
@@ -1056,7 +1232,7 @@ module private Ui =
             let selectedPages = Retrieval.selectedPagesList state.Retrieval
             if summary.SelectedPages = selectedPages then summary
             else fst (Summary.update (Summary.SetSelectedPages selectedPages) summary)
-        { state with Summary = summary }, Cmd.batch [ command; yield! effects |> List.map (Some >> summaryCommand http) ]
+        { state with Summary = summary }, Cmd.batch [ command; yield! effects |> List.map (Some >> summaryCommand http); yield! notebookEffects |> List.map (notebookCommand http) ]
 
     let roleLabel = function
         | FocusedSource -> Texts.focusedSource
@@ -2214,7 +2390,8 @@ module private Ui =
         let opened = state.Library.Associations |> List.tryFind (fun item -> Some item.Document.Id = state.Library.Opened)
         let projectLabel = projectName |> Option.defaultValue ""
         let location =
-            if state.ShowRetrieval then Some Texts.retrievalTitle
+            if state.ShowNotebook then Some Texts.notebookTitle
+            elif state.ShowRetrieval then Some Texts.retrievalTitle
             elif state.ShowLibrary then Some Texts.library
             elif state.GoogleDocs.Project.ViewerOpen then Some Texts.googleDocsManuscriptHeading
             else opened |> Option.map (fun item -> item.Document.FileName)
@@ -2326,6 +2503,7 @@ module private Ui =
                             on.click (fun _ -> dispatch' ShowRetrieval)
                             text Texts.retrievalNavButton
                         }
+                        NotebookView.sidebar state.Notebook (NotebookMsg >> dispatch')
                         projectForm model dispatch
                         section {
                             h2 { text Texts.projects }
@@ -2393,10 +2571,13 @@ module private Ui =
                         cond state.ShowRetrieval <| function
                             | true -> RetrievalView.view state.Retrieval (RetrievalMsg >> dispatch')
                             | false -> empty ()
-                        cond (not state.ShowRetrieval && not state.ShowLibrary && state.GoogleDocs.Project.ViewerOpen) <| function
+                        cond state.ShowNotebook <| function
+                            | true -> NotebookView.mainView state.Notebook (NotebookMsg >> dispatch')
+                            | false -> empty ()
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && state.GoogleDocs.Project.ViewerOpen) <| function
                             | true -> manuscriptView state.GoogleDocs (GoogleDocsMsg >> dispatch')
                             | false -> empty ()
-                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
                             | true -> p { attr.``class`` "empty-main"; text Texts.chooseDocument }
                             | false -> empty ()
                         cond state.Library.RoleError <| function
@@ -2407,7 +2588,7 @@ module private Ui =
                                     text (FailureTexts.library failure)
                                 }
                             | None -> empty ()
-                        cond (if state.ShowRetrieval || state.ShowLibrary || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
+                        cond (if state.ShowRetrieval || state.ShowLibrary || state.ShowNotebook || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
                             | Some association ->
                                 section {
                                     let document = association.Document
@@ -2479,7 +2660,7 @@ type App() =
                 let target = UriBuilder(entryUri)
                 target.Host <- "127.0.0.1"
                 target.Path <- "/index.html"
-                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; ShowLibrary = false; ShowRetrieval = false; PendingProjectOpen = false; Onboarding = None },
+                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; PendingProjectOpen = false; Onboarding = None },
                 Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo(target.Uri.ToString(), forceLoad = true, replace = true))
             else
                 let library, libraryEffect = Library.update Library.LoadLibrary Library.initial
@@ -2492,7 +2673,7 @@ type App() =
                     | None -> GoogleDocs.initial, Cmd.none
                 let googleDocs, googleEffect = GoogleDocs.update GoogleDocs.LoadConnection googleBase
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses
-                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; ShowLibrary = false; ShowRetrieval = false; PendingProjectOpen = false; Onboarding = remembered },
+                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; PendingProjectOpen = false; Onboarding = remembered },
                 Cmd.batch [ stripQueryCmd
                             Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect

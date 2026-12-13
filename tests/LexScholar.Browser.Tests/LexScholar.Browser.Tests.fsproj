@@ -34,6 +34,7 @@
     <Compile Include="RetrievalStateTests.fs" />
     <Compile Include="NotebookStateTests.fs" />
     <Compile Include="RetrievalJourneyTests.fs" />
+    <Compile Include="NotebookJourneyTests.fs" />
     <Compile Include="LargePdfSummaryJourneyTests.fs" />
     <Compile Include="SummaryProviderJourneyTests.fs" />
     <Compile Include="GoogleDocsJourneyTests.fs" />
