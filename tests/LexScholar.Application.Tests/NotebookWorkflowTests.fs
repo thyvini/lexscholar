@@ -261,7 +261,7 @@ let ``Notebook.delete removes only the scoped note and rejects unknown project o
 // --- Dynamic citation resolution -------------------------------------------
 
 [<Fact; Trait("Task", "T002")>]
-let ``Notebook resolution marks Available, Unassociated and DocumentDeleted (missing or pending)`` () =
+let ``Notebook resolution marks Available, Unassociated and DocumentDeleted by library and project membership`` () =
     let noteId = Guid.NewGuid()
 
     let stored =
@@ -276,10 +276,10 @@ let ``Notebook resolution marks Available, Unassociated and DocumentDeleted (mis
             t0
             t1
 
-    // docA: associated + library + not pending  -> Available
-    // docB: library only                       -> Unassociated
-    // docC: library + associated but pending   -> DocumentDeleted
-    // unknownDoc: missing from library         -> DocumentDeleted
+    // docA: associated + library                -> Available
+    // docB: library only                        -> Unassociated
+    // docC: library + associated (even pending) -> Available while still in LibraryDocuments
+    // unknownDoc: missing from library          -> DocumentDeleted
     let _, store =
         makeFake
             (Set.singleton projectA)
@@ -290,11 +290,11 @@ let ``Notebook resolution marks Available, Unassociated and DocumentDeleted (mis
 
     let resolved = unwrap (NotebookApp.get store projectA noteId)
     Assert.Equal<CitationStatus list>(
-        [ CitationStatus.Available; CitationStatus.Unassociated; CitationStatus.DocumentDeleted; CitationStatus.DocumentDeleted ],
+        [ CitationStatus.Available; CitationStatus.Unassociated; CitationStatus.Available; CitationStatus.DocumentDeleted ],
         resolved.Citations |> List.map (fun c -> c.Status))
     Assert.Equal(Some $"/api/documents/{docA:D}/content#page=2", resolved.Citations[0].ContentUrl)
     Assert.Equal(Some $"/api/documents/{docB:D}/content#page=3", resolved.Citations[1].ContentUrl)
-    Assert.Equal(None, resolved.Citations[2].ContentUrl)
+    Assert.Equal(Some $"/api/documents/{docC:D}/content#page=1", resolved.Citations[2].ContentUrl)
     Assert.Equal(None, resolved.Citations[3].ContentUrl)
     // Snapshotted file names are preserved regardless of current library state.
     Assert.Equal<string list>(
@@ -410,7 +410,7 @@ let ``Notebook.update retains unchanged historical citations, allows label edits
     Assert.Equal(CitationStatus.Unassociated, updated.Citations[0].Status)
     Assert.Equal("original-c.pdf", updated.Citations[1].DocumentFileName)
     Assert.Equal(None, updated.Citations[1].Label)
-    Assert.Equal(CitationStatus.DocumentDeleted, updated.Citations[1].Status)
+    Assert.Equal(CitationStatus.Available, updated.Citations[1].Status)
     // The new citation snapshots the *current* original file name.
     Assert.Equal("renamed-a.pdf", updated.Citations[2].DocumentFileName)
     Assert.Equal(CitationStatus.Available, updated.Citations[2].Status)

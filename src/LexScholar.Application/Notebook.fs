@@ -37,19 +37,18 @@ type Store =
       LibraryDocuments: unit -> LibraryDocument list
       IsPendingDeletion: Guid -> bool }
 
-/// Dynamic status of a cited document: `DocumentDeleted` when it is pending
-/// library deletion or missing from the library, `Available` when it is in the
-/// library and associated with the project, otherwise `Unassociated`.
+/// Dynamic status of a cited document: `DocumentDeleted` when missing from the
+/// library, `Available` when in the library and associated with the project,
+/// otherwise `Unassociated`.
 let citationStatus
     (projectDocuments: LibraryDocument list)
     (libraryDocuments: LibraryDocument list)
-    (isPendingDeletion: Guid -> bool)
     (documentId: Guid)
     : CitationStatus =
     let inLibrary = libraryDocuments |> List.exists (fun d -> d.Id = documentId)
     let inProject = projectDocuments |> List.exists (fun d -> d.Id = documentId)
 
-    if isPendingDeletion documentId || not inLibrary then
+    if not inLibrary then
         CitationStatus.DocumentDeleted
     elif inProject then
         CitationStatus.Available
@@ -61,7 +60,6 @@ let citationStatus
 let resolveNote
     (projectDocuments: LibraryDocument list)
     (libraryDocuments: LibraryDocument list)
-    (isPendingDeletion: Guid -> bool)
     (stored: StoredProjectNote)
     : ProjectNote =
     { Id = stored.Id
@@ -71,7 +69,7 @@ let resolveNote
       Citations =
         stored.Citations
         |> List.map (fun citation ->
-            let status = citationStatus projectDocuments libraryDocuments isPendingDeletion citation.DocumentId
+            let status = citationStatus projectDocuments libraryDocuments citation.DocumentId
             LexScholar.Domain.Notebook.resolve citation status)
       CreatedUtc = stored.CreatedUtc
       UpdatedUtc = stored.UpdatedUtc }
@@ -86,7 +84,7 @@ let private findScopedNote (store: Store) (projectId: Guid) (noteId: Guid) : Res
     | None -> Error NotebookError.NoteNotFound
 
 let private resolveStored (store: Store) (projectId: Guid) (stored: StoredProjectNote) : ProjectNote =
-    resolveNote (store.ProjectDocuments projectId) (store.LibraryDocuments ()) store.IsPendingDeletion stored
+    resolveNote (store.ProjectDocuments projectId) (store.LibraryDocuments ()) stored
 
 /// Notes of a project, ordered by `UpdatedUtc` descending then `Id` ascending,
 /// with citations resolved against current document state.
@@ -102,7 +100,7 @@ let list (store: Store) (projectId: Guid) : Result<ProjectNote list, NotebookErr
         |> List.sortWith (fun a b ->
             let byUpdated = compare b.UpdatedUtc a.UpdatedUtc
             if byUpdated <> 0 then byUpdated else compare a.Id b.Id)
-        |> List.map (fun note -> resolveNote projectDocuments libraryDocuments store.IsPendingDeletion note)
+        |> List.map (fun note -> resolveNote projectDocuments libraryDocuments note)
         |> Ok
 
 /// One note of a project with dynamically resolved citations.
@@ -189,7 +187,7 @@ let create
                       UpdatedUtc = now }
 
                 store.InsertNote stored
-                Ok (resolveNote projectDocuments (store.LibraryDocuments ()) store.IsPendingDeletion stored)
+                Ok (resolveNote projectDocuments (store.LibraryDocuments ()) stored)
 
 /// Updates a note, preserving `CreatedUtc` and refreshing `UpdatedUtc`.
 /// Validation precedence mirrors `create`, with the note-ownership check in
@@ -225,7 +223,7 @@ let update
                             UpdatedUtc = now }
 
                     store.UpdateNote stored
-                    Ok (resolveNote projectDocuments (store.LibraryDocuments ()) store.IsPendingDeletion stored)
+                    Ok (resolveNote projectDocuments (store.LibraryDocuments ()) stored)
 
 /// Deletes one note of a project; touches nothing else.
 let delete (store: Store) (projectId: Guid) (noteId: Guid) : Result<unit, NotebookError> =
