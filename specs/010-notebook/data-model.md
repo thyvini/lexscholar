@@ -74,9 +74,9 @@ Stores researcher-authored local notes scoped to a single research project. Incl
 - `CitationInput`: `{ DocumentId: Guid; PageNumber: int; Label: string option }`
 - `StoredNoteCitation`: `{ DocumentId: Guid; DocumentFileName: string; PageNumber: int; Label: string option }`
 - `CitationStatus`:
-  - `Available` — document exists in `LibraryDocuments` and is associated with `ProjectId` in `ProjectDocuments`
-  - `Unassociated` — document exists in `LibraryDocuments` (PDF still readable) but is no longer in `ProjectDocuments` for `ProjectId`
-  - `DocumentDeleted` — document no longer exists in `LibraryDocuments`
+  - `Available` — document exists in `LibraryDocuments`, is not pending library deletion, and is associated with `ProjectId` in `ProjectDocuments`
+  - `Unassociated` — document exists in `LibraryDocuments`, is not pending library deletion (PDF still readable), and is no longer in `ProjectDocuments` for `ProjectId`
+  - `DocumentDeleted` — document no longer exists in `LibraryDocuments` or is pending library deletion (already inaccessible via `/api/documents/{id}/content`)
 - `ResolvedNoteCitation`:
   - `{ DocumentId: Guid; DocumentFileName: string; PageNumber: int; Label: string option; Status: CitationStatus; ContentUrl: string option }`
   - `ContentUrl`: `Some $"/api/documents/{documentId:D}/content#page={pageNumber}"` when `Available | Unassociated`; `None` when `DocumentDeleted`.
