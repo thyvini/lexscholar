@@ -261,4 +261,19 @@ small { color: #596778; }
 .notebook-title-input { width: 100%; font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; }
 .notebook-body-input { display: block; box-sizing: border-box; width: 100%; min-height: 10rem; padding: .75rem; font: inherit; line-height: 1.6; resize: vertical; border: 1px solid var(--control-border); border-radius: .6rem; background: var(--surface); color: var(--text); }
 .notebook-remove-citation { font-size: .8rem; padding: .3rem .6rem; }
+.notebook-citation-section { display: grid; gap: .5rem; }
+.notebook-citation-builder { display: grid; gap: .5rem; }
+.notebook-citation-empty { margin: 0; color: var(--text-muted); font-size: .9rem; }
+.notebook-citation-fields { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.notebook-citation-field { margin: 0; }
+.notebook-citation-document-input { font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; max-width: 100%; }
+.notebook-citation-page-input { width: 7rem; font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; }
+.notebook-citation-label-input { font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; }
+.notebook-add-citation { font-weight: 600; }
+.notebook-citation-error { margin: 0; }
+.notebook-citation-link { color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
+.notebook-citation-link:hover { color: var(--accent-hover); }
+.notebook-citation-deleted { color: var(--text-muted); overflow-wrap: anywhere; }
+.notebook-citation-status { font-size: .75rem; font-weight: 600; padding: .15rem .5rem; border: 1px solid var(--border); border-radius: .3rem; background: var(--accent-tint); color: var(--accent-hover); overflow-wrap: anywhere; }
+.notebook-citation-status-deleted { background: var(--surface); color: var(--danger); border-color: var(--danger); }
 .notebook-form-actions { margin-top: 0; }
