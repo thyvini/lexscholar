@@ -35,8 +35,8 @@ dotnet test --solution LexScholar.sln -c Release --no-build --filter-not-trait '
 
 `RetrievalEndpoints.maxReindexBodyBytes` was raised from `4096` to `8192`
 (production code, uncommitted) and the T005 suite was rerun: `total: 38,
-falhou: 1` — the oversized-body assertion returned `200`/accepted the payload
-instead of `413 body_too_large`. The constant was restored and the suite
+falhou: 1` — the oversized-body assertion returned `202 Accepted`
+instead of `400 invalid_request`. The constant was restored and the suite
 returned to 38/38, confirming the test observes the real body cap rather than
 merely exercising success paths.
 
