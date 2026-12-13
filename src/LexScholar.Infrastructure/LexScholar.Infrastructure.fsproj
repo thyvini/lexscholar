@@ -28,12 +28,12 @@
     <Compile Include="GoogleDocsAuthStore.fs" />
     <Compile Include="GoogleOAuthClient.fs" />
     <Compile Include="GoogleDocsClient.fs" />
+    <Compile Include="ProjectNoteRepository.fs" />
     <Compile Include="LibraryExportSnapshot.fs" />
     <Compile Include="LibraryExport.fs" />
     <Compile Include="LibraryDeletionRepository.fs" />
     <Compile Include="RetrievalRepository.fs" />
     <Compile Include="LibraryDeletionRecovery.fs" />
-    <Compile Include="ProjectNoteRepository.fs" />
     <ProjectReference Include="../LexScholar.Domain/LexScholar.Domain.fsproj" />
     <ProjectReference Include="../LexScholar.Application/LexScholar.Application.fsproj" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
