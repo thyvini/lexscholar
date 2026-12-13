@@ -9,5 +9,6 @@
     <Compile Include="Retrieval.fs" />
     <Compile Include="SummaryProvider.fs" />
     <Compile Include="GoogleDocs.fs" />
+    <Compile Include="Notebook.fs" />
   </ItemGroup>
 </Project>
