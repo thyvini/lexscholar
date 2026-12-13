@@ -19,6 +19,7 @@
     <Compile Include="GoogleDocsAccess.fs" />
     <Compile Include="SummaryJobs.fs" />
     <Compile Include="LibraryDeletion.fs" />
+    <Compile Include="Notebook.fs" />
     <ProjectReference Include="../LexScholar.Domain/LexScholar.Domain.fsproj" />
   </ItemGroup>
 </Project>
