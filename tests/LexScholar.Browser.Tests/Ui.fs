@@ -11,15 +11,16 @@ open LexScholar.Server.Tests
 open LexScholar.Client
 
 /// Per-engine browser-journey concurrency: `LEXSCHOLAR_BROWSER_CONCURRENCY` when it
-/// parses as a positive int, otherwise half the processor count (rounded up) clamped
-/// to 1..3 — 2 on the 4-core Linux and 3-core macOS CI runners, 3 on 6+ core locals.
+/// parses as a positive int (clamped to 1..3), otherwise half the processor count
+/// clamped to 1..3 — 2 on 4-core Linux runners, 1 on 3-core macOS runners (avoiding
+/// CPU starvation alongside Server.Tests), and 3 on 6+ core locals.
 let private maxBrowserConcurrency =
-    let fallback = Math.Clamp((Environment.ProcessorCount + 1) / 2, 1, 3)
+    let fallback = Math.Clamp(Environment.ProcessorCount / 2, 1, 3)
     match Environment.GetEnvironmentVariable("LEXSCHOLAR_BROWSER_CONCURRENCY") with
     | null -> fallback
     | raw ->
         match Int32.TryParse(raw) with
-        | true, parsed when parsed > 0 -> parsed
+        | true, parsed when parsed > 0 -> Math.Clamp(parsed, 1, 3)
         | _ -> fallback
 
 /// Shares one IPlaywright across the test assembly, setting Playwright's default
@@ -43,15 +44,23 @@ type SharedBrowsers() as this =
     let browserPools = Dictionary<string, Stack<IBrowser>>(StringComparer.Ordinal)
     let mutable disposed = false
 
-    let launchBrowser (name: string) : Task<IBrowser> = task {
-        let! pw =
+    let ensurePlaywright () : Task<IPlaywright> = task {
+        do! gate.WaitAsync()
+        try
+            if disposed then
+                raise (ObjectDisposedException(nameof SharedBrowsers))
             match playwright with
-            | Some existing -> Task.FromResult(existing)
-            | None -> task {
+            | Some existing -> return existing
+            | None ->
                 let! created = Playwright.CreateAsync()
                 playwright <- Some created
                 return created
-            }
+        finally
+            gate.Release() |> ignore
+    }
+
+    let launchBrowser (name: string) : Task<IBrowser> = task {
+        let! pw = ensurePlaywright ()
         try
             return! pw.[name].LaunchAsync(BrowserTypeLaunchOptions(Headless = true))
         with :? PlaywrightException as error ->
@@ -69,41 +78,45 @@ type SharedBrowsers() as this =
 
     /// Checks out a dedicated pooled browser for one concurrent slot: pops an idle
     /// connected browser when available (disposing stale ones), otherwise launches
-    /// a new one. A checked-out browser is never handed to another slot, so the
-    /// zero-shared-focus invariant holds at any concurrency. Caller must return it
-    /// with `checkinBrowser`; `GetBrowser` exists only as a checkout for callers
-    /// outside a journey body.
+    /// a new one outside `gate`. A checked-out browser is never handed to another
+    /// slot, so the zero-shared-focus invariant holds at any concurrency.
     let checkoutBrowser (name: string) : Task<IBrowser> = task {
+        let mutable selected: IBrowser option = None
+        let stale = ResizeArray<IBrowser>()
         do! gate.WaitAsync()
         try
             if disposed then
                 raise (ObjectDisposedException(nameof SharedBrowsers))
             let pool = getPoolLocked name
-            let mutable selected: IBrowser option = None
             while selected.IsNone && pool.Count > 0 do
                 let candidate = pool.Pop()
                 if candidate.IsConnected then
                     selected <- Some candidate
                 else
-                    try do! candidate.DisposeAsync().AsTask() with _ -> ()
-            match selected with
-            | Some browser -> return browser
-            | None -> return! launchBrowser name
+                    stale.Add(candidate)
         finally
             gate.Release() |> ignore
+        for dead in stale do
+            try do! dead.DisposeAsync().AsTask() with _ -> ()
+        match selected with
+        | Some browser -> return browser
+        | None -> return! launchBrowser name
     }
 
     /// Returns a checked-out browser to its engine pool for the next slot, or
     /// disposes it when disconnected or the fixture is being torn down.
     let checkinBrowser (name: string) (browser: IBrowser) : Task = task {
+        let mutable shouldDispose = false
         do! gate.WaitAsync()
         try
             if not disposed && browser.IsConnected then
                 (getPoolLocked name).Push(browser)
             else
-                try do! browser.DisposeAsync().AsTask() with _ -> ()
+                shouldDispose <- true
         finally
             gate.Release() |> ignore
+        if shouldDispose then
+            try do! browser.DisposeAsync().AsTask() with _ -> ()
     }
 
     let getEngineGate (name: string) : Task<SemaphoreSlim> = task {
@@ -130,21 +143,8 @@ type SharedBrowsers() as this =
         | Some active -> active
         | None -> failwith "SharedBrowsers assembly fixture has not been initialized."
 
-    /// Checks out a dedicated pooled browser for `name`. Journey code should use
-    /// `RunWithBrowser`, which returns the browser to the pool afterwards; a
-    /// browser obtained here stays checked out and is not returned to the pool.
-    member _.GetBrowser(name: string) : Task<IBrowser> =
-        checkoutBrowser name
-
-    member private _.LaunchFreshBrowser(name: string) : Task<IBrowser> = task {
-        do! gate.WaitAsync()
-        try
-            if disposed then
-                raise (ObjectDisposedException(nameof SharedBrowsers))
-            return! launchBrowser name
-        finally
-            gate.Release() |> ignore
-    }
+    member private _.LaunchFreshBrowser(name: string) : Task<IBrowser> =
+        launchBrowser name
 
     member this.RunWithBrowser(name: string, journey: IBrowser -> Task) : Task = task {
         let! engineGate = getEngineGate name
