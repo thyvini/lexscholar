@@ -52,4 +52,5 @@ module Endpoints =
         let vault = SummaryProviderEndpoints.map app configuration
         SummaryEndpoints.map app configuration vault jobs
         GoogleDocsEndpoints.map app configuration
+        NotebookEndpoints.map app directory coordination
         LibraryDeletionEndpoints.mapProduction app directory
