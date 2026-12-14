@@ -79,11 +79,13 @@ jobs:
             expected_os: Linux
             expected_arch: x86_64
             playwright_args: --with-deps chromium firefox
+            playwright_cache_path: ~/.cache/ms-playwright
           - lane: macos-arm64
             os: macos-15
             expected_os: Darwin
             expected_arch: arm64
             playwright_args: chromium firefox
+            playwright_cache_path: ~/Library/Caches/ms-playwright
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -112,6 +114,24 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Cache NuGet packages
+        id: nuget-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('Directory.Packages.props', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nuget-
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.playwright_cache_path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-playwright-${{ hashFiles('Directory.Packages.props') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-playwright-
+
       - name: Record .NET runtime and SDK versions
         shell: bash
         run: dotnet --info
@@ -126,9 +146,22 @@ jobs:
 
       - name: Install Playwright browsers and record versions
         shell: bash
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          scripts/install-browsers.sh ${{ matrix.playwright_args }}
+          if [ "$PLAYWRIGHT_CACHE_HIT" = "true" ]; then
+            # Exact cache hit: browser binaries are restored, but Linux OS-level
+            # system packages (--with-deps) are never inside the cache, so install
+            # only those. macOS has no such system packages: skip the download.
+            if [ "$(uname -s)" = Linux ]; then
+              scripts/install-browsers.sh --deps-only chromium firefox
+            else
+              echo "Playwright browsers restored from cache; skipping browser download on $(uname -s)."
+            fi
+          else
+            scripts/install-browsers.sh ${{ matrix.playwright_args }}
+          fi
           if [ "$(uname -s)" = Darwin ]; then
             pw_cache="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/Library/Caches/ms-playwright}"
           else

@@ -7,13 +7,23 @@
 # bundled Node driver for the current OS and architecture, so no
 # platform-specific path or PowerShell is needed.
 #
-# Usage: scripts/install-browsers.sh [browser ...]   (default: chromium firefox)
+# Usage: scripts/install-browsers.sh [--deps-only] [browser ...]
+#   (default: chromium firefox)
+# --deps-only runs Playwright's `install-deps` instead of `install`: it installs
+# only the OS-level system packages (Linux), without downloading browser
+# binaries. CI uses it on a Playwright browser-cache hit, where the binaries are
+# restored from cache but the system packages are never cached.
 # Set CONFIGURATION to use a build other than Release.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 project="$root/tests/LexScholar.Browser.Tests/LexScholar.Browser.Tests.fsproj"
 configuration=${CONFIGURATION:-Release}
+command=install
+if [ "$#" -gt 0 ] && [ "$1" = "--deps-only" ]; then
+  command=install-deps
+  shift
+fi
 [ "$#" -gt 0 ] || set -- chromium firefox
 
 dotnet build "$project" --configuration "$configuration" --nologo --verbosity quiet
@@ -28,4 +38,4 @@ cat > "$script_dir/install.fsx" <<EOF
 exit (Microsoft.Playwright.Program.Main(fsi.CommandLineArgs.[1..]))
 EOF
 
-dotnet fsi --quiet --exec "$script_dir/install.fsx" install "$@"
+dotnet fsi --quiet --exec "$script_dir/install.fsx" "$command" "$@"
