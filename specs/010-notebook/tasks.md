@@ -72,7 +72,7 @@ description: "Dependency-ordered vertical-slice task list for F010 — Project N
 
 **Purpose**: Documentation reconciliation and final quickstart verification.
 
-- [ ] T011 Reconcile `docs/local-workspace.md`, `docs/specification-index.md`, `docs/agents/codebase.md`, and `AGENTS.md` (if release branch pointer changes), documenting `ProjectNotes` SQLite storage, `Notebook*` modules/routes, dedicated `NotebookView.fs` UI seam, citation status lifecycle on document removal/deletion, and `LibraryExport` ZIP `notes/` + `manifest.json` `"notes"` format; record final quickstart validation evidence against `specs/010-notebook/quickstart.md` in `specs/010-notebook/evidence/t011-docs-quickstart.md`.
+- [x] T011 Reconcile `docs/local-workspace.md`, `docs/specification-index.md`, `docs/agents/codebase.md`, and `AGENTS.md` (if release branch pointer changes), documenting `ProjectNotes` SQLite storage, `Notebook*` modules/routes, dedicated `NotebookView.fs` UI seam, citation status lifecycle on document removal/deletion, and `LibraryExport` ZIP `notes/` + `manifest.json` `"notes"` format; record final quickstart validation evidence against `specs/010-notebook/quickstart.md` in `specs/010-notebook/evidence/t011-docs-quickstart.md`. ([evidence](evidence/t011-docs-quickstart.md))
 
 ---
 
