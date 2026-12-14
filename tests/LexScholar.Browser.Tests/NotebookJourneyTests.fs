@@ -2,6 +2,9 @@ module LexScholar.Browser.Tests.NotebookJourneyTests
 
 open System
 open System.IO
+open System.IO.Compression
+open System.Text.Json
+open System.Text.RegularExpressions
 open System.Threading.Tasks
 open Microsoft.Playwright
 open Xunit
@@ -40,18 +43,67 @@ let private importAndAssociate (page: IPage) (fileName: string) = task {
     do! click (Ui.button (page.Locator("ul.documents li").Filter(LocatorFilterOptions(HasText = fileName))) Texts.addFocused)
     do! Assertions.Expect(page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = fileName))).ToBeVisibleAsync() }
 
-let private selectCitationDocument (page: IPage) = task {
+let private selectCitationDocumentFor (page: IPage) (fileName: string) = task {
     let select = page.GetByTestId("notebook-citation-document")
     do! Assertions.Expect(select).ToBeVisibleAsync()
-    let option = select.Locator("option").Filter(LocatorFilterOptions(HasText = "article-pt.pdf"))
+    let option = select.Locator("option").Filter(LocatorFilterOptions(HasText = fileName))
     do! Assertions.Expect(option).ToHaveCountAsync(1)
     let! optionText = option.First.TextContentAsync()
-    Assert.Contains("article-pt.pdf", optionText)
+    Assert.Contains(fileName, optionText)
     Assert.Contains("páginas", optionText)
     let! value = option.First.GetAttributeAsync("value")
     Assert.False(String.IsNullOrWhiteSpace(value))
     let! _ = select.SelectOptionAsync([| value |])
     do! Assertions.Expect(select).ToHaveValueAsync(value) }
+
+let private selectCitationDocument (page: IPage) = selectCitationDocumentFor page "article-pt.pdf"
+
+let private addCitation (page: IPage) (fileName: string) = task {
+    do! selectCitationDocumentFor page fileName
+    do! page.GetByTestId("notebook-citation-page").FillAsync("1")
+    do! click (page.GetByTestId("notebook-add-citation"))
+    do! Assertions.Expect(page.GetByTestId("notebook-draft-citations")).ToContainTextAsync(fileName) }
+
+let private citationFor (page: IPage) (fileName: string) =
+    page.GetByTestId("notebook-citation").Filter(LocatorFilterOptions(HasText = fileName))
+
+let private documentIdOfHref (href: string) =
+    let matched = Regex.Match(href, "/api/documents/([0-9a-fA-F-]+)/content#page=1$")
+    Assert.True(matched.Success, $"Citation href did not target page 1: {href}")
+    Guid.Parse(matched.Groups[1].Value)
+
+let private reopenNotebookSelecting (page: IPage) (title: string) = task {
+    do! openNotebook page
+    let item = page.GetByTestId("notebook-item").Filter(LocatorFilterOptions(HasText = title))
+    do! Assertions.Expect(item).ToBeVisibleAsync()
+    do! click (item.GetByTestId("notebook-select"))
+    do! Assertions.Expect(page.GetByTestId("notebook-reading")).ToBeVisibleAsync() }
+
+let private editNoteBody (page: IPage) (body: string) (marker: string) = task {
+    do! click (page.GetByTestId("notebook-edit"))
+    do! page.GetByTestId("notebook-body").FillAsync(body)
+    do! click (page.GetByTestId("notebook-save"))
+    do! Assertions.Expect(page.GetByTestId("notebook-reading")).ToContainTextAsync(marker) }
+
+let private unassociateFromProject (page: IPage) (fileName: string) = task {
+    do! click (page.GetByTestId("notebook-close"))
+    do! Assertions.Expect(page.GetByTestId("notebook-view")).ToHaveCountAsync(0)
+    let row = page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = fileName))
+    do! Assertions.Expect(row).ToBeVisibleAsync()
+    let opener = Ui.button row Texts.openDocument
+    // First activation opens the source; the second reveals its guarded options.
+    do! click opener
+    do! click opener
+    do! click (Ui.button row Texts.remove)
+    do! Assertions.Expect(row).ToHaveCountAsync(0) }
+
+let private deleteFromLibrary (page: IPage) (fileName: string) = task {
+    do! click (Ui.button (page.Locator("body")) Texts.library)
+    do! page.GetByRole(AriaRole.Checkbox, PageGetByRoleOptions(Name = $"{Texts.deletionSelection}: {fileName}", Exact = true)).CheckAsync()
+    do! click (button page Texts.deleteSelection)
+    do! Assertions.Expect(page.GetByRole(AriaRole.Region, PageGetByRoleOptions(Name = Texts.deletionImpact, Exact = true))).ToBeVisibleAsync()
+    do! click (button page Texts.deletionConfirm)
+    do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync() }
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T006"); Trait("Category", "Browser")>]
 let ``create renders markdown blocks and literal script safely, persists across reload, edits preserving creation, and deletes only after confirmation`` (browserName: string) =
@@ -235,5 +287,123 @@ let ``citation picker validates page and duplicates retaining the draft, opens t
             do! Assertions.Expect(page.GetByTestId("notebook-item").Filter(LocatorFilterOptions(HasText = "Nota com citação"))).ToBeVisibleAsync()
 
             Assert.Empty(chat.Requests)
+        })
+    })
+
+[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T010"); Trait("Category", "Browser")>]
+let ``unassociating then deleting a cited PDF keeps the note editable and exports both citation statuses`` (browserName: string) =
+    Ui.withBrowser browserName (fun browser -> task {
+        use harness = TestHarness.Start(serveClient = true)
+        do! Ui.withPage browser harness (fun page -> task {
+            do! createProject page "Projeto US2"
+            do! importAndAssociate page "article-pt.pdf"
+            do! importAndAssociate page "partial.pdf"
+
+            do! openNotebook page
+            do! click (page.GetByTestId("notebook-new"))
+            do! page.GetByTestId("notebook-title").FillAsync("Nota do ciclo de vida US2")
+            do! page.GetByTestId("notebook-body").FillAsync("Texto da nota US2.\n")
+            do! addCitation page "article-pt.pdf"
+            do! addCitation page "partial.pdf"
+            do! click (page.GetByTestId("notebook-save"))
+
+            let reading = page.GetByTestId("notebook-reading")
+            do! Assertions.Expect(reading).ToBeVisibleAsync()
+            let articleLink = (citationFor page "article-pt.pdf").GetByTestId("notebook-citation-link")
+            do! Assertions.Expect(articleLink).ToBeVisibleAsync()
+            let! articleHref = articleLink.GetAttributeAsync("href")
+            let articleId = documentIdOfHref articleHref
+            let partialLink = (citationFor page "partial.pdf").GetByTestId("notebook-citation-link")
+            do! Assertions.Expect(partialLink).ToBeVisibleAsync()
+            let! partialHref = partialLink.GetAttributeAsync("href")
+            let partialId = documentIdOfHref partialHref
+            Assert.NotEqual(articleId, partialId)
+
+            // Unassociating the cited PDF: the citation stays a clickable
+            // page-1 link with the Portuguese removed indicator, and the
+            // note body remains editable and saveable.
+            do! unassociateFromProject page "article-pt.pdf"
+            do! reopenNotebookSelecting page "Nota do ciclo de vida US2"
+            let unassociatedLink = (citationFor page "article-pt.pdf").GetByTestId("notebook-citation-link")
+            do! Assertions.Expect(unassociatedLink).ToBeVisibleAsync()
+            do! Assertions.Expect(unassociatedLink).ToContainTextAsync("article-pt.pdf")
+            do! Assertions.Expect(unassociatedLink).ToContainTextAsync("p. 1")
+            do! Assertions.Expect(unassociatedLink).ToHaveAttributeAsync("href", articleHref)
+            do! Assertions.Expect((citationFor page "article-pt.pdf").GetByTestId("notebook-citation-status")).ToContainTextAsync(Texts.notebookCitationUnassociated)
+            do! editNoteBody page "Texto editado após remover o PDF do projeto.\n" "após remover o PDF do projeto"
+            do! Assertions.Expect((citationFor page "article-pt.pdf").GetByTestId("notebook-citation-status")).ToContainTextAsync(Texts.notebookCitationUnassociated)
+
+            // Permanently deleting the cited PDF from the shared library:
+            // the citation renders as non-clickable preserved text with the
+            // Portuguese deleted indicator, and editing still succeeds.
+            do! deleteFromLibrary page "article-pt.pdf"
+            do! reopenNotebookSelecting page "Nota do ciclo de vida US2"
+            let deletedCitation = citationFor page "article-pt.pdf"
+            do! Assertions.Expect(deletedCitation.GetByTestId("notebook-citation-text")).ToBeVisibleAsync()
+            do! Assertions.Expect(deletedCitation.GetByTestId("notebook-citation-text")).ToContainTextAsync("article-pt.pdf")
+            do! Assertions.Expect(deletedCitation.GetByTestId("notebook-citation-text")).ToContainTextAsync("p. 1")
+            do! Assertions.Expect(deletedCitation.GetByTestId("notebook-citation-status")).ToContainTextAsync(Texts.notebookCitationDeleted)
+            do! Assertions.Expect(deletedCitation.GetByTestId("notebook-citation-link")).ToHaveCountAsync(0)
+            do! Assertions.Expect(deletedCitation.Locator("a")).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByTestId("notebook-citation-link")).ToHaveCountAsync(1)
+            do! Assertions.Expect((citationFor page "partial.pdf").GetByTestId("notebook-citation-link")).ToBeVisibleAsync()
+
+            let finalBody = "Texto editado após excluir o PDF da biblioteca.\n"
+            do! editNoteBody page finalBody "após excluir o PDF da biblioteca"
+            do! Assertions.Expect((citationFor page "article-pt.pdf").GetByTestId("notebook-citation-link")).ToHaveCountAsync(0)
+            do! Assertions.Expect((citationFor page "article-pt.pdf").GetByTestId("notebook-citation-status")).ToContainTextAsync(Texts.notebookCitationDeleted)
+
+            // Export: manifest notes and the markdown file carry the active
+            // citation to partial.pdf and the deleted citation to
+            // article-pt.pdf, with the final edited body.
+            do! click (Ui.button (page.Locator("body")) Texts.library)
+            let downloadTask = page.WaitForDownloadAsync()
+            do! click (button page Texts.exportLibrary)
+            let! download = downloadTask
+            Assert.Equal("lexscholar-library.zip", download.SuggestedFilename)
+            let! failure = download.FailureAsync()
+            Assert.Null(failure)
+            let! path = download.PathAsync()
+            use zip = ZipFile.OpenRead(path)
+            let manifestEntry = zip.GetEntry("manifest.json")
+            Assert.NotNull(manifestEntry)
+            use manifestStream = manifestEntry.Open()
+            use manifest = JsonDocument.Parse(manifestStream)
+            let notes = manifest.RootElement.GetProperty("notes").EnumerateArray() |> Seq.toList
+            Assert.Equal(1, notes.Length)
+            let note = notes.Head
+            let projectId = note.GetProperty("projectId").GetGuid()
+            let noteId = note.GetProperty("id").GetGuid()
+            Assert.Equal("Nota do ciclo de vida US2", note.GetProperty("title").GetString())
+            Assert.Equal(finalBody, note.GetProperty("body").GetString())
+            let markdownPath = $"notes/{projectId:D}/{noteId:D}.md"
+            Assert.Equal(markdownPath, note.GetProperty("markdownPath").GetString())
+
+            let citations = note.GetProperty("citations").EnumerateArray() |> Seq.toList
+            Assert.Equal(2, citations.Length)
+            let citationByName (name: string) =
+                citations |> List.find (fun citation -> citation.GetProperty("documentFileName").GetString() = name)
+            let partialCitation = citationByName "partial.pdf"
+            Assert.Equal(partialId, partialCitation.GetProperty("documentId").GetGuid())
+            Assert.Equal(1, partialCitation.GetProperty("pageNumber").GetInt32())
+            Assert.Equal("available", partialCitation.GetProperty("status").GetString())
+            Assert.Equal($"pdf/{partialId:D}.pdf", partialCitation.GetProperty("pdfPath").GetString())
+            let deletedManifestCitation = citationByName "article-pt.pdf"
+            Assert.Equal(articleId, deletedManifestCitation.GetProperty("documentId").GetGuid())
+            Assert.Equal(1, deletedManifestCitation.GetProperty("pageNumber").GetInt32())
+            Assert.Equal("document_deleted", deletedManifestCitation.GetProperty("status").GetString())
+            Assert.Equal(JsonValueKind.Null, deletedManifestCitation.GetProperty("pdfPath").ValueKind)
+
+            let markdownEntry = zip.GetEntry(markdownPath)
+            Assert.NotNull(markdownEntry)
+            use reader = new StreamReader(markdownEntry.Open())
+            let markdown = reader.ReadToEnd()
+            Assert.Contains("# Nota do ciclo de vida US2", markdown)
+            Assert.Contains(finalBody.Trim(), markdown)
+            Assert.Contains("partial.pdf", markdown)
+            Assert.Contains("p. 1", markdown)
+            Assert.Contains($"pdf/{partialId:D}.pdf", markdown)
+            Assert.Contains("article-pt.pdf", markdown)
+            Assert.Contains("[Documento excluído da biblioteca]", markdown)
         })
     })
