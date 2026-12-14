@@ -15,6 +15,99 @@ type private ExportFailure = LexScholar.Application.LibraryExport.Failure
 
 let private pdfPath (id: Guid) = $"pdf/{id:D}.pdf"
 let private textPath (key: SummaryKey) = $"summaries/{key.Project:D}/{key.Document:D}.txt"
+let private notePath (projectId: Guid) (noteId: Guid) = $"notes/{projectId:D}/{noteId:D}.md"
+
+/// Citation status against this snapshot alone: a document present in the
+/// snapshot is archived at `pdfPath`, so it is `available` when associated
+/// with the note's project and `unassociated` otherwise; a document absent
+/// from the snapshot is `document_deleted` and has no PDF path in the archive.
+let private citationStatus (snapshot: LibraryExportSnapshot.Snapshot) (projectId: Guid) (documentId: Guid) : CitationStatus =
+    if snapshot.Documents |> List.exists (fun row -> row.Id = documentId) then
+        if snapshot.Associations |> List.exists (fun row -> row.ProjectId = projectId && row.DocumentId = documentId) then
+            CitationStatus.Available
+        else
+            CitationStatus.Unassociated
+    else
+        CitationStatus.DocumentDeleted
+
+let private statusText (status: CitationStatus) : string =
+    match status with
+    | CitationStatus.Available -> "available"
+    | CitationStatus.Unassociated -> "unassociated"
+    | CitationStatus.DocumentDeleted -> "document_deleted"
+
+let private resolvedCitations (snapshot: LibraryExportSnapshot.Snapshot) (note: LexScholar.Application.Notebook.StoredProjectNote) =
+    note.Citations
+    |> List.map (fun citation ->
+        Notebook.resolve citation (citationStatus snapshot note.ProjectId citation.DocumentId))
+
+let private sortedNotes (snapshot: LibraryExportSnapshot.Snapshot) =
+    snapshot.Notes
+    |> List.sortWith (fun a b -> compare (a.ProjectId, a.CreatedUtc, a.Id) (b.ProjectId, b.CreatedUtc, b.Id))
+
+let private noteManifest (snapshot: LibraryExportSnapshot.Snapshot) (note: LexScholar.Application.Notebook.StoredProjectNote) =
+    {| id = note.Id.ToString("D")
+       projectId = note.ProjectId.ToString("D")
+       title = note.Title
+       body = note.Body
+       createdUtc = note.CreatedUtc.UtcDateTime
+       updatedUtc = note.UpdatedUtc.UtcDateTime
+       markdownPath = notePath note.ProjectId note.Id
+       citations =
+        resolvedCitations snapshot note
+        |> List.map (fun citation ->
+            let pdf: string option =
+                match citation.Status with
+                | CitationStatus.DocumentDeleted -> None
+                | _ -> Some(pdfPath citation.DocumentId)
+
+            {| documentId = citation.DocumentId.ToString("D")
+               documentFileName = citation.DocumentFileName
+               pageNumber = citation.PageNumber
+               label = citation.Label |> Option.defaultValue null
+               status = statusText citation.Status
+               pdfPath = pdf |> Option.defaultValue null |}) |}
+
+let private noteText (snapshot: LibraryExportSnapshot.Snapshot) (note: LexScholar.Application.Notebook.StoredProjectNote) =
+    let projectName =
+        snapshot.Projects
+        |> List.tryFind (fun row -> row.Id = note.ProjectId)
+        |> Option.map (fun row -> row.Name)
+        |> Option.defaultValue ""
+
+    let created = note.CreatedUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)
+    let updated = note.UpdatedUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)
+
+    let citationLine (citation: ResolvedNoteCitation) =
+        let labelPart =
+            match citation.Label with
+            | Some label -> $": {label}"
+            | None -> ""
+
+        let suffix =
+            match citation.Status with
+            | CitationStatus.Available -> $" — {pdfPath citation.DocumentId}"
+            | CitationStatus.Unassociated -> $" — [Removido deste projeto; disponível em {pdfPath citation.DocumentId}]"
+            | CitationStatus.DocumentDeleted -> " — [Documento excluído da biblioteca]"
+
+        $"- {citation.DocumentFileName} (p. {citation.PageNumber}){labelPart}{suffix}"
+
+    let citationLines =
+        match resolvedCitations snapshot note with
+        | [] -> [ "Nenhuma citação vinculada." ]
+        | citations -> citations |> List.map citationLine
+
+    [ $"# {note.Title}"
+      $"Projeto: {projectName}"
+      $"ID do projeto: {note.ProjectId:D}"
+      $"ID da nota: {note.Id:D}"
+      $"Criada em: {created}"
+      $"Atualizada em: {updated}"
+      "## Citações" ]
+    @ citationLines
+    @ [ "## Conteúdo"; note.Body ]
+    |> String.concat "\n"
+
 let private reviewNotice = "Gerado para sua revisão. Não verificado."
 
 let private summaryManifest key (summary: StoredSummary) =
@@ -84,7 +177,8 @@ let private manifest (snapshot: LibraryExportSnapshot.Snapshot) =
                 summaries
                 |> Map.tryFind { Project = row.ProjectId; Document = row.DocumentId }
                 |> Option.map (summaryManifest { Project = row.ProjectId; Document = row.DocumentId } >> box)
-                |> Option.defaultValue null |}) |}
+                |> Option.defaultValue null |})
+       notes = sortedNotes snapshot |> List.map (noteManifest snapshot) |}
 
 /// Narrow filesystem seams for deterministic read/write failure tests.
 type ExportFiles =
@@ -116,11 +210,14 @@ let buildWith (files: ExportFiles) directory : Build = fun cancellationToken ->
             do
                 use archive = new ZipArchive(output, ZipArchiveMode.Create, true, Encoding.UTF8)
                 writeText archive "README.txt"
-                    "Biblioteca LexScholar\nPDFs originais e metadados em manifest.json.\nResumos: Gerado para sua revisão. Não verificado.\nAs páginas citadas são posições no PDF, contadas a partir de 1.\nEste arquivo não oferece restauração no LexScholar.\n"
+                    "Biblioteca LexScholar\nPDFs originais e metadados em manifest.json.\nResumos: em summaries/, gerados por IA. Gerado para sua revisão. Não verificado.\nNotas: redigidas pelo pesquisador em notes/<projeto>/<nota>.md.\nAs páginas citadas são posições no PDF, contadas a partir de 1.\nEste arquivo não oferece restauração no LexScholar.\n"
                 writeText archive "manifest.json" (JsonSerializer.Serialize(manifest snapshot))
                 for key, summary in snapshot.Summaries do
                     cancellationToken.ThrowIfCancellationRequested()
                     writeText archive (textPath key) (summaryText snapshot key summary)
+                for note in sortedNotes snapshot do
+                    cancellationToken.ThrowIfCancellationRequested()
+                    writeText archive (notePath note.ProjectId note.Id) (noteText snapshot note)
                 for document in snapshot.Documents do
                     cancellationToken.ThrowIfCancellationRequested()
                     let unavailable () = raise (DocumentReadFailure(document.Id, document.OriginalFileName))

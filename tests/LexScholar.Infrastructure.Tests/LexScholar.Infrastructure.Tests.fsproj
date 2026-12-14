@@ -20,6 +20,7 @@
     <Compile Include="LibraryDeletionFileTests.fs" />
     <Compile Include="LibraryExportSnapshotTests.fs" />
     <Compile Include="LibraryExportSummaryTests.fs" />
+    <Compile Include="LibraryExportNoteTests.fs" />
     <Compile Include="PdfValidationTests.fs" />
     <Compile Include="LibraryTests.fs" />
     <Compile Include="StorageCleanupTests.fs" />
