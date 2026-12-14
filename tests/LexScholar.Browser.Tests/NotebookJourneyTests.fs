@@ -1,6 +1,7 @@
 module LexScholar.Browser.Tests.NotebookJourneyTests
 
 open System
+open System.IO
 open System.Threading.Tasks
 open Microsoft.Playwright
 open Xunit
@@ -29,6 +30,28 @@ let private createProject (page: IPage) (name: string) = task {
 let private openNotebook (page: IPage) = task {
     do! click (page.GetByTestId("notebook-open"))
     do! Assertions.Expect(page.GetByTestId("notebook-view")).ToBeVisibleAsync() }
+
+let private importAndAssociate (page: IPage) (fileName: string) = task {
+    do! click (button page Texts.library)
+    let input = page.GetByLabel(Texts.importPdf)
+    do! Assertions.Expect(input).ToBeVisibleAsync()
+    do! input.SetInputFilesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "summary", fileName))
+    do! Assertions.Expect(page.GetByText(Texts.imported fileName)).ToBeVisibleAsync()
+    do! click (Ui.button (page.Locator("ul.documents li").Filter(LocatorFilterOptions(HasText = fileName))) Texts.addFocused)
+    do! Assertions.Expect(page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = fileName))).ToBeVisibleAsync() }
+
+let private selectCitationDocument (page: IPage) = task {
+    let select = page.GetByTestId("notebook-citation-document")
+    do! Assertions.Expect(select).ToBeVisibleAsync()
+    let option = select.Locator("option").Filter(LocatorFilterOptions(HasText = "article-pt.pdf"))
+    do! Assertions.Expect(option).ToHaveCountAsync(1)
+    let! optionText = option.First.TextContentAsync()
+    Assert.Contains("article-pt.pdf", optionText)
+    Assert.Contains("páginas", optionText)
+    let! value = option.First.GetAttributeAsync("value")
+    Assert.False(String.IsNullOrWhiteSpace(value))
+    let! _ = select.SelectOptionAsync([| value |])
+    do! Assertions.Expect(select).ToHaveValueAsync(value) }
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T006"); Trait("Category", "Browser")>]
 let ``create renders markdown blocks and literal script safely, persists across reload, edits preserving creation, and deletes only after confirmation`` (browserName: string) =
@@ -113,5 +136,104 @@ let ``create renders markdown blocks and literal script safely, persists across 
             do! click (page.GetByTestId("notebook-delete-confirm-action"))
             do! Assertions.Expect(page.GetByTestId("notebook-item")).ToHaveCountAsync(0)
             do! Assertions.Expect(page.GetByTestId("notebook-empty")).ToBeVisibleAsync()
+        })
+    })
+
+[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T007"); Trait("Category", "Browser")>]
+let ``citation picker validates page and duplicates retaining the draft, opens the PDF in a new tab, and isolates notes per project`` (browserName: string) =
+    Ui.withBrowser browserName (fun browser -> task {
+        use chat = new FakeChatService(ChatScript.Reply """{"points":[]}""")
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat)
+        do! Ui.withPage browser harness (fun page -> task {
+            do! createProject page "Projeto citação A"
+            do! importAndAssociate page "article-pt.pdf"
+            do! openNotebook page
+            do! click (page.GetByTestId("notebook-new"))
+            do! page.GetByTestId("notebook-title").FillAsync("Nota com citação")
+            do! page.GetByTestId("notebook-body").FillAsync("Texto da nota com citação.\n")
+            do! selectCitationDocument page
+
+            // Invalid page: Portuguese builder error, draft title/body and
+            // builder inputs retained untouched.
+            do! page.GetByTestId("notebook-citation-page").FillAsync("999")
+            do! page.GetByTestId("notebook-citation-label").FillAsync("Definição principal")
+            do! click (page.GetByTestId("notebook-add-citation"))
+            let builderError = page.GetByTestId("notebook-builder-error")
+            do! Assertions.Expect(builderError).ToContainTextAsync(Texts.notebookErrorCitationPageOutOfRange)
+            do! Assertions.Expect(page.GetByTestId("notebook-title")).ToHaveValueAsync("Nota com citação")
+            do! Assertions.Expect(page.GetByTestId("notebook-body")).ToHaveValueAsync("Texto da nota com citação.\n")
+            do! Assertions.Expect(page.GetByTestId("notebook-citation-page")).ToHaveValueAsync("999")
+
+            // Verified page citation attaches to the draft.
+            do! page.GetByTestId("notebook-citation-page").FillAsync("1")
+            do! click (page.GetByTestId("notebook-add-citation"))
+            let draftCitations = page.GetByTestId("notebook-draft-citations")
+            do! Assertions.Expect(draftCitations).ToBeVisibleAsync()
+            do! Assertions.Expect(draftCitations).ToContainTextAsync("article-pt.pdf")
+            do! Assertions.Expect(draftCitations).ToContainTextAsync("p. 1")
+            do! Assertions.Expect(draftCitations).ToContainTextAsync("Definição principal")
+            do! Assertions.Expect(builderError).ToHaveCountAsync(0)
+
+            // Duplicate citation: Portuguese builder error, draft retained.
+            do! page.GetByTestId("notebook-citation-page").FillAsync("1")
+            do! click (page.GetByTestId("notebook-add-citation"))
+            do! Assertions.Expect(builderError).ToContainTextAsync(Texts.notebookErrorDuplicateCitation)
+            do! Assertions.Expect(page.GetByTestId("notebook-title")).ToHaveValueAsync("Nota com citação")
+            do! Assertions.Expect(page.GetByTestId("notebook-body")).ToHaveValueAsync("Texto da nota com citação.\n")
+            do! Assertions.Expect(page.GetByTestId("notebook-citation-page")).ToHaveValueAsync("1")
+            do! Assertions.Expect(page.GetByTestId("notebook-draft-citations").Locator("li")).ToHaveCountAsync(1)
+
+            do! click (page.GetByTestId("notebook-save"))
+            let reading = page.GetByTestId("notebook-reading")
+            do! Assertions.Expect(reading).ToBeVisibleAsync()
+            let link = page.GetByTestId("notebook-citation-link")
+            do! Assertions.Expect(link).ToBeVisibleAsync()
+            do! Assertions.Expect(link).ToContainTextAsync("article-pt.pdf")
+            do! Assertions.Expect(link).ToContainTextAsync("p. 1")
+            do! Assertions.Expect(link).ToContainTextAsync("Definição principal")
+            let! href = link.GetAttributeAsync("href")
+            Assert.Matches("""/api/documents/[0-9a-fA-F-]+/content#page=1$""", href)
+            do! Assertions.Expect(link).ToHaveAttributeAsync("target", "_blank")
+            do! Assertions.Expect(link).ToHaveAttributeAsync("rel", "noopener noreferrer")
+
+            // Clicking opens a new tab on the PDF page; the workspace stays
+            // on the notebook view. The popup wait and the observed navigation
+            // request are the handshakes (no sleep): headless browsers hand
+            // PDFs to their built-in viewer, whose page URL Playwright cannot
+            // observe, so the request itself is the targeting proof.
+            let contentRequest = TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously)
+            page.Context.Request.Add(fun request ->
+                if request.Url.Contains("/api/documents/") && request.Url.Contains("/content") then
+                    contentRequest.TrySetResult(request.Url) |> ignore)
+            let popupTask = page.WaitForPopupAsync()
+            do! link.ClickAsync()
+            let! popup = popupTask
+            let! requestedUrl = contentRequest.Task
+            // The `#page=1` fragment is asserted on the href above; it is
+            // never sent to the server, so the observed request ends at
+            // `/content`.
+            Assert.Matches("""/api/documents/[0-9a-fA-F-]+/content$""", requestedUrl)
+            do! Assertions.Expect(page.GetByTestId("notebook-view")).ToBeVisibleAsync()
+            do! Assertions.Expect(reading).ToBeVisibleAsync()
+            try do! popup.CloseAsync() with _ -> ()
+
+            // Cross-project isolation: Project B never sees Project A's note.
+            do! click (page.GetByTestId("notebook-close"))
+            do! createProject page "Projeto citação B"
+            do! openNotebook page
+            do! Assertions.Expect(page.GetByTestId("notebook-empty")).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByTestId("notebook-item")).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByTestId("notebook-reading")).ToHaveCountAsync(0)
+
+            // Back in Project A the cited note is intact.
+            do! click (page.GetByTestId("notebook-close"))
+            let rowA = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Projeto citação A"))
+            do! Assertions.Expect(rowA).ToBeVisibleAsync()
+            do! click (Ui.button rowA Texts.select)
+            do! Assertions.Expect(rowA).ToHaveClassAsync("selected")
+            do! openNotebook page
+            do! Assertions.Expect(page.GetByTestId("notebook-item").Filter(LocatorFilterOptions(HasText = "Nota com citação"))).ToBeVisibleAsync()
+
+            Assert.Empty(chat.Requests)
         })
     })

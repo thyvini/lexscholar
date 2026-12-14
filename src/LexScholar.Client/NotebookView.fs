@@ -1,8 +1,8 @@
-/// Modular Bolero view for the project notebook (F010 T006/US1): sidebar entry,
-/// notes list, safe structured block rendering, draft form, and inline delete
+/// Modular Bolero view for the project notebook (F010 T006/T007, US1): sidebar
+/// entry, notes list, safe structured block rendering, draft form with the PDF
+/// citation picker, clickable new-tab citations, and inline delete
 /// confirmation. Every researcher text renders strictly through Bolero `text`
 /// nodes — zero raw HTML — so markup such as `<script>` stays literal text.
-/// The PDF citation picker and clickable citation links arrive in T007.
 module LexScholar.Client.NotebookView
 
 open System
@@ -53,13 +53,55 @@ let renderBlock (block: NoteBlock) : Node =
             text (String.concat Texts.space lines)
         }
 
-/// One resolved citation as plain text (T006). T007 turns available citations
-/// into clickable new-tab links and adds the citation picker to the form.
+/// One resolved citation as plain text: snapshotted file name, page formatted
+/// with `Texts.pages`, and the optional researcher label.
 let private citationText (citation: ResolvedNoteCitation) : string =
     let label = citation.Label |> Option.map (fun value -> $" — {value}") |> Option.defaultValue ""
-    let status = Texts.notebookCitationStatusText citation.Status
-    let statusText = if String.IsNullOrEmpty status then "" else $" ({status})"
-    $"{citation.DocumentFileName} · p. {citation.PageNumber}{label}{statusText}"
+    $"{citation.DocumentFileName} · {Texts.pages [ citation.PageNumber ]}{label}"
+
+/// Distinct Portuguese status badge for historical citations (`Available`
+/// citations carry no badge).
+let private citationStatusBadge (citation: ResolvedNoteCitation) : Node =
+    let statusText = Texts.notebookCitationStatusText citation.Status
+    cond (String.IsNullOrEmpty statusText) <| function
+        | true -> empty ()
+        | false ->
+            let statusClass =
+                match citation.Status with
+                | CitationStatus.Unassociated -> " notebook-citation-status-unassociated"
+                | CitationStatus.DocumentDeleted -> " notebook-citation-status-deleted"
+                | CitationStatus.Available -> ""
+            span {
+                attr.``class`` $"notebook-citation-status{statusClass}"
+                "data-testid" => "notebook-citation-status"
+                text statusText
+            }
+
+/// One citation in reading mode: a clickable new-tab PDF link whenever the
+/// document still exists in the library (available or unassociated), and
+/// preserved non-clickable text when the document was deleted.
+let private readingCitation (citation: ResolvedNoteCitation) : Node =
+    li {
+        attr.``class`` "notebook-citation"
+        "data-testid" => "notebook-citation"
+        cond citation.ContentUrl <| function
+            | Some url ->
+                a {
+                    attr.``class`` "notebook-citation-link"
+                    "data-testid" => "notebook-citation-link"
+                    attr.href url
+                    attr.target "_blank"
+                    attr.rel "noopener noreferrer"
+                    text (citationText citation)
+                }
+            | None ->
+                span {
+                    attr.``class`` "notebook-citation-text notebook-citation-deleted"
+                    "data-testid" => "notebook-citation-text"
+                    text (citationText citation)
+                }
+        citationStatusBadge citation
+    }
 
 let private citationsList (testId: string) (cssClass: string) (citations: ResolvedNoteCitation list) : Node =
     cond citations.IsEmpty <| function
@@ -68,12 +110,7 @@ let private citationsList (testId: string) (cssClass: string) (citations: Resolv
             ul {
                 attr.``class`` cssClass
                 "data-testid" => testId
-                forEach citations <| fun citation ->
-                    li {
-                        attr.``class`` "notebook-citation"
-                        "data-testid" => "notebook-citation"
-                        text (citationText citation)
-                    }
+                forEach citations readingCitation
             }
 
 /// The reading detail of the selected note: title, safe blocks, timestamps,
@@ -154,6 +191,116 @@ let private readingDetail (model: Notebook.Model) (dispatch: Notebook.Message ->
                         }
             }
 
+/// The PDF citation picker: project-PDF select with page counts, page-number
+/// and optional label inputs, and the add button. Builder errors render
+/// inline while the draft and builder inputs stay bound to `model.Draft`.
+let private citationBuilder (model: Notebook.Model) (dispatch: Notebook.Message -> unit) : Node =
+    let noDocuments = model.ProjectDocuments.IsEmpty
+    let disabled = model.Busy || noDocuments
+    let selectedValue =
+        model.Draft.BuilderDocumentId
+        |> Option.map (fun id -> $"{id:D}")
+        |> Option.defaultValue ""
+    div {
+        attr.``class`` "notebook-citation-builder"
+        "data-testid" => "notebook-citation-builder"
+        cond noDocuments <| function
+            | false -> empty ()
+            | true ->
+                p {
+                    attr.``class`` "notebook-citation-empty"
+                    "data-testid" => "notebook-citation-no-documents"
+                    text Texts.notebookNoDocumentsToCite
+                }
+        div {
+            attr.``class`` "notebook-citation-fields"
+            div {
+                attr.``class`` "notebook-field notebook-citation-field"
+                label {
+                    "for" => "notebook-citation-document"
+                    text Texts.notebookCitationDocumentLabel
+                }
+                select {
+                    attr.id "notebook-citation-document"
+                    attr.``class`` "notebook-citation-document-input"
+                    "data-testid" => "notebook-citation-document"
+                    attr.disabled disabled
+                    attr.value selectedValue
+                    on.change (fun event ->
+                        let raw = string event.Value
+                        let documentId =
+                            match Guid.TryParse(raw) with
+                            | true, parsed -> Some parsed
+                            | _ -> None
+                        dispatch (Notebook.Message.EditBuilderDocument documentId))
+                    option {
+                        attr.value ""
+                        attr.selected model.Draft.BuilderDocumentId.IsNone
+                        text Texts.chooseDocument
+                    }
+                    forEach model.ProjectDocuments <| fun document ->
+                        option {
+                            attr.value $"{document.DocumentId:D}"
+                            attr.selected (model.Draft.BuilderDocumentId = Some document.DocumentId)
+                            text $"{document.FileName} ({Texts.pageCount document.PageCount})"
+                        }
+                }
+            }
+            div {
+                attr.``class`` "notebook-field notebook-citation-field"
+                label {
+                    "for" => "notebook-citation-page"
+                    text Texts.notebookCitationPageLabel
+                }
+                input {
+                    attr.id "notebook-citation-page"
+                    attr.``type`` "number"
+                    attr.min "1"
+                    attr.``class`` "notebook-citation-page-input"
+                    "data-testid" => "notebook-citation-page"
+                    attr.placeholder Texts.notebookCitationPagePlaceholder
+                    attr.disabled disabled
+                    attr.value model.Draft.BuilderPageText
+                    on.input (fun event -> dispatch (Notebook.Message.EditBuilderPage (string event.Value)))
+                }
+            }
+            div {
+                attr.``class`` "notebook-field notebook-citation-field"
+                label {
+                    "for" => "notebook-citation-label"
+                    text Texts.notebookCitationLabelLabel
+                }
+                input {
+                    attr.id "notebook-citation-label"
+                    attr.``type`` "text"
+                    attr.``class`` "notebook-citation-label-input"
+                    "data-testid" => "notebook-citation-label"
+                    attr.placeholder Texts.notebookCitationLabelPlaceholder
+                    attr.disabled disabled
+                    attr.value (model.Draft.BuilderLabel |> Option.defaultValue "")
+                    on.input (fun event -> dispatch (Notebook.Message.EditBuilderLabel (string event.Value)))
+                }
+            }
+            button {
+                attr.``type`` "button"
+                attr.``class`` "notebook-add-citation"
+                "data-testid" => "notebook-add-citation"
+                attr.disabled disabled
+                on.click (fun _ -> dispatch Notebook.Message.AddBuilderCitation)
+                text Texts.notebookAddCitation
+            }
+        }
+        cond model.BuilderError <| function
+            | Some problem ->
+                p {
+                    attr.``class`` "error notebook-citation-error notebook-builder-error"
+                    "role" => "alert"
+                    "data-testid" => "notebook-builder-error"
+                    text (FailureTexts.notebookProblem problem)
+                }
+            | None -> empty ()
+    }
+
 /// The create/edit draft form. Validation errors preserve the draft: the
 /// fields stay bound to `model.Draft`, so a rejected save loses nothing.
 let private draftForm (model: Notebook.Model) (dispatch: Notebook.Message -> unit) : Node =
@@ -203,21 +350,21 @@ let private draftForm (model: Notebook.Model) (dispatch: Notebook.Message -> uni
                 on.input (fun event -> dispatch (Notebook.Message.EditBody (string event.Value)))
             }
         }
-        // Existing citations ride along unchanged on edit; the picker that
-        // adds new ones is added here by T007.
-        cond model.Draft.Citations.IsEmpty <| function
-            | true -> empty ()
-            | false ->
-                div {
-                    attr.``class`` "notebook-draft-citations-wrap"
-                    p { attr.``class`` "notebook-citations-heading"; text Texts.notebookCitations }
+        div {
+            attr.``class`` "notebook-citation-section"
+            p { attr.``class`` "notebook-citations-heading"; text Texts.notebookCitations }
+            cond model.Draft.Citations.IsEmpty <| function
+                | true -> empty ()
+                | false ->
                     ul {
                         attr.``class`` "notebook-draft-citations"
                         "data-testid" => "notebook-draft-citations"
                         forEach model.Draft.Citations <| fun citation ->
                             li {
                                 attr.``class`` "notebook-citation"
+                                "data-testid" => "notebook-citation"
                                 span { attr.``class`` "notebook-citation-text"; text (citationText citation) }
+                                citationStatusBadge citation
                                 button {
                                     attr.``type`` "button"
                                     attr.``class`` "notebook-remove-citation"
@@ -230,7 +377,8 @@ let private draftForm (model: Notebook.Model) (dispatch: Notebook.Message -> uni
                                 }
                             }
                     }
-                }
+            citationBuilder model dispatch
+        }
         div {
             attr.``class`` "notebook-actions notebook-form-actions"
             button {
