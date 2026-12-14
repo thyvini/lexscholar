@@ -28,11 +28,11 @@ let deletionNoSummary = "Sem resumo salvo"
 let deletionNoProjects = "Sem vínculos com projetos"
 
 let exportLibrary = "Exportar biblioteca"
-let exportContents = "Inclui todos os PDFs da biblioteca, os projetos vinculados a eles, seus vínculos, papéis e resumos salvos. Projetos sem documentos vinculados não são incluídos. Os resumos são gerados para revisão, não verificados."
+let exportContents = "Inclui todos os PDFs da biblioteca, os projetos vinculados a eles, seus vínculos, papéis, resumos salvos e notas de projeto. Projetos sem documentos vinculados nem notas não são incluídos. A exportação exige ao menos um PDF na biblioteca. Os resumos são gerados para revisão, não verificados."
 let exportExplanation = "Para uso fora do LexScholar. Não há restauração no aplicativo. Credenciais e configurações não são incluídas."
 let exporting = "Preparando e recebendo a exportação…"
 let exportReceived = "Arquivo recebido. Confira o download no navegador; o LexScholar não confirma o salvamento no disco."
-let emptyExport = "Não há documentos para exportar."
+let emptyExport = "Não há documentos para exportar. A exportação exige ao menos um PDF na biblioteca, mesmo quando há notas de projeto."
 let exportUnavailable name = $"Não foi possível exportar: documento indisponível — {name}."
 let exportFailed = "Não foi possível concluir a exportação. Tente novamente. Um download incompleto não é uma exportação completa."
 
