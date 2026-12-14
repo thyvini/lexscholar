@@ -120,3 +120,16 @@ type WorkspaceDbModelSnapshot() =
         docPage.HasIndex([| "DocumentId"; "PageNumber" |]).IsUnique() |> ignore
         docPage.HasIndex([| "DocumentId"; "PageNumber" |]).HasDatabaseName("IX_DocumentPages_Unreadable").HasFilter("IsReadable = 0") |> ignore
         docPage.HasOne("LexScholar.Infrastructure.LibraryDocumentRow", null).WithMany().HasForeignKey("DocumentId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let note = model.Entity("LexScholar.Infrastructure.ProjectNoteRow")
+        note.ToTable("ProjectNotes", fun (table: TableBuilder) ->
+            table.HasCheckConstraint("CK_ProjectNotes_Title", "length(trim(Title)) > 0") |> ignore) |> ignore
+        note.Property<System.Guid>("Id").ValueGeneratedNever().HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        note.Property<System.Guid>("ProjectId").HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        note.Property<string>("Title").IsRequired().HasColumnType("TEXT") |> ignore
+        note.Property<string>("Body").IsRequired().HasColumnType("TEXT") |> ignore
+        note.Property<string>("Citations").IsRequired().HasColumnType("TEXT") |> ignore
+        note.Property<System.DateTimeOffset>("CreatedUtc").HasConversion<UtcDateTimeOffsetConverter>().HasColumnType("TEXT") |> ignore
+        note.Property<System.DateTimeOffset>("UpdatedUtc").HasConversion<UtcDateTimeOffsetConverter>().HasColumnType("TEXT") |> ignore
+        note.HasKey("Id") |> ignore
+        note.HasIndex([| "ProjectId"; "UpdatedUtc"; "Id" |]).HasDatabaseName("IX_ProjectNotes_ProjectId_UpdatedUtc") |> ignore
+        note.HasOne("LexScholar.Infrastructure.ResearchProjectRow", null).WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore

@@ -13,6 +13,7 @@
     <Compile Include="Migrations/LibraryDeletions.fs" />
     <Compile Include="Migrations/ProjectGoogleDocs.fs" />
     <Compile Include="Migrations/DocumentRetrievalIndex.fs" />
+    <Compile Include="Migrations/ProjectNotes.fs" />
     <Compile Include="ProjectRepository.fs" />
     <Compile Include="PdfValidator.fs" />
     <Compile Include="DocumentStore.fs" />
@@ -32,6 +33,7 @@
     <Compile Include="LibraryDeletionRepository.fs" />
     <Compile Include="RetrievalRepository.fs" />
     <Compile Include="LibraryDeletionRecovery.fs" />
+    <Compile Include="ProjectNoteRepository.fs" />
     <ProjectReference Include="../LexScholar.Domain/LexScholar.Domain.fsproj" />
     <ProjectReference Include="../LexScholar.Application/LexScholar.Application.fsproj" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />

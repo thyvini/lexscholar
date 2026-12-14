@@ -111,6 +111,16 @@ type DocumentPageRow() =
     member val CharCount = 0 with get, set
     member val Text = "" with get, set
 
+type ProjectNoteRow() =
+    member val Id = Guid.Empty with get, set
+    member val ProjectId = Guid.Empty with get, set
+    member val Title = "" with get, set
+    member val Body = "" with get, set
+    /// JSON envelope of the stored citations, `version: 1`.
+    member val Citations = "" with get, set
+    member val CreatedUtc = DateTimeOffset.MinValue with get, set
+    member val UpdatedUtc = DateTimeOffset.MinValue with get, set
+
 type WorkspaceDb(options: DbContextOptions) =
     inherit DbContext(options)
     override _.ConfigureConventions(builder: ModelConfigurationBuilder) =
@@ -198,6 +208,16 @@ type WorkspaceDb(options: DbContextOptions) =
         docPage.HasIndex([| "DocumentId"; "PageNumber" |]).IsUnique() |> ignore
         docPage.HasIndex([| "DocumentId"; "PageNumber" |]).HasDatabaseName("IX_DocumentPages_Unreadable").HasFilter("IsReadable = 0") |> ignore
         docPage.HasOne<LibraryDocumentRow>().WithMany().HasForeignKey("DocumentId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let note = model.Entity<ProjectNoteRow>()
+        note.ToTable("ProjectNotes", fun (table: TableBuilder<ProjectNoteRow>) ->
+            table.HasCheckConstraint("CK_ProjectNotes_Title", "length(trim(Title)) > 0") |> ignore) |> ignore
+        note.HasKey("Id") |> ignore
+        note.Property<Guid>("Id").ValueGeneratedNever() |> ignore
+        note.Property<string>("Title").IsRequired() |> ignore
+        note.Property<string>("Body").IsRequired() |> ignore
+        note.Property<string>("Citations").IsRequired() |> ignore
+        note.HasIndex([| "ProjectId"; "UpdatedUtc"; "Id" |]).HasDatabaseName("IX_ProjectNotes_ProjectId_UpdatedUtc") |> ignore
+        note.HasOne<ResearchProjectRow>().WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
 
 module WorkspaceDb =
     let databasePath dataDirectory = Path.Combine(dataDirectory, "workspace.sqlite")
