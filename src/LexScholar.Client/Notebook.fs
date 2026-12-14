@@ -353,30 +353,42 @@ let update (message: Message) (model: Model) : Model * Effect option =
     | Message.StartEdit _ ->
         model, None
 
-    | Message.CancelDraft ->
+    | Message.CancelDraft when not model.Busy ->
         clearDraftState model, None
+    | Message.CancelDraft ->
+        model, None
 
-    | Message.EditTitle value ->
+    | Message.EditTitle value when not model.Busy ->
         { model with Draft = { model.Draft with Title = if isNull value then "" else value }; Error = None }, None
+    | Message.EditTitle _ ->
+        model, None
 
-    | Message.EditBody value ->
+    | Message.EditBody value when not model.Busy ->
         { model with Draft = { model.Draft with Body = if isNull value then "" else value }; Error = None }, None
+    | Message.EditBody _ ->
+        model, None
 
-    | Message.EditBuilderDocument documentId ->
+    | Message.EditBuilderDocument documentId when not model.Busy ->
         { model with Draft = { model.Draft with BuilderDocumentId = documentId }; BuilderError = None }, None
+    | Message.EditBuilderDocument _ ->
+        model, None
 
-    | Message.EditBuilderPage value ->
+    | Message.EditBuilderPage value when not model.Busy ->
         { model with Draft = { model.Draft with BuilderPageText = if isNull value then "" else value }; BuilderError = None }, None
+    | Message.EditBuilderPage _ ->
+        model, None
 
-    | Message.EditBuilderLabel value ->
+    | Message.EditBuilderLabel value when not model.Busy ->
         let label =
             if isNull value || value.Trim().Length = 0 then None else Some value
         { model with Draft = { model.Draft with BuilderLabel = label }; BuilderError = None }, None
+    | Message.EditBuilderLabel _ ->
+        model, None
 
     | Message.AddBuilderCitation ->
         addBuilderCitation model
 
-    | Message.RemoveDraftCitation (documentId, pageNumber) ->
+    | Message.RemoveDraftCitation (documentId, pageNumber) when not model.Busy ->
         { model with
             Draft =
                 { model.Draft with
@@ -386,6 +398,8 @@ let update (message: Message) (model: Model) : Model * Effect option =
             BuilderError = None
             Error = None },
         None
+    | Message.RemoveDraftCitation _ ->
+        model, None
 
     | Message.SaveDraft when not model.Busy && model.ProjectId.IsSome ->
         let citations = model.Draft.Citations |> List.map toCitationInput
@@ -395,7 +409,7 @@ let update (message: Message) (model: Model) : Model * Effect option =
             { model with Error = Some (Problem.InvalidNote err) }, None
         | Ok input ->
             let req = model.Request + 1
-            let saving = { model with Request = req; Busy = true; Error = None }
+            let saving = { model with Request = req; Loading = false; Busy = true; Error = None }
             match model.Mode, model.EditingNoteId with
             | Mode.Editing, Some noteId ->
                 saving, Some (Effect.UpdateNote (req, model.ProjectId.Value, noteId, input))
@@ -413,7 +427,7 @@ let update (message: Message) (model: Model) : Model * Effect option =
             let updated = clearDraftState { model with Notes = notes }
             { updated with Busy = false; SelectedNoteId = Some saved.Id }, None
         | Ok _ ->
-            model, None
+            { model with Busy = false; Error = Some Problem.Transport }, None
         | Error problem ->
             // Server-side rejection: mode and draft are preserved for correction.
             { model with Busy = false; Error = Some problem }, None
@@ -435,7 +449,7 @@ let update (message: Message) (model: Model) : Model * Effect option =
         let noteId = model.ConfirmingDelete.Value
         if model.Notes |> List.exists (fun n -> n.Id = noteId) then
             let req = model.Request + 1
-            { model with Request = req; Busy = true; Error = None },
+            { model with Request = req; Loading = false; Busy = true; Error = None },
             Some (Effect.DeleteNote (req, model.ProjectId.Value, noteId))
         else
             model, None
