@@ -53,4 +53,5 @@ module Endpoints =
         SummaryEndpoints.map app configuration vault jobs
         GoogleDocsEndpoints.map app configuration
         NotebookEndpoints.map app directory coordination
+        QuestionsEndpoints.map app directory coordination vault
         LibraryDeletionEndpoints.mapProduction app directory

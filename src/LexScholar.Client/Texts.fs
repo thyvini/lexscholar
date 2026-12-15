@@ -28,11 +28,11 @@ let deletionNoSummary = "Sem resumo salvo"
 let deletionNoProjects = "Sem vínculos com projetos"
 
 let exportLibrary = "Exportar biblioteca"
-let exportContents = "Inclui todos os PDFs da biblioteca, os projetos vinculados a eles, seus vínculos, papéis, resumos salvos e notas de projeto. Projetos sem documentos vinculados nem notas não são incluídos. A exportação exige ao menos um PDF na biblioteca. Os resumos são gerados para revisão, não verificados."
+let exportContents = "Inclui todos os PDFs da biblioteca, os projetos vinculados a eles, seus vínculos, papéis, resumos salvos, notas de projeto e perguntas e respostas salvas. Projetos sem documentos vinculados nem notas não são incluídos. A exportação exige ao menos um PDF na biblioteca. Os resumos e as perguntas e respostas são gerados para revisão, não verificados."
 let exportExplanation = "Para uso fora do LexScholar. Não há restauração no aplicativo. Credenciais e configurações não são incluídas."
 let exporting = "Preparando e recebendo a exportação…"
 let exportReceived = "Arquivo recebido. Confira o download no navegador; o LexScholar não confirma o salvamento no disco."
-let emptyExport = "Não há documentos para exportar. A exportação exige ao menos um PDF na biblioteca, mesmo quando há notas de projeto."
+let emptyExport = "Não há documentos para exportar. A exportação exige ao menos um PDF na biblioteca, mesmo quando há notas de projeto ou perguntas e respostas salvas."
 let exportUnavailable name = $"Não foi possível exportar: documento indisponível — {name}."
 let exportFailed = "Não foi possível concluir a exportação. Tente novamente. Um download incompleto não é uma exportação completa."
 
@@ -450,3 +450,71 @@ let notebookValidationError (error: LexScholar.Domain.NoteValidationError) : str
     | LexScholar.Domain.NoteValidationError.CitationPageOutOfRange -> notebookErrorCitationPageOutOfRange
     | LexScholar.Domain.NoteValidationError.InvalidRequest -> notebookErrorInvalidRequest
     | LexScholar.Domain.NoteValidationError.RequestTooLarge -> notebookErrorRequestTooLarge
+
+let questionsTitle = "Perguntas"
+let questionsOpen = "Abrir perguntas"
+let questionsClose = "Fechar perguntas"
+let questionsScopeLabel = "Escopo da pergunta"
+let questionsScopeProject = "Projeto ativo"
+let questionsScopeLibrary = "Biblioteca"
+let questionsScopeDocument = "Documento"
+let questionsQuestionLabel = "Sua pergunta"
+let questionsQuestionPlaceholder = "ex.: Como o autor define a responsabilidade civil neste caso?"
+let questionsQuestionHint = "A pergunta (de 1 a 1.000 caracteres) é pesquisada localmente nos PDFs do escopo. Somente trechos selecionados podem ser enviados ao serviço de IA, após sua confirmação quando o serviço for na nuvem."
+let questionsAsk = "Perguntar"
+let questionsAsking = "Perguntando…"
+let questionsCancelAsk = "Cancelar pergunta"
+let questionsLoading = "Carregando perguntas…"
+let questionsEmpty = "Nenhuma pergunta salva neste escopo ainda."
+let questionsRefresh = "Atualizar histórico"
+let questionsNoEvidence = "Nenhuma passagem com evidência foi encontrada neste escopo para esta pergunta. Nada foi enviado ao serviço de IA e nenhuma pergunta foi salva."
+let questionsInsufficientEvidence = "Evidência insuficiente nas passagens encontradas."
+let questionsAiNotice = "Resposta gerada com auxílio de IA a partir das passagens citadas nos links. Confira as citações antes de usar."
+let questionsDroppedCitations n =
+    if n = 1 then " 1 citação gerada foi omitida porque não pôde ser verificada nas passagens enviadas."
+    else $" {n} citações geradas foram omitidas porque não puderam ser verificadas nas passagens enviadas."
+let questionsCoverageSummary (indexed: int) (total: int) (pending: int) (failed: int) (unreadablePages: int) =
+    let parts =
+        [ yield $" {indexed} de {total} documento(s) indexado(s) localmente"
+          if pending > 0 then yield $" {pending} pendente(s) de indexação"
+          if failed > 0 then yield $" {failed} com falha de indexação"
+          if unreadablePages > 0 then yield $" {unreadablePages} página(s) sem camada de texto (sem OCR)" ]
+    "Cobertura do escopo:" + String.concat " ·" parts + "."
+let questionsConfirmTitle = "Confirmar envio ao serviço de IA?"
+let questionsConfirmBody providerLabel serviceHost model =
+    $"A pergunta e os trechos listados abaixo serão enviados para {providerLabel} ({serviceHost}) usando o modelo {model}. Nenhum outro documento será enviado."
+let questionsConfirmPassages = "Trechos que serão enviados"
+let questionsConfirmSend = "Enviar e perguntar"
+let questionsConfirmCancel = "Cancelar envio"
+let questionsConfirmPrivacyNote = "Somente os arquivos e páginas exatos listados acima serão enviados. Se um documento for excluído antes do envio, o envio é interrompido em vez de enviar conteúdo desatualizado."
+let questionsDelete = "Excluir"
+let questionsDeleteConfirm = "Excluir esta pergunta permanentemente?"
+let questionsDeleteConfirmAction = "Excluir permanentemente"
+let questionsDeleteCancel = "Cancelar exclusão"
+let questionsDeleting = "Excluindo…"
+let questionsCreatedAt = "Perguntado em"
+let questionsProvenance providerLabel serviceHost model inspectedPassages inspectedDocuments =
+    $"Gerado por {providerLabel} em {serviceHost} ({model}) a partir de {inspectedPassages} passagem(ns) em {inspectedDocuments} documento(s)."
+let questionsScopeProjectLabel = questionsScopeProject
+let questionsScopeLibraryLabel = questionsScopeLibrary
+let questionsScopeDocumentLabel = questionsScopeDocument
+let questionsCitationUnassociated = notebookCitationUnassociated
+let questionsCitationDeleted = notebookCitationDeleted
+
+let questionsErrorBlank = "Digite uma pergunta."
+let questionsErrorTooLong = "A pergunta ultrapassa o limite de 1.000 caracteres. Encurte a pergunta e tente novamente."
+let questionsErrorInvalidCharacter = "A pergunta contém um caractere inválido. Remova o caractere e tente novamente."
+let questionsErrorInvalidScope = "O escopo da pergunta selecionado é inválido. Selecione o projeto ativo, um documento ou a biblioteca e tente novamente."
+let questionsErrorProviderNotConfigured = "Nenhum serviço de IA configurado. Configure um serviço de resumo antes de perguntar. Nada foi enviado."
+let questionsErrorRateLimited = "O serviço de IA atingiu o limite de requisições no momento. Aguarde alguns instantes e tente novamente."
+let questionsErrorProviderChanged = "A pergunta foi interrompida porque a configuração do serviço de IA foi alterada ou removida. Nada foi salvo a partir dela."
+let questionsErrorNotFound = "Esta pergunta não está mais disponível. Atualize e tente novamente."
+let questionsErrorTransport = "Não foi possível concluir a pergunta. Tente novamente."
+let questionsErrorLoadFailed = "Não foi possível carregar as perguntas. Tente novamente."
+let questionsErrorDeleteFailed = "Não foi possível excluir a pergunta. Tente novamente."
+
+let questionsValidationError (error: LexScholar.Domain.QuestionValidationError) : string =
+    match error with
+    | LexScholar.Domain.QuestionValidationError.BlankQuestion -> questionsErrorBlank
+    | LexScholar.Domain.QuestionValidationError.QuestionTooLong -> questionsErrorTooLong
+    | LexScholar.Domain.QuestionValidationError.InvalidQuestionCharacter -> questionsErrorInvalidCharacter

@@ -133,3 +133,18 @@ type WorkspaceDbModelSnapshot() =
         note.HasKey("Id") |> ignore
         note.HasIndex([| "ProjectId"; "UpdatedUtc"; "Id" |]).HasDatabaseName("IX_ProjectNotes_ProjectId_UpdatedUtc") |> ignore
         note.HasOne("LexScholar.Infrastructure.ResearchProjectRow", null).WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let qa = model.Entity("LexScholar.Infrastructure.QaEntryRow")
+        qa.ToTable("QaEntries") |> ignore
+        qa.Property<System.Guid>("Id").ValueGeneratedNever().HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        qa.Property<string>("ScopeKind").IsRequired().HasColumnType("TEXT") |> ignore
+        qa.Property<System.Nullable<System.Guid>>("ProjectId").HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        qa.Property<System.Nullable<System.Guid>>("DocumentId").HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        qa.Property<string>("ScopeDocumentFileName").HasColumnType("TEXT") |> ignore
+        qa.Property<string>("Question").IsRequired().HasColumnType("TEXT") |> ignore
+        qa.Property<string>("PayloadJson").IsRequired().HasColumnType("TEXT") |> ignore
+        qa.Property<System.DateTimeOffset>("CreatedUtc").HasConversion<UtcDateTimeOffsetConverter>().HasColumnType("TEXT") |> ignore
+        qa.HasKey("Id") |> ignore
+        qa.HasIndex([| "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_CreatedUtc_Id") |> ignore
+        qa.HasIndex([| "ProjectId"; "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_ProjectId_CreatedUtc_Id") |> ignore
+        qa.HasIndex([| "DocumentId"; "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_DocumentId_CreatedUtc_Id") |> ignore
+        qa.HasOne("LexScholar.Infrastructure.ResearchProjectRow", null).WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore

@@ -10,5 +10,6 @@
     <Compile Include="SummaryProvider.fs" />
     <Compile Include="GoogleDocs.fs" />
     <Compile Include="Notebook.fs" />
+    <Compile Include="Questions.fs" />
   </ItemGroup>
 </Project>

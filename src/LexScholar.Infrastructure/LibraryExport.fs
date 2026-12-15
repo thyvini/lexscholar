@@ -16,6 +16,7 @@ type private ExportFailure = LexScholar.Application.LibraryExport.Failure
 let private pdfPath (id: Guid) = $"pdf/{id:D}.pdf"
 let private textPath (key: SummaryKey) = $"summaries/{key.Project:D}/{key.Document:D}.txt"
 let private notePath (projectId: Guid) (noteId: Guid) = $"notes/{projectId:D}/{noteId:D}.md"
+let private questionPath (entryId: Guid) = $"questions/{entryId:D}.md"
 
 /// Citation status against this snapshot alone: a document present in the
 /// snapshot is archived at `pdfPath`, so it is `available` when associated
@@ -108,6 +109,159 @@ let private noteText (snapshot: LibraryExportSnapshot.Snapshot) (note: LexSchola
     @ [ "## Conteúdo"; note.Body ]
     |> String.concat "\n"
 
+/// Q&A citation status against this snapshot alone: a document present in
+/// the snapshot is archived at `pdfPath`. Project-scoped entries mirror
+/// notes (`available` when associated with that project, `unassociated`
+/// otherwise); library/document-scoped entries are `available` whenever the
+/// document is present. An absent document is `document_deleted`.
+let private questionCitationStatus (snapshot: LibraryExportSnapshot.Snapshot) (entry: StoredQaEntry) (documentId: Guid) : CitationStatus =
+    match entry.Scope with
+    | RetrievalScope.Project projectId -> citationStatus snapshot projectId documentId
+    | _ ->
+        if snapshot.Documents |> List.exists (fun row -> row.Id = documentId) then
+            CitationStatus.Available
+        else
+            CitationStatus.DocumentDeleted
+
+let private sortedQuestions (snapshot: LibraryExportSnapshot.Snapshot) =
+    snapshot.Questions
+    |> List.sortWith (fun a b -> compare (a.CreatedUtc, a.Id) (b.CreatedUtc, b.Id))
+
+let private questionScopeText (entry: StoredQaEntry) =
+    match entry.Scope with
+    | RetrievalScope.Library -> "library"
+    | RetrievalScope.Project _ -> "project"
+    | RetrievalScope.Document _ -> "document"
+
+let private questionProjectId (entry: StoredQaEntry) =
+    match entry.Scope with
+    | RetrievalScope.Project projectId -> Some projectId
+    | _ -> None
+
+let private questionDocumentId (entry: StoredQaEntry) =
+    match entry.Scope with
+    | RetrievalScope.Document documentId -> Some documentId
+    | _ -> None
+
+let private questionManifest (snapshot: LibraryExportSnapshot.Snapshot) (entry: StoredQaEntry) =
+    {| id = entry.Id.ToString("D")
+       scope = questionScopeText entry
+       projectId = questionProjectId entry |> Option.map (fun id -> id.ToString("D")) |> Option.defaultValue null
+       documentId = questionDocumentId entry |> Option.map (fun id -> id.ToString("D")) |> Option.defaultValue null
+       scopeDocumentFileName = entry.ScopeDocumentFileName |> Option.defaultValue null
+       question = entry.Question
+       insufficientEvidence = entry.InsufficientEvidence
+       droppedCitationsCount = entry.DroppedCitationsCount
+       createdUtc = entry.CreatedUtc.UtcDateTime
+       markdownPath = questionPath entry.Id
+       coverage =
+        {| totalDocuments = entry.Coverage.TotalDocuments
+           indexedDocuments = entry.Coverage.IndexedDocuments
+           pendingDocuments = entry.Coverage.PendingDocuments
+           failedDocuments = entry.Coverage.FailedDocuments
+           unreadablePages = entry.Coverage.UnreadablePages |}
+       provenance =
+        {| providerLabel = entry.Provenance.ProviderLabel
+           serviceHost = entry.Provenance.ServiceHost
+           model = entry.Provenance.Model
+           inspectedPassageCount = entry.Provenance.InspectedPassageCount
+           inspectedDocumentCount = entry.Provenance.InspectedDocumentCount |}
+       points =
+        entry.Points
+        |> List.map (fun point ->
+            {| text = point.Text
+               citations =
+                point.Citations
+                |> List.map (fun citation ->
+                    let status = questionCitationStatus snapshot entry citation.DocumentId
+
+                    let pdf: string option =
+                        match status with
+                        | CitationStatus.DocumentDeleted -> None
+                        | _ -> Some(pdfPath citation.DocumentId)
+
+                    {| documentId = citation.DocumentId.ToString("D")
+                       originalFileName = citation.OriginalFileName
+                       pageNumber = citation.PageNumber
+                       status = statusText status
+                       pdfPath = pdf |> Option.defaultValue null |}) |}) |}
+
+let private questionText (snapshot: LibraryExportSnapshot.Snapshot) (entry: StoredQaEntry) =
+    let scopeLines =
+        match entry.Scope with
+        | RetrievalScope.Library -> [ "Escopo: Biblioteca" ]
+        | RetrievalScope.Project projectId ->
+            let projectName =
+                snapshot.Projects
+                |> List.tryFind (fun row -> row.Id = projectId)
+                |> Option.map (fun row -> row.Name)
+                |> Option.defaultValue ""
+
+            [ "Escopo: Projeto"; $"Projeto: {projectName}"; $"ID do projeto: {projectId:D}" ]
+        | RetrievalScope.Document documentId ->
+            let documentName =
+                match entry.ScopeDocumentFileName with
+                | Some name -> name
+                | None ->
+                    snapshot.Documents
+                    |> List.tryFind (fun row -> row.Id = documentId)
+                    |> Option.map (fun row -> row.OriginalFileName)
+                    |> Option.defaultValue ""
+
+            [ "Escopo: Documento"; $"Documento: {documentName}"; $"ID do documento: {documentId:D}" ]
+
+    let created = entry.CreatedUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)
+
+    let insufficient =
+        if entry.InsufficientEvidence then "sim" else "não"
+
+    let citationLine (citation: StoredAnswerCitation) =
+        let status = questionCitationStatus snapshot entry citation.DocumentId
+
+        let suffix =
+            match status with
+            | CitationStatus.Available -> $" — {pdfPath citation.DocumentId}"
+            | CitationStatus.Unassociated -> $" — [Removido deste projeto; disponível em {pdfPath citation.DocumentId}]"
+            | CitationStatus.DocumentDeleted -> " — [Documento excluído da biblioteca]"
+
+        $"- {citation.OriginalFileName} (p. {citation.PageNumber}){suffix}"
+
+    let pointLines =
+        match entry.Points with
+        | [] -> [ "Nenhuma resposta fundamentada nos trechos fornecidos." ]
+        | points ->
+            points
+            |> List.indexed
+            |> List.collect (fun (index, point) ->
+                [ $"{index + 1}. {point.Text}" ]
+                @ (match point.Citations with
+                   | [] -> [ "Nenhuma citação vinculada." ]
+                   | citations -> citations |> List.map citationLine))
+
+    [ "Gerado por IA para assistência à pesquisa. Gerado para sua revisão. Não verificado."
+      "Resposta gerada com assistência de IA: esta resposta foi gerada por um serviço de IA a partir de trechos dos documentos e deve ser verificada nas fontes citadas."
+      $"ID da entrada: {entry.Id:D}" ]
+    @ scopeLines
+    @ [ $"Pergunta: {entry.Question}"
+        $"Criada em: {created}"
+        $"Data: {created}"
+        $"Provedor: {entry.Provenance.ProviderLabel}"
+        $"Serviço: {entry.Provenance.ServiceHost}"
+        $"Modelo: {entry.Provenance.Model}"
+        $"Trechos inspecionados: {entry.Provenance.InspectedPassageCount.ToString(CultureInfo.InvariantCulture)}"
+        $"Documentos inspecionados: {entry.Provenance.InspectedDocumentCount.ToString(CultureInfo.InvariantCulture)}"
+        $"Evidência insuficiente: {insufficient}"
+        $"Citações descartadas: {entry.DroppedCitationsCount.ToString(CultureInfo.InvariantCulture)}"
+        "## Resposta" ]
+    @ pointLines
+    @ [ "## Cobertura"
+        $"Documentos no escopo: {entry.Coverage.TotalDocuments.ToString(CultureInfo.InvariantCulture)}"
+        $"Documentos indexados: {entry.Coverage.IndexedDocuments.ToString(CultureInfo.InvariantCulture)}"
+        $"Documentos pendentes: {entry.Coverage.PendingDocuments.ToString(CultureInfo.InvariantCulture)}"
+        $"Documentos com falha: {entry.Coverage.FailedDocuments.ToString(CultureInfo.InvariantCulture)}"
+        $"Páginas ilegíveis: {entry.Coverage.UnreadablePages.ToString(CultureInfo.InvariantCulture)}" ]
+    |> String.concat "\n"
+
 let private reviewNotice = "Gerado para sua revisão. Não verificado."
 
 let private summaryManifest key (summary: StoredSummary) =
@@ -178,7 +332,8 @@ let private manifest (snapshot: LibraryExportSnapshot.Snapshot) =
                 |> Map.tryFind { Project = row.ProjectId; Document = row.DocumentId }
                 |> Option.map (summaryManifest { Project = row.ProjectId; Document = row.DocumentId } >> box)
                 |> Option.defaultValue null |})
-       notes = sortedNotes snapshot |> List.map (noteManifest snapshot) |}
+       notes = sortedNotes snapshot |> List.map (noteManifest snapshot)
+       questions = sortedQuestions snapshot |> List.map (questionManifest snapshot) |}
 
 /// Narrow filesystem seams for deterministic read/write failure tests.
 type ExportFiles =
@@ -210,7 +365,7 @@ let buildWith (files: ExportFiles) directory : Build = fun cancellationToken ->
             do
                 use archive = new ZipArchive(output, ZipArchiveMode.Create, true, Encoding.UTF8)
                 writeText archive "README.txt"
-                    "Biblioteca LexScholar\nPDFs originais e metadados em manifest.json.\nResumos: em summaries/, gerados por IA. Gerado para sua revisão. Não verificado.\nNotas: redigidas pelo pesquisador em notes/<projeto>/<nota>.md.\nAs páginas citadas são posições no PDF, contadas a partir de 1.\nEste arquivo não oferece restauração no LexScholar.\n"
+                    "Biblioteca LexScholar\nPDFs originais e metadados em manifest.json.\nResumos: em summaries/, gerados por IA. Gerado para sua revisão. Não verificado.\nPerguntas e respostas: em questions/, geradas por IA a partir de trechos dos PDFs. Gerado para sua revisão. Não verificado.\nNotas: redigidas pelo pesquisador em notes/<projeto>/<nota>.md.\nAs páginas citadas são posições no PDF, contadas a partir de 1.\nEste arquivo não oferece restauração no LexScholar.\n"
                 writeText archive "manifest.json" (JsonSerializer.Serialize(manifest snapshot))
                 for key, summary in snapshot.Summaries do
                     cancellationToken.ThrowIfCancellationRequested()
@@ -218,6 +373,9 @@ let buildWith (files: ExportFiles) directory : Build = fun cancellationToken ->
                 for note in sortedNotes snapshot do
                     cancellationToken.ThrowIfCancellationRequested()
                     writeText archive (notePath note.ProjectId note.Id) (noteText snapshot note)
+                for entry in sortedQuestions snapshot do
+                    cancellationToken.ThrowIfCancellationRequested()
+                    writeText archive (questionPath entry.Id) (questionText snapshot entry)
                 for document in snapshot.Documents do
                     cancellationToken.ThrowIfCancellationRequested()
                     let unavailable () = raise (DocumentReadFailure(document.Id, document.OriginalFileName))

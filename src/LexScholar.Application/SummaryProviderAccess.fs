@@ -42,11 +42,19 @@ type Vault(store: ProviderStore) =
                     source.Dispose()))
 
     /// Cancels every registered run. Call inside `Locked`.
+    /// The list is snapshotted and cleared first: cancelling a source runs
+    /// callbacks inline, and a completing run's release callback removes its
+    /// source from `runs`, which must not mutate the collection being
+    /// enumerated. Cancellation then happens outside `runSync` so those
+    /// callbacks can take the lock.
     member _.EndRuns() : unit =
-        lock runSync (fun () ->
-            for source in runs do
-                source.Cancel()
-            runs.Clear())
+        let snapshot =
+            lock runSync (fun () ->
+                let sources = runs.ToArray()
+                runs.Clear()
+                sources)
+        for source in snapshot do
+            source.Cancel()
 
     member _.Locked(work: ProviderStore -> Task<'a>) : Task<'a> = task {
         do! gate.WaitAsync()

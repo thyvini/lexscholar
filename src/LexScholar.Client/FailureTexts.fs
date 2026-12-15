@@ -133,3 +133,27 @@ let notebookProblem = function
     | Notebook.Problem.ProjectNotFound -> Texts.missingProject
     | Notebook.Problem.NoteNotFound -> Texts.notebookErrorNoteNotFound
     | Notebook.Problem.Transport -> Texts.notebookErrorTransport
+
+let questionsValidationError (error: LexScholar.Domain.QuestionValidationError) : string =
+    Texts.questionsValidationError error
+
+/// Maps a Q&A HTTP problem `code` (and optional contract `reason`) to the
+/// Brazilian Portuguese message the App seam puts in `Questions.Model.Error`
+/// / an `AskOutcome.Failed`. Unrecognized codes degrade to the generic text.
+let questionsCode (code: string) (reason: string option) : string =
+    match code, reason with
+    | "invalid_question", Some "blank_question" -> Texts.questionsErrorBlank
+    | "invalid_question", Some "question_too_long" -> Texts.questionsErrorTooLong
+    | "invalid_question", Some "invalid_question_character" -> Texts.questionsErrorInvalidCharacter
+    | "invalid_question", _ -> Texts.questionsErrorBlank
+    | "invalid_scope", _ -> Texts.questionsErrorInvalidScope
+    | "project_not_found", _ -> Texts.missingProject
+    | "document_not_found", _ -> Texts.missingDocument
+    | "qa_entry_not_found", _ -> Texts.questionsErrorNotFound
+    | "summary_not_configured", _ -> Texts.questionsErrorProviderNotConfigured
+    | "rate_limited", _ -> Texts.questionsErrorRateLimited
+    | "provider_changed", _ -> Texts.questionsErrorProviderChanged
+    | _, _ -> Texts.questionsErrorTransport
+
+let questionsCitationStatusText (status: Questions.QaCitationStatus) : string =
+    Questions.citationStatusText status

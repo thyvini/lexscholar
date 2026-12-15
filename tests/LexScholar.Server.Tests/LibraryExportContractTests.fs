@@ -83,7 +83,7 @@ let ``internal ZIP preserves shared and unassociated originals with exact v1 met
     use json = JsonDocument.Parse(manifest)
     let root = json.RootElement
     let fields (element: JsonElement) = element.EnumerateObject() |> Seq.map _.Name |> Seq.sort |> Seq.toList
-    Assert.Equal<string list>(["associations"; "documents"; "format"; "notes"; "projects"; "version"], fields root)
+    Assert.Equal<string list>(["associations"; "documents"; "format"; "notes"; "projects"; "questions"; "version"], fields root)
     Assert.Equal("lexscholar-library", root.GetProperty("format").GetString())
     Assert.Equal(1, root.GetProperty("version").GetInt32())
     let documents = root.GetProperty("documents").EnumerateArray() |> Seq.toList
