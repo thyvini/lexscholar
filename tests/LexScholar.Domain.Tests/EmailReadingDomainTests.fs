@@ -8,6 +8,8 @@ open Xunit
 let private docA = Guid "11111111-2222-3333-4444-555555555555"
 let private docB = Guid "66666666-7777-8888-9999-aaaaaaaaaaaa"
 
+let private testRecipient : RecipientEmail = { Value = "pesquisador@exemplo.org" }
+
 let private source documentId fileName text provenance : ReadingSource =
     { DocumentId = documentId
       FileName = fileName
@@ -310,13 +312,15 @@ let private expectedGoldenHtml =
 let ``Mime buildMessage matches the golden message for a fixed boundary`` () =
     let sources = [ source docA "lei.pdf" "Texto ignorado no MIME" ReadingSourceProvenance.SavedSummary ]
     let message =
-        Mime.buildMessage "test-boundary" "Projeto X" "Primeiro parágrafo.\n\nSegundo parágrafo." sources
+        Mime.buildMessage "test-boundary" testRecipient "Projeto X" "Primeiro parágrafo.\n\nSegundo parágrafo." sources
     // Golden structure: exact headers, boundary framing, and closing delimiter.
     Assert.Equal<string array>(
-        [| "Subject: Leitura LexScholar: Projeto X"
+        [| "To: pesquisador@exemplo.org"
+           "Subject: Leitura LexScholar: Projeto X"
            "MIME-Version: 1.0"
            "Content-Type: multipart/alternative; boundary=\"test-boundary\"" |],
         headerLines message)
+    Assert.True(message.StartsWith("To: pesquisador@exemplo.org\r\n", StringComparison.Ordinal), message)
     Assert.True(message.Contains("\r\n--test-boundary\r\n"), message)
     Assert.True(message.EndsWith("--test-boundary--\r\n"), message)
     // Golden decoded bodies: exact plain-text and HTML parts for the fixture.
@@ -335,7 +339,7 @@ let ``Mime buildMessage plain part carries reading sources and AI notice`` () =
     let sources =
         [ source docA "lei.pdf" "texto" ReadingSourceProvenance.SavedSummary
           source docB "edital.pdf" "texto" ReadingSourceProvenance.PageText ]
-    let message = Mime.buildMessage "test-boundary" "Projeto X" "Uma leitura de exemplo." sources
+    let message = Mime.buildMessage "test-boundary" testRecipient "Projeto X" "Uma leitura de exemplo." sources
     let plain = decodePart "test-boundary" 0 message
     Assert.True(plain.Contains("Uma leitura de exemplo."), plain)
     Assert.True(plain.Contains("Projeto X"), plain)
@@ -353,7 +357,7 @@ let ``Mime buildMessage HTML-encodes every dynamic string`` () =
     let sources =
         [ source docA "<script>alert(1)</script>.pdf" "texto" ReadingSourceProvenance.SavedSummary ]
     let message =
-        Mime.buildMessage "test-boundary" "Projeto <b>X</b>" "<script>alert('x')</script>\n\n<b>negrito</b> & \"aspas\"" sources
+        Mime.buildMessage "test-boundary" testRecipient "Projeto <b>X</b>" "<script>alert('x')</script>\n\n<b>negrito</b> & \"aspas\"" sources
     let html = decodePart "test-boundary" 1 message
     Assert.False(html.Contains("<script>alert('x')</script>"), html)
     Assert.False(html.Contains("<script>alert(1)</script>"), html)
@@ -370,51 +374,53 @@ let ``Mime buildMessage prevents header injection through name reading and bound
     let message =
         Mime.buildMessage
             "bad\"boundary\r\nInjected-Header: 1"
+            testRecipient
             "Projeto\r\nBcc: vitima@exemplo.org\nX-Injected: 1\u0001"
             "Leitura\r\n\r\n--test-boundary\r\ninjetado"
             sources
     let headers = headerLines message
-    Assert.Equal(3, headers.Length)
-    Assert.True(headers[0].StartsWith("Subject: ", StringComparison.Ordinal), headers[0])
+    Assert.Equal(4, headers.Length)
+    Assert.Equal("To: pesquisador@exemplo.org", headers[0])
+    Assert.True(headers[1].StartsWith("Subject: ", StringComparison.Ordinal), headers[1])
     Assert.False(message.Contains("\r\nBcc:"), message)
     Assert.False(message.Contains("\r\nX-Injected:"), message)
     Assert.False(message.Contains("\r\nInjected-Header:"), message)
-    Assert.False(headers[0].Contains('\u0001'), headers[0])
+    Assert.False(headers[1].Contains('\u0001'), headers[1])
     // The injected boundary line in the body is base64 payload, never structure.
     let plain = decodePart "badboundaryInjected-Header1" 0 message
     Assert.True(plain.Contains("--test-boundary"), plain)
 
 [<Fact; Trait("Task", "T001")>]
 let ``Mime buildMessage RFC2047-encodes non-ASCII subjects and keeps ASCII literal`` () =
-    let message = Mime.buildMessage "test-boundary" "Leitura Ação" "Corpo." []
-    let subject = headerLines(message)[0]
+    let message = Mime.buildMessage "test-boundary" testRecipient "Leitura Ação" "Corpo." []
+    let subject = headerLines(message)[1]
     let expectedSubject =
         "Leitura LexScholar: Leitura Ação"
     let expectedLine =
-        $"Subject: =?utf-8?B?{Convert.ToBase64String(Encoding.UTF8.GetBytes expectedSubject)}?="
+        $"Subject: =?UTF-8?B?{Convert.ToBase64String(Encoding.UTF8.GetBytes expectedSubject)}?="
     Assert.Equal(expectedLine, subject)
-    let ascii = Mime.buildMessage "test-boundary" "Projeto X" "Corpo." []
-    Assert.Equal("Subject: Leitura LexScholar: Projeto X", headerLines(ascii)[0])
+    let ascii = Mime.buildMessage "test-boundary" testRecipient "Projeto X" "Corpo." []
+    Assert.Equal("Subject: Leitura LexScholar: Projeto X", headerLines(ascii)[1])
 
 [<Fact; Trait("Task", "T001")>]
 let ``Mime buildMessage caps the project name in the subject at 80 chars`` () =
-    let message = Mime.buildMessage "test-boundary" (String('a', 100)) "Corpo." []
+    let message = Mime.buildMessage "test-boundary" testRecipient (String('a', 100)) "Corpo." []
     Assert.Equal(
         "Subject: Leitura LexScholar: " + String('a', 80),
-        headerLines(message)[0])
+        headerLines(message)[1])
 
 [<Fact; Trait("Task", "T001")>]
 let ``Mime buildMessage subject cap never splits a surrogate pair`` () =
     let name = String('a', 79) + "👍" + "xxxx"
-    let message = Mime.buildMessage "test-boundary" name "Corpo." []
-    let subject = headerLines(message)[0]
+    let message = Mime.buildMessage "test-boundary" testRecipient name "Corpo." []
+    let subject = headerLines(message)[1]
     Assert.Equal("Subject: Leitura LexScholar: " + String('a', 79), subject)
 
 [<Fact; Trait("Task", "T001")>]
 let ``Mime buildMessage wraps base64 parts at 76 chars`` () =
     let longReading = String('x', 500)
     let sources = [ source docA "lei.pdf" "texto" ReadingSourceProvenance.SavedSummary ]
-    let message = Mime.buildMessage "b" "Projeto X" longReading sources
+    let message = Mime.buildMessage "b" testRecipient "Projeto X" longReading sources
     for line in rawLines message do
         Assert.True(line.Length <= 76, $"line of {line.Length} chars: {line}")
     Assert.True((decodePart "b" 0 message).Contains(longReading))
@@ -422,12 +428,44 @@ let ``Mime buildMessage wraps base64 parts at 76 chars`` () =
 
 [<Fact; Trait("Task", "T001")>]
 let ``Mime buildMessage handles empty reading nulls and no sources`` () =
-    let message = Mime.buildMessage "test-boundary" "" "" []
-    Assert.Equal("Subject: Leitura LexScholar", headerLines(message)[0])
+    let message = Mime.buildMessage "test-boundary" testRecipient "" "" []
+    Assert.Equal("Subject: Leitura LexScholar", headerLines(message)[1])
     Assert.True(containsIgnoreCase "inteligência artificial" (decodePart "test-boundary" 0 message))
-    let nullish = Mime.buildMessage null null null (Unchecked.defaultof<ReadingSource list>)
+    let nullish = Mime.buildMessage null (Unchecked.defaultof<RecipientEmail>) null null (Unchecked.defaultof<ReadingSource list>)
     Assert.True(nullish.Contains("multipart/alternative"), nullish)
     Assert.True(containsIgnoreCase "inteligência artificial" (decodePart "LexScholarBoundary" 0 nullish))
+
+[<Fact; Trait("Task", "T001")>]
+let ``Mime buildMessage folds long non-ASCII subjects into encoded-words of at most 75 chars`` () =
+    let projectName =
+        "Educação, Ação, Informação e Corações: Língua Portuguesa, Órgão e Lição Avançada"
+    Assert.Equal(80, projectName.Length)
+    let message = Mime.buildMessage "test-boundary" testRecipient projectName "Corpo." []
+    let subjectHeader =
+        let start = message.IndexOf("Subject: ", StringComparison.Ordinal) + "Subject: ".Length
+        let endIndex = message.IndexOf("\r\nMIME-Version:", StringComparison.Ordinal)
+        message.Substring(start, endIndex - start)
+    let tokens =
+        subjectHeader.Split([| ' '; '\r'; '\n' |], StringSplitOptions.RemoveEmptyEntries)
+    Assert.True(tokens.Length > 1, subjectHeader)
+    for token in tokens do
+        Assert.True(token.Length <= 75, $"encoded-word of {token.Length} chars: {token}")
+        Assert.StartsWith("=?UTF-8?B?", token)
+        Assert.EndsWith("?=", token)
+    let expectedSubject = $"Leitura LexScholar: {projectName}"
+    let decodedBytes =
+        tokens
+        |> Array.map (fun token ->
+            Convert.FromBase64String(token.Substring("=?UTF-8?B?".Length, token.Length - "=?UTF-8?B?".Length - "?=".Length)))
+    // Every chunk alone must decode to valid UTF-8 (no split multi-byte sequence):
+    // a split sequence would surface as U+FFFD in the per-chunk decode.
+    let decodedPerChunk = decodedBytes |> Array.map Encoding.UTF8.GetString
+    for decoded in decodedPerChunk do
+        Assert.False(decoded.Contains('\uFFFD'), decoded)
+    Assert.Equal(expectedSubject, String.concat "" decodedPerChunk)
+    Assert.Equal(
+        expectedSubject,
+        Encoding.UTF8.GetString(Array.concat decodedBytes))
 
 [<Fact; Trait("Task", "T001")>]
 let ``ReadingPrompt buildMessages is PT-BR grounded with word guidance and numbered sources`` () =

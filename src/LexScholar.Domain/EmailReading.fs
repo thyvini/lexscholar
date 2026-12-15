@@ -339,11 +339,32 @@ module Mime =
             |> String
         if String.IsNullOrEmpty cleaned then fallbackBoundary else cleaned
 
+    /// RFC 2047 encoded-words are at most 75 characters: the `=?UTF-8?B?`
+    /// prefix plus `?=` suffix leaves 63 base64 chars, i.e. at most 45 raw
+    /// UTF-8 bytes per chunk. Chunks break only on UTF-8 codepoint
+    /// boundaries (a chunk never ends just before a continuation byte), so
+    /// every chunk decodes to valid UTF-8 on its own. Words are joined by
+    /// folding whitespace (`\r\n `).
     let private encodeSubject (subject: string) : string =
         if subject |> Seq.forall (fun c -> c < '\u0080') then subject
         else
-            let encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes subject)
-            $"=?utf-8?B?{encoded}?="
+            let maxBytesPerChunk = 45
+            let bytes = Encoding.UTF8.GetBytes subject
+
+            let rec chunksFrom (start: int) : byte array list =
+                if start >= bytes.Length then []
+                else
+                    let mutable take = min maxBytesPerChunk (bytes.Length - start)
+                    while
+                        take > 0
+                        && start + take < bytes.Length
+                        && (bytes[start + take] &&& 0xC0uy) = 0x80uy do
+                        take <- take - 1
+                    bytes[start .. start + take - 1] :: chunksFrom (start + take)
+
+            chunksFrom 0
+            |> List.map (fun chunk -> $"=?UTF-8?B?{Convert.ToBase64String chunk}?=")
+            |> String.concat "\r\n "
 
     let private wrapBase64 (text: string) : string =
         let encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes text)
@@ -424,24 +445,39 @@ module Mime =
         @ [ "</ul>"; $"<p><em>{aiNotice}</em></p>"; "</body>"; "</html>" ]
         |> String.concat "\n"
 
+    /// Header-safe recipient: a `RecipientEmail` built directly (bypassing
+    /// `RecipientEmail.create`) can still carry CR/LF/control/whitespace, so
+    /// strip every such character before it reaches a header line. Validated
+    /// addresses pass through unchanged.
+    let private recipientForHeader (recipient: RecipientEmail) : string =
+        if isNull (box recipient) then ""
+        else
+            (orEmpty recipient.Value)
+            |> Seq.filter (fun c -> not (Char.IsWhiteSpace c) && not (Char.IsControl c))
+            |> Seq.toArray
+            |> String
+
     /// Builds the full message text. The caller injects a fresh boundary per
-    /// send; no `From`/`To` is set here (Gmail applies the authenticated
-    /// sender). Every dynamic string is header-sanitized or HTML-encoded.
+    /// send; `To` is the (defensively sanitized) validated recipient, and no
+    /// `From` is set here (Gmail applies the authenticated sender). Every
+    /// dynamic string is header-sanitized or HTML-encoded.
     let buildMessage
         (boundary: string)
-        (subjectProjectName: string)
-        (readingBodyText: string)
+        (recipient: RecipientEmail)
+        (projectName: string)
+        (bodyText: string)
         (sources: ReadingSource list)
         : string =
         let safeBoundary = sanitizeBoundary boundary
-        let projectDisplay = projectNameForDisplay subjectProjectName
+        let projectDisplay = projectNameForDisplay projectName
         let subject =
             if String.IsNullOrEmpty projectDisplay then "Leitura LexScholar"
             else $"Leitura LexScholar: {projectDisplay}"
         let safeSources = if isNull (box sources) then [] else sources
-        let plain = plainBody projectDisplay readingBodyText safeSources
-        let html = htmlBody projectDisplay readingBodyText safeSources
-        [ $"Subject: {encodeSubject subject}"
+        let plain = plainBody projectDisplay bodyText safeSources
+        let html = htmlBody projectDisplay bodyText safeSources
+        [ $"To: {recipientForHeader recipient}"
+          $"Subject: {encodeSubject subject}"
           "MIME-Version: 1.0"
           $"Content-Type: multipart/alternative; boundary=\"{safeBoundary}\""
           ""
