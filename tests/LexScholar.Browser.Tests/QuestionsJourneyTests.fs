@@ -1,0 +1,199 @@
+module LexScholar.Browser.Tests.QuestionsJourneyTests
+
+open System
+open System.IO
+open System.Text.Json
+open System.Text.RegularExpressions
+open System.Threading.Tasks
+open Microsoft.Playwright
+open Xunit
+open LexScholar.Client
+open LexScholar.Server.Tests
+
+// Real-browser grounded Q&A journeys (F011 T006, US1) against an isolated
+// in-process host with the WebAssembly client. Only Playwright's auto-waiting
+// assertions and deterministic handshakes (the retrieval indexer idle task,
+// the popup wait, and the observed document-content request) are used; there
+// are no sleeps.
+
+let private button (page: IPage) text =
+    page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = text, Exact = true))
+
+let private click (control: ILocator) = task {
+    do! Assertions.Expect(control).ToBeVisibleAsync()
+    do! control.ClickAsync() }
+
+let private createProject (page: IPage) (name: string) = task {
+    do! page.GetByLabel(Texts.projectName).FillAsync(name)
+    do! click (button page Texts.createProject)
+    let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
+    do! Assertions.Expect(row).ToBeVisibleAsync()
+    do! click (Ui.button row Texts.select)
+    do! Assertions.Expect(row).ToHaveClassAsync("selected") }
+
+let private importAndAssociate (page: IPage) (fileName: string) = task {
+    do! click (button page Texts.library)
+    let input = page.GetByLabel(Texts.importPdf)
+    do! Assertions.Expect(input).ToBeVisibleAsync()
+    do! input.SetInputFilesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "summary", fileName))
+    do! Assertions.Expect(page.GetByText(Texts.imported fileName)).ToBeVisibleAsync()
+    do! click (Ui.button (page.Locator("ul.documents li").Filter(LocatorFilterOptions(HasText = fileName))) Texts.addFocused)
+    do! Assertions.Expect(page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = fileName))).ToBeVisibleAsync() }
+
+let private openQuestions (page: IPage) = task {
+    do! click (page.GetByTestId("questions-open"))
+    do! Assertions.Expect(page.GetByTestId("questions-view")).ToBeVisibleAsync() }
+
+let private ask (page: IPage) (question: string) = task {
+    do! page.GetByTestId("questions-question").FillAsync(question)
+    do! Assertions.Expect(page.GetByTestId("questions-question")).ToHaveValueAsync(question)
+    do! click (page.GetByTestId("questions-ask")) }
+
+let private groundedReply pointText =
+    JsonSerializer.Serialize({| insufficientEvidence = false; points = [ {| text = pointText; passages = [ 1 ] |} ] |})
+
+[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T006"); Trait("Category", "Browser")>]
+let ``cloud question preserves the draft through the unconfigured CTA and cancel, previews exact passages, then answers with literal markup and a new-tab citation`` (browserName: string) =
+    let scriptCanary = "<script>window.__xss=1</script>"
+    let answerText = $"Os versos são recitados pelo rapaz no trem. {scriptCanary}"
+    let question = "O que são versos?"
+    Ui.withBrowser browserName (fun browser -> task {
+        use chat = new FakeChatService(ChatScript.Reply (groundedReply answerText))
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat)
+        do! Ui.withPage browser harness (fun page -> task {
+            do! createProject page "Projeto perguntas"
+            do! importAndAssociate page "article-pt.pdf"
+            // Deterministic handshake: local indexing of the imported PDF is
+            // finished before any question is asked (no sleep, no polling).
+            do! RetrievalIndexerAccess.waitForIdle harness.App
+
+            do! openQuestions page
+            do! Assertions.Expect(page.GetByTestId("questions-scope-project")).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByTestId("questions-scope-project")).ToHaveAttributeAsync("aria-pressed", "true")
+            do! Assertions.Expect(page.GetByTestId("questions-empty")).ToBeVisibleAsync()
+
+            // Unconfigured provider: the notice offers a direct CTA that opens
+            // the existing provider panel without losing the typed question.
+            do! ask page question
+            let notice = page.GetByTestId("questions-provider-not-configured")
+            do! Assertions.Expect(notice).ToBeVisibleAsync()
+            do! Assertions.Expect(notice).ToContainTextAsync(Texts.questionsErrorProviderNotConfigured)
+            do! Assertions.Expect(page.GetByTestId("questions-question")).ToHaveValueAsync(question)
+            Assert.Empty(chat.Requests)
+
+            do! click (page.GetByTestId("questions-open-provider"))
+            let panel = page.Locator(".provider-panel")
+            do! Assertions.Expect(panel).ToBeVisibleAsync()
+            let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "gemini" |])
+            do! panel.GetByLabel(Texts.providerApiKeyLabel).FillAsync("test-api-key")
+            do! click (Ui.button panel Texts.providerSave)
+            do! Assertions.Expect(panel).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Google Gemini")
+            do! Assertions.Expect(page.GetByTestId("questions-provider-not-configured")).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByTestId("questions-question")).ToHaveValueAsync(question)
+            Assert.Empty(chat.Requests)
+
+            // Cloud confirmation: provider, host, model, coverage and the
+            // exact preview list of filename + physical page for every passage.
+            do! click (page.GetByTestId("questions-ask"))
+            let confirmation = page.GetByTestId("questions-confirmation")
+            do! Assertions.Expect(confirmation).ToBeVisibleAsync()
+            do! Assertions.Expect(confirmation).ToContainTextAsync(Texts.questionsConfirmTitle)
+            do! Assertions.Expect(confirmation).ToContainTextAsync("Google Gemini")
+            do! Assertions.Expect(confirmation).ToContainTextAsync("generativelanguage.googleapis.com")
+            do! Assertions.Expect(confirmation).ToContainTextAsync("gemini-3.5-flash-lite")
+            do! Assertions.Expect(confirmation).ToContainTextAsync(Texts.questionsCoverageSummary 1 1 0 0 0)
+            let previewItems = page.GetByTestId("questions-confirmation-passage")
+            let! previewCount = previewItems.CountAsync()
+            Assert.True(previewCount >= 1, $"Expected at least one previewed passage, got {previewCount}")
+            let mutable firstPreviewPage = 0
+            for index in 0 .. previewCount - 1 do
+                let! itemText = previewItems.Nth(index).TextContentAsync()
+                Assert.Contains("article-pt.pdf", itemText)
+                let matched = Regex.Match(itemText, "p\. (\d+)")
+                Assert.True(matched.Success, $"Preview item lacked a page number: {itemText}")
+                if index = 0 then firstPreviewPage <- Int32.Parse(matched.Groups[1].Value)
+            Assert.True(firstPreviewPage >= 1)
+            Assert.Empty(chat.Requests)
+
+            // Cancelling discards the pending send and preserves the draft.
+            do! click (page.GetByTestId("questions-confirm-cancel"))
+            do! Assertions.Expect(confirmation).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByTestId("questions-question")).ToHaveValueAsync(question)
+            Assert.Empty(chat.Requests)
+
+            // Re-submit and confirm: the grounded answer renders safely.
+            do! click (page.GetByTestId("questions-ask"))
+            do! Assertions.Expect(confirmation).ToBeVisibleAsync()
+            do! click (page.GetByTestId("questions-confirm-send"))
+
+            let detail = page.GetByTestId("questions-detail")
+            do! Assertions.Expect(detail).ToBeVisibleAsync()
+            do! Assertions.Expect(detail).ToContainTextAsync(question)
+            do! Assertions.Expect(detail).ToContainTextAsync("Os versos são recitados pelo rapaz no trem.")
+            do! Assertions.Expect(detail).ToContainTextAsync(scriptCanary)
+            do! Assertions.Expect(page.GetByTestId("questions-ai-notice")).ToContainTextAsync(Texts.questionsAiNotice)
+            do! Assertions.Expect(page.GetByTestId("questions-provenance")).ToContainTextAsync("Google Gemini")
+            do! Assertions.Expect(page.GetByTestId("questions-provenance")).ToContainTextAsync("generativelanguage.googleapis.com")
+            do! Assertions.Expect(page.GetByTestId("questions-provenance")).ToContainTextAsync("gemini-3.5-flash-lite")
+            do! Assertions.Expect(page.GetByTestId("questions-created")).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByTestId("questions-entry")).ToHaveCountAsync(1)
+            Assert.Equal(1, chat.Requests.Length)
+
+            // Zero script execution and zero script elements inside the view.
+            let! xssUndefined = page.EvaluateAsync<bool>("() => typeof window.__xss === 'undefined'")
+            Assert.True(xssUndefined)
+            do! Assertions.Expect(page.GetByTestId("questions-view").Locator("script")).ToHaveCountAsync(0)
+
+            // The verified citation for the first previewed passage opens a
+            // new tab to the document content at that page; the workspace
+            // stays on the Perguntas view. The popup wait and the observed
+            // request are the handshakes (no sleep).
+            let link = page.GetByTestId("questions-citation-link").First
+            do! Assertions.Expect(link).ToBeVisibleAsync()
+            do! Assertions.Expect(link).ToContainTextAsync("article-pt.pdf")
+            do! Assertions.Expect(link).ToContainTextAsync($"p. {firstPreviewPage}")
+            let! href = link.GetAttributeAsync("href")
+            Assert.Matches($"/api/documents/[0-9a-fA-F-]+/content#page={firstPreviewPage}$", href)
+            do! Assertions.Expect(link).ToHaveAttributeAsync("target", "_blank")
+            do! Assertions.Expect(link).ToHaveAttributeAsync("rel", "noopener")
+            let contentRequest = TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously)
+            page.Context.Request.Add(fun request ->
+                if request.Url.Contains("/api/documents/") && request.Url.Contains("/content") then
+                    contentRequest.TrySetResult(request.Url) |> ignore)
+            let popupTask = page.WaitForPopupAsync()
+            do! link.ClickAsync()
+            let! popup = popupTask
+            let! requestedUrl = contentRequest.Task
+            Assert.Matches("""/api/documents/[0-9a-fA-F-]+/content$""", requestedUrl)
+            do! Assertions.Expect(page.GetByTestId("questions-view")).ToBeVisibleAsync()
+            do! Assertions.Expect(detail).ToBeVisibleAsync()
+            try do! popup.CloseAsync() with _ -> ()
+        })
+    })
+
+[<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T006"); Trait("Category", "Browser")>]
+let ``question with zero matching local passages shows the no-evidence notice with zero AI requests and zero saved entries`` (browserName: string) =
+    let question = "O que é xylophoninexistentezzz?"
+    Ui.withBrowser browserName (fun browser -> task {
+        use chat = new FakeChatService(ChatScript.Reply (groundedReply "Nunca deve ser usado."))
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat)
+        do! Ui.withPage browser harness (fun page -> task {
+            do! createProject page "Projeto sem evidência"
+            do! importAndAssociate page "article-pt.pdf"
+            do! RetrievalIndexerAccess.waitForIdle harness.App
+
+            do! openQuestions page
+            do! ask page question
+
+            let notice = page.GetByTestId("questions-no-evidence")
+            do! Assertions.Expect(notice).ToBeVisibleAsync()
+            do! Assertions.Expect(notice).ToContainTextAsync(Texts.questionsNoEvidence)
+            do! Assertions.Expect(notice).ToContainTextAsync(Texts.questionsCoverageSummary 1 1 0 0 0)
+            do! Assertions.Expect(page.GetByTestId("questions-question")).ToHaveValueAsync(question)
+            do! Assertions.Expect(page.GetByTestId("questions-entry")).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByTestId("questions-empty")).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByTestId("questions-detail")).ToHaveCountAsync(0)
+            Assert.Empty(chat.Requests)
+        })
+    })

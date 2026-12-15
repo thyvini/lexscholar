@@ -15,6 +15,7 @@
     <Compile Include="Questions.fs" />
     <Compile Include="FailureTexts.fs" />
     <Compile Include="NotebookView.fs" />
+    <Compile Include="QuestionsView.fs" />
     <Compile Include="RetrievalView.fs" />
     <Compile Include="App.fs" />
     <Compile Include="Program.fs" />
