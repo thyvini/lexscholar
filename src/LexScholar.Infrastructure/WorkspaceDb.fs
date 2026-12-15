@@ -121,6 +121,20 @@ type ProjectNoteRow() =
     member val CreatedUtc = DateTimeOffset.MinValue with get, set
     member val UpdatedUtc = DateTimeOffset.MinValue with get, set
 
+type QaEntryRow() =
+    member val Id = Guid.Empty with get, set
+    /// `"library"`, `"project"`, or `"document"`; cross-checked against the id columns on read.
+    member val ScopeKind = "" with get, set
+    member val ProjectId = Nullable<Guid>() with get, set
+    /// Deliberately has no foreign key to `LibraryDocuments`, so library
+    /// deletion never cascades into (or fails because of) saved Q&A entries.
+    member val DocumentId = Nullable<Guid>() with get, set
+    member val ScopeDocumentFileName: string = null with get, set
+    member val Question = "" with get, set
+    /// JSON envelope of the stored answer payload, `version: 1`.
+    member val PayloadJson = "" with get, set
+    member val CreatedUtc = DateTimeOffset.MinValue with get, set
+
 type WorkspaceDb(options: DbContextOptions) =
     inherit DbContext(options)
     override _.ConfigureConventions(builder: ModelConfigurationBuilder) =
@@ -218,6 +232,17 @@ type WorkspaceDb(options: DbContextOptions) =
         note.Property<string>("Citations").IsRequired() |> ignore
         note.HasIndex([| "ProjectId"; "UpdatedUtc"; "Id" |]).HasDatabaseName("IX_ProjectNotes_ProjectId_UpdatedUtc") |> ignore
         note.HasOne<ResearchProjectRow>().WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let qa = model.Entity<QaEntryRow>()
+        qa.ToTable("QaEntries") |> ignore
+        qa.HasKey("Id") |> ignore
+        qa.Property<Guid>("Id").ValueGeneratedNever() |> ignore
+        qa.Property<string>("ScopeKind").IsRequired() |> ignore
+        qa.Property<string>("Question").IsRequired() |> ignore
+        qa.Property<string>("PayloadJson").IsRequired() |> ignore
+        qa.HasIndex([| "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_CreatedUtc_Id") |> ignore
+        qa.HasIndex([| "ProjectId"; "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_ProjectId_CreatedUtc_Id") |> ignore
+        qa.HasIndex([| "DocumentId"; "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_DocumentId_CreatedUtc_Id") |> ignore
+        qa.HasOne<ResearchProjectRow>().WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
 
 module WorkspaceDb =
     let databasePath dataDirectory = Path.Combine(dataDirectory, "workspace.sqlite")
