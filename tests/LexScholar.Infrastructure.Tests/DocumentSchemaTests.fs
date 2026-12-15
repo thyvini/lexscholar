@@ -50,7 +50,7 @@ let ``fresh database applies the document migration and snapshot matches`` () =
     use connection = openConnection directory.Path
     requireSchema connection
     use db = WorkspaceDb.create directory.Path
-    Assert.Equal<string list>([ initial; projects; documents; "20261112000000_DocumentSummaries"; "20261123000000_LibraryDeletions"; "20261208000000_ProjectGoogleDocs"; "20261209000000_DocumentRetrievalIndex"; "20261210000000_ProjectNotes"; "20261214000000_QaEntries" ], db.Database.GetAppliedMigrations() |> Seq.toList)
+    Assert.Equal<string list>([ initial; projects; documents; "20261112000000_DocumentSummaries"; "20261123000000_LibraryDeletions"; "20261208000000_ProjectGoogleDocs"; "20261209000000_DocumentRetrievalIndex"; "20261210000000_ProjectNotes"; "20261214000000_QaEntries"; "20261215000000_EmailReadings" ], db.Database.GetAppliedMigrations() |> Seq.toList)
     Assert.Empty(db.Database.GetPendingMigrations())
     Assert.False(db.Database.HasPendingModelChanges())
 
@@ -70,7 +70,7 @@ let ``upgrade from the project schema preserves projects and initialization is i
     use connection = openConnection directory.Path
     requireSchema connection
     Assert.Equal(project.ToString("D"), scalar connection "SELECT Id FROM ResearchProjects" :?> string)
-    Assert.Equal(9L, count connection "__EFMigrationsHistory")
+    Assert.Equal(10L, count connection "__EFMigrationsHistory")
     use db = WorkspaceDb.create directory.Path
     Assert.Empty(db.Database.GetPendingMigrations())
     Assert.False(db.Database.HasPendingModelChanges())

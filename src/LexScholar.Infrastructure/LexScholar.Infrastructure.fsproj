@@ -15,6 +15,7 @@
     <Compile Include="Migrations/DocumentRetrievalIndex.fs" />
     <Compile Include="Migrations/ProjectNotes.fs" />
     <Compile Include="Migrations/QaEntries.fs" />
+    <Compile Include="Migrations/20261215000000_EmailReadings.fs" />
     <Compile Include="ProjectRepository.fs" />
     <Compile Include="PdfValidator.fs" />
     <Compile Include="DocumentStore.fs" />
@@ -27,10 +28,12 @@
     <Compile Include="SummaryRepository.fs" />
     <Compile Include="ProjectGoogleDocRepository.fs" />
     <Compile Include="GoogleDocsAuthStore.fs" />
+    <Compile Include="EmailReadingAuthStore.fs" />
     <Compile Include="GoogleOAuthClient.fs" />
     <Compile Include="GoogleDocsClient.fs" />
     <Compile Include="ProjectNoteRepository.fs" />
     <Compile Include="QaEntryRepository.fs" />
+    <Compile Include="EmailReadingRepository.fs" />
     <Compile Include="LibraryExportSnapshot.fs" />
     <Compile Include="LibraryExport.fs" />
     <Compile Include="LibraryDeletionRepository.fs" />
