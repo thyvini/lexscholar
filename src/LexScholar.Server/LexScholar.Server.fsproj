@@ -19,6 +19,7 @@
     <Compile Include="NotebookEndpoints.fs" />
     <Compile Include="QuestionsEndpoints.fs" />
     <Compile Include="EmailReadingEndpoints.fs" />
+    <Compile Include="EmailReadingScheduler.fs" />
     <Compile Include="Endpoints.fs" />
     <Compile Include="Program.fs" />
     <ProjectReference Include="../LexScholar.Client/LexScholar.Client.fsproj" />
