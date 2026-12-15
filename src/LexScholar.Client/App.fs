@@ -1487,6 +1487,13 @@ module private Ui =
         // configuration (cancelling a stale ask/preview or clearing the
         // unconfigured notice while preserving the question draft).
         let questions, questionsEffects =
+            let projectCancelEffect =
+                if state.Projects.HasLoaded
+                   && state.Questions.ActiveProjectId <> state.Projects.Snapshot.Active
+                   && state.Questions.Asking then
+                    Some (Questions.Effect.CancelAsk state.Questions.AskRequest)
+                else
+                    None
             let questions, projectEffect =
                 if state.Projects.HasLoaded && state.Questions.ActiveProjectId <> state.Projects.Snapshot.Active then
                     Questions.update (Questions.Message.SetActiveProject state.Projects.Snapshot.Active) state.Questions
@@ -1497,7 +1504,7 @@ module private Ui =
                 | ProviderMsg (SummaryProvider.SavedResult (Ok _) | SummaryProvider.RemovedResult (Ok _)) ->
                     Questions.update Questions.Message.ProviderConfigChanged questions
                 | _ -> questions, None
-            questions, [ projectEffect; providerEffect ]
+            questions, [ projectCancelEffect; projectEffect; providerEffect ]
         let state = { state with Questions = questions }
         let active = SummaryProvider.activeOf state.Provider
         let available : Summary.Available =
