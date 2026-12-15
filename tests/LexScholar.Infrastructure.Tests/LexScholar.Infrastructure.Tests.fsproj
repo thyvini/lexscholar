@@ -35,6 +35,7 @@
     <Compile Include="GoogleDocsClientsTests.fs" />
     <Compile Include="ProjectNoteRepositoryTests.fs" />
     <Compile Include="EmailReadingPersistenceTests.fs" />
+    <Compile Include="EmailClientsTests.fs" />
     <ProjectReference Include="../../src/LexScholar.Infrastructure/LexScholar.Infrastructure.fsproj" />
     <PackageReference Include="xunit.v3" />
     <None Include="../Fixtures/*" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />

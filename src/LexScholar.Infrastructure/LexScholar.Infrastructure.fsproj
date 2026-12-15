@@ -31,6 +31,8 @@
     <Compile Include="EmailReadingAuthStore.fs" />
     <Compile Include="GoogleOAuthClient.fs" />
     <Compile Include="GoogleDocsClient.fs" />
+    <Compile Include="EmailOAuthClient.fs" />
+    <Compile Include="GmailSendClient.fs" />
     <Compile Include="ProjectNoteRepository.fs" />
     <Compile Include="QaEntryRepository.fs" />
     <Compile Include="EmailReadingRepository.fs" />
