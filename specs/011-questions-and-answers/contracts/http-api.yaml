@@ -1,0 +1,274 @@
+openapi: 3.1.0
+info:
+  title: LexScholar Grounded Questions & Answers API (F011)
+  version: 0.9.0
+  description: >
+    Local loopback-only HTTP contract for F011 Grounded Q&A.
+    All responses include `Cache-Control: no-store`.
+    All unsafe methods (`POST`, `DELETE`) require same-origin `Host`/`Origin` validation
+    and a valid `X-CSRF-TOKEN` header from `GET /api/antiforgery`.
+    Private questions, retrieved passages, and generated answers are never logged.
+
+paths:
+  /api/questions:
+    get:
+      summary: List persisted Q&A entries (optionally filtered by scope)
+      parameters:
+        - name: scope
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [library, project, document]
+        - name: projectId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: documentId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Q&A entries ordered by `createdUtc DESC, id ASC` with dynamically resolved citation status
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/QaEntry'
+        '400':
+          description: Invalid scope filter (`invalid_scope`)
+        '404':
+          description: Scoped project or document not found (`project_not_found`, `document_not_found`)
+
+  /api/questions/{entryId}:
+    get:
+      summary: Get one persisted Q&A entry by ID
+      parameters:
+        - name: entryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Q&A entry with dynamically resolved citations
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QaEntry'
+        '404':
+          description: Entry not found (`qa_entry_not_found`)
+    delete:
+      summary: Permanently delete one persisted Q&A entry (CSRF + Origin protected)
+      parameters:
+        - name: entryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Entry deleted
+        '404':
+          description: Entry not found (`qa_entry_not_found`)
+
+  /api/questions/ask:
+    post:
+      summary: Retrieve local passages and ask a grounded single-turn question (CSRF + Origin protected, 16 KiB cap)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scope, question]
+              properties:
+                scope:
+                  type: string
+                  enum: [library, project, document]
+                projectId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                documentId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                question:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+                confirmSend:
+                  type: boolean
+                  default: false
+                approvedPassages:
+                  type: array
+                  nullable: true
+                  description: >
+                    Required when confirming a cloud send (`confirmSend: true` on a non-local provider):
+                    exact `(documentId, pageNumber)` pairs shown in the `409 confirmation_required` preview
+                    so newly indexed documents cannot slip into the cloud payload unpreviewed.
+                  items:
+                    type: object
+                    required: [documentId, pageNumber]
+                    properties:
+                      documentId: { type: string, format: uuid }
+                      pageNumber: { type: integer, minimum: 1 }
+      responses:
+        '201':
+          description: Grounded answer generated and persisted
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, entry]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [answered]
+                  entry:
+                    $ref: '#/components/schemas/QaEntry'
+        '200':
+          description: Zero matching local passages — no external AI call made and nothing persisted
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, coverage]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [no_evidence]
+                  coverage:
+                    $ref: '#/components/schemas/QaCoverage'
+        '400':
+          description: Invalid question or scope (`invalid_question`, `invalid_scope`)
+        '404':
+          description: Project or document not found (`project_not_found`, `document_not_found`)
+        '409':
+          description: >
+            Either `confirmation_required` (cloud provider with `confirmSend = false`, returning exact preview passages)
+            or `provider_changed` (provider modified/removed while in flight)
+          content:
+            application/problem+json:
+              schema:
+                type: object
+                required: [code, title, status]
+                properties:
+                  code:
+                    type: string
+                    enum: [confirmation_required, provider_changed]
+                  providerLabel:
+                    type: string
+                  serviceHost:
+                    type: string
+                  model:
+                    type: string
+                  coverage:
+                    $ref: '#/components/schemas/QaCoverage'
+                  passages:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EvidencePreviewItem'
+        '413':
+          description: Request body exceeds 16 KiB (`payload_too_large`)
+        '429':
+          description: AI provider rate limit (`rate_limited`)
+        '502':
+          description: AI provider failure or unusable response (`qa_service_error`, `qa_unusable_response`)
+        '503':
+          description: AI provider not configured (`summary_not_configured`)
+
+components:
+  schemas:
+    EvidencePreviewItem:
+      type: object
+      required: [documentId, fileName, pageNumber]
+      properties:
+        documentId: { type: string, format: uuid }
+        fileName: { type: string }
+        pageNumber: { type: integer, minimum: 1 }
+
+    QaCitation:
+      type: object
+      required: [documentId, originalFileName, pageNumber, status]
+      properties:
+        documentId: { type: string, format: uuid }
+        originalFileName: { type: string }
+        pageNumber: { type: integer, minimum: 1 }
+        status:
+          type: string
+          enum: [available, unassociated, document_deleted]
+        contentUrl:
+          type: string
+          nullable: true
+
+    QaPoint:
+      type: object
+      required: [text, citations]
+      properties:
+        text: { type: string }
+        citations:
+          type: array
+          items: { $ref: '#/components/schemas/QaCitation' }
+
+    QaCoverage:
+      type: object
+      required: [totalDocuments, indexedDocuments, pendingDocuments, failedDocuments, unreadablePages]
+      properties:
+        totalDocuments: { type: integer, minimum: 0 }
+        indexedDocuments: { type: integer, minimum: 0 }
+        pendingDocuments: { type: integer, minimum: 0 }
+        failedDocuments: { type: integer, minimum: 0 }
+        unreadablePages: { type: integer, minimum: 0 }
+
+    QaProvenance:
+      type: object
+      required: [providerLabel, serviceHost, model, inspectedPassageCount, inspectedDocumentCount]
+      properties:
+        providerLabel: { type: string }
+        serviceHost: { type: string }
+        model: { type: string }
+        inspectedPassageCount: { type: integer, minimum: 1 }
+        inspectedDocumentCount: { type: integer, minimum: 1 }
+
+    QaEntry:
+      type: object
+      required: [id, scope, question, insufficientEvidence, points, droppedCitationsCount, coverage, provenance, createdUtc]
+      properties:
+        id: { type: string, format: uuid }
+        scope:
+          type: string
+          enum: [library, project, document]
+        projectId: { type: string, format: uuid, nullable: true }
+        documentId: { type: string, format: uuid, nullable: true }
+        scopeDocumentFileName: { type: string, nullable: true }
+        question: { type: string }
+        insufficientEvidence: { type: boolean }
+        points:
+          type: array
+          items: { $ref: '#/components/schemas/QaPoint' }
+        droppedCitationsCount: { type: integer, minimum: 0 }
+        coverage: { $ref: '#/components/schemas/QaCoverage' }
+        provenance: { $ref: '#/components/schemas/QaProvenance' }
+        createdUtc: { type: string, format: date-time }
