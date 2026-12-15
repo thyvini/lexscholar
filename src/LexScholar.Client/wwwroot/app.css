@@ -219,3 +219,61 @@ small { color: #596778; }
     .retrieval-input-row { flex-direction: column; }
     .retrieval-hit-link { margin-left: 0; }
 }
+
+/* Project notebook (F010): sidebar entry, notes list, safe blocks, draft form. */
+.notebook-section { margin: 1rem 0 1.5rem; padding: .65rem; border-radius: .4rem; }
+.notebook-section h3 { font-size: .75rem; text-transform: uppercase; color: var(--text-muted); letter-spacing: .04em; margin: 0 0 .4rem; }
+.notebook-section.selected { background: var(--accent-tint); outline: 2px solid var(--accent); outline-offset: -2px; }
+.notebook-count { margin: 0 0 .4rem; font-size: .8rem; color: var(--text-muted); }
+.notebook-open { width: 100%; font-weight: 600; }
+.notebook-view { display: grid; gap: 1rem; padding: 1.5rem 0 3rem; max-width: 60rem; }
+.notebook-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.notebook-header h2 { margin: 0; margin-right: auto; }
+.notebook-new { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; }
+.notebook-new:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--surface); }
+.notebook-loading, .notebook-empty { margin: 0; color: var(--text-muted); }
+.notebook-error { margin: 0; }
+.notebook-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
+.notebook-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; border: 1px solid var(--border); border-radius: .6rem; padding: .6rem .75rem; background: var(--surface); }
+.notebook-item.selected { background: var(--accent-tint); outline: 2px solid var(--accent); outline-offset: -2px; }
+.notebook-item-open { font-weight: 600; }
+.notebook-item-updated { color: var(--text-muted); font-size: .8rem; }
+.notebook-reading { border: 1px solid var(--border); border-radius: .6rem; padding: 1rem 1.25rem; background: var(--surface); line-height: 1.65; }
+.notebook-reading-title { margin: 0 0 .75rem; overflow-wrap: anywhere; }
+.notebook-blocks { overflow-wrap: anywhere; }
+.notebook-block-heading { margin: 1rem 0 .4rem; }
+.notebook-block-list { margin: .4rem 0; padding-left: 1.4rem; }
+.notebook-block-quote { margin: .6rem 0; padding: .4rem .9rem; border-left: 3px solid var(--accent); background: var(--accent-tint); border-radius: .3rem; }
+.notebook-block-paragraph { margin: .6rem 0; }
+.notebook-meta { margin: .35rem 0 0; color: var(--text-muted); font-size: .85rem; }
+.notebook-citations, .notebook-draft-citations { list-style: none; margin: .75rem 0 0; padding: 0; display: grid; gap: .35rem; }
+.notebook-citation { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; font-size: .9rem; }
+.notebook-citations-heading { margin: .75rem 0 0; font-weight: 600; font-size: .9rem; }
+.notebook-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.notebook-delete { color: var(--danger); }
+.notebook-delete-confirm { margin-top: 1rem; padding: .75rem; border: 1px solid var(--danger); border-radius: .4rem; background: var(--surface); }
+.notebook-delete-confirm p { margin: 0 0 .5rem; }
+.notebook-delete-confirm .notebook-actions { margin-top: 0; }
+.notebook-delete-confirm-action { background: var(--danger); border-color: var(--danger); color: var(--surface); font-weight: 600; }
+.notebook-form { display: grid; gap: .75rem; border: 1px solid var(--border); border-radius: .6rem; padding: 1rem 1.25rem; background: var(--surface); }
+.notebook-form-heading { margin: 0; font-size: 1rem; }
+.notebook-field label { margin-bottom: .4rem; font-weight: 600; }
+.notebook-title-input { width: 100%; font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; }
+.notebook-body-input { display: block; box-sizing: border-box; width: 100%; min-height: 10rem; padding: .75rem; font: inherit; line-height: 1.6; resize: vertical; border: 1px solid var(--control-border); border-radius: .6rem; background: var(--surface); color: var(--text); }
+.notebook-remove-citation { font-size: .8rem; padding: .3rem .6rem; }
+.notebook-citation-section { display: grid; gap: .5rem; }
+.notebook-citation-builder { display: grid; gap: .5rem; }
+.notebook-citation-empty { margin: 0; color: var(--text-muted); font-size: .9rem; }
+.notebook-citation-fields { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.notebook-citation-field { margin: 0; }
+.notebook-citation-document-input { font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; max-width: 100%; }
+.notebook-citation-page-input { width: 7rem; font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; }
+.notebook-citation-label-input { font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; }
+.notebook-add-citation { font-weight: 600; }
+.notebook-citation-error { margin: 0; }
+.notebook-citation-link { color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
+.notebook-citation-link:hover { color: var(--accent-hover); }
+.notebook-citation-deleted { color: var(--text-muted); overflow-wrap: anywhere; }
+.notebook-citation-status { font-size: .75rem; font-weight: 600; padding: .15rem .5rem; border: 1px solid var(--border); border-radius: .3rem; background: var(--accent-tint); color: var(--accent-hover); overflow-wrap: anywhere; }
+.notebook-citation-status-deleted { background: var(--surface); color: var(--danger); border-color: var(--danger); }
+.notebook-form-actions { margin-top: 0; }

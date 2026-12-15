@@ -11,7 +11,9 @@
     <Compile Include="SummaryStatus.fs" />
     <Compile Include="GoogleDocs.fs" />
     <Compile Include="Retrieval.fs" />
+    <Compile Include="Notebook.fs" />
     <Compile Include="FailureTexts.fs" />
+    <Compile Include="NotebookView.fs" />
     <Compile Include="RetrievalView.fs" />
     <Compile Include="App.fs" />
     <Compile Include="Program.fs" />

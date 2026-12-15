@@ -28,11 +28,11 @@ let deletionNoSummary = "Sem resumo salvo"
 let deletionNoProjects = "Sem vínculos com projetos"
 
 let exportLibrary = "Exportar biblioteca"
-let exportContents = "Inclui todos os PDFs da biblioteca, os projetos vinculados a eles, seus vínculos, papéis e resumos salvos. Projetos sem documentos vinculados não são incluídos. Os resumos são gerados para revisão, não verificados."
+let exportContents = "Inclui todos os PDFs da biblioteca, os projetos vinculados a eles, seus vínculos, papéis, resumos salvos e notas de projeto. Projetos sem documentos vinculados nem notas não são incluídos. A exportação exige ao menos um PDF na biblioteca. Os resumos são gerados para revisão, não verificados."
 let exportExplanation = "Para uso fora do LexScholar. Não há restauração no aplicativo. Credenciais e configurações não são incluídas."
 let exporting = "Preparando e recebendo a exportação…"
 let exportReceived = "Arquivo recebido. Confira o download no navegador; o LexScholar não confirma o salvamento no disco."
-let emptyExport = "Não há documentos para exportar."
+let emptyExport = "Não há documentos para exportar. A exportação exige ao menos um PDF na biblioteca, mesmo quando há notas de projeto."
 let exportUnavailable name = $"Não foi possível exportar: documento indisponível — {name}."
 let exportFailed = "Não foi possível concluir a exportação. Tente novamente. Um download incompleto não é uma exportação completa."
 
@@ -379,3 +379,74 @@ let invalidPageSelection (reason: string) =
     | "page_out_of_range" -> pageSelectionErrorOutOfRangeGeneric
     | "invalid_selection_format" -> pageSelectionErrorInvalidFormat
     | _ -> pageSelectionErrorInvalidFormat
+
+let notebookTitle = "Caderno"
+let notebookOpen = "Abrir caderno"
+let notebookClose = "Fechar caderno"
+let notebookNew = "Nova nota"
+let notebookCreate = "Criar nota"
+let notebookCreating = "Criando nota…"
+let notebookEditing = "Editando nota"
+let notebookSave = "Salvar nota"
+let notebookSaving = "Salvando…"
+let notebookEdit = "Editar"
+let notebookDelete = "Excluir"
+let notebookDeleteConfirm = "Excluir esta nota permanentemente?"
+let notebookDeleteConfirmAction = "Excluir permanentemente"
+let notebookDeleteCancel = "Cancelar exclusão"
+let notebookEmpty = "Nenhuma nota neste projeto ainda."
+let notebookLoading = "Carregando notas…"
+let notebookTitleLabel = "Título da nota"
+let notebookTitlePlaceholder = "ex.: Revisão metodológica"
+let notebookBodyLabel = "Texto da nota"
+let notebookBodyPlaceholder = "Escreva em texto simples. Linhas com # viram títulos, - ou * viram itens de lista e > viram citação."
+let notebookCreatedAt = "Criada em"
+let notebookUpdatedAt = "Atualizada em"
+let notebookCitations = "Citações"
+let notebookNoCitations = "Nenhuma citação vinculada."
+let notebookCitationDocumentLabel = "Documento"
+let notebookCitationPageLabel = "Página"
+let notebookCitationPagePlaceholder = "ex.: 4"
+let notebookCitationLabelLabel = "Rótulo (opcional)"
+let notebookCitationLabelPlaceholder = "ex.: Definição principal"
+let notebookAddCitation = "Adicionar citação"
+let notebookRemoveCitation = "Remover citação"
+let notebookNoDocumentsToCite = "Nenhum PDF está associado a este projeto. Associe um PDF antes de adicionar citações."
+let notebookCitationUnassociated = "Removido deste projeto (disponível na biblioteca)"
+let notebookCitationDeleted = "Documento excluído da biblioteca"
+
+let notebookCitationStatusText (status: LexScholar.Domain.CitationStatus) : string =
+    match status with
+    | LexScholar.Domain.CitationStatus.Available -> ""
+    | LexScholar.Domain.CitationStatus.Unassociated -> notebookCitationUnassociated
+    | LexScholar.Domain.CitationStatus.DocumentDeleted -> notebookCitationDeleted
+
+let notebookErrorMissingTitle = "Digite um título para a nota."
+let notebookErrorTitleTooLong = "O título ultrapassa o limite de 200 caracteres. Encurte o título e tente novamente."
+let notebookErrorBodyTooLong = "O texto da nota ultrapassa o limite de 100.000 caracteres. Encurte o texto e tente novamente."
+let notebookErrorTooManyCitations = "Uma nota pode ter no máximo 50 citações. Remova uma citação antes de adicionar outra."
+let notebookErrorDuplicateCitation = "Esta nota já cita este documento nesta página. Escolha outra página ou remova a citação existente."
+let notebookErrorInvalidCitationDocument = "Escolha um documento deste projeto para citar."
+let notebookErrorInvalidCitationPage = "Informe um número de página válido, a partir de 1."
+let notebookErrorCitationLabelTooLong = "O rótulo da citação ultrapassa o limite de 200 caracteres. Encurte o rótulo."
+let notebookErrorCitationDocumentNotInProject = "Este documento não está neste projeto. Adicione-o ao projeto antes de citá-lo."
+let notebookErrorCitationPageOutOfRange = "A página está fora do intervalo deste documento. Informe uma página entre 1 e o total de páginas do PDF."
+let notebookErrorInvalidRequest = "Os dados da nota são inválidos. Confira o título, o texto e as citações e tente novamente."
+let notebookErrorRequestTooLarge = "A nota ultrapassa o limite de tamanho permitido. Encurte o título ou o texto, ou remova citações."
+let notebookErrorNoteNotFound = "Esta nota não está mais disponível. Atualize e tente novamente."
+let notebookErrorTransport = "Não foi possível concluir esta ação no caderno. Tente novamente."
+
+let notebookValidationError (error: LexScholar.Domain.NoteValidationError) : string =
+    match error with
+    | LexScholar.Domain.NoteValidationError.MissingTitle -> notebookErrorMissingTitle
+    | LexScholar.Domain.NoteValidationError.TitleTooLong -> notebookErrorTitleTooLong
+    | LexScholar.Domain.NoteValidationError.BodyTooLong -> notebookErrorBodyTooLong
+    | LexScholar.Domain.NoteValidationError.TooManyCitations -> notebookErrorTooManyCitations
+    | LexScholar.Domain.NoteValidationError.DuplicateCitation -> notebookErrorDuplicateCitation
+    | LexScholar.Domain.NoteValidationError.InvalidCitationDocument -> notebookErrorInvalidCitationDocument
+    | LexScholar.Domain.NoteValidationError.InvalidCitationPage -> notebookErrorInvalidCitationPage
+    | LexScholar.Domain.NoteValidationError.CitationLabelTooLong -> notebookErrorCitationLabelTooLong
+    | LexScholar.Domain.NoteValidationError.CitationDocumentNotInProject -> notebookErrorCitationDocumentNotInProject
+    | LexScholar.Domain.NoteValidationError.CitationPageOutOfRange -> notebookErrorCitationPageOutOfRange
+    | LexScholar.Domain.NoteValidationError.InvalidRequest -> notebookErrorInvalidRequest
+    | LexScholar.Domain.NoteValidationError.RequestTooLarge -> notebookErrorRequestTooLarge

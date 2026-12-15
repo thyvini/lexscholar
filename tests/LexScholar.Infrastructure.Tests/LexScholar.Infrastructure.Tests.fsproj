@@ -20,6 +20,7 @@
     <Compile Include="LibraryDeletionFileTests.fs" />
     <Compile Include="LibraryExportSnapshotTests.fs" />
     <Compile Include="LibraryExportSummaryTests.fs" />
+    <Compile Include="LibraryExportNoteTests.fs" />
     <Compile Include="PdfValidationTests.fs" />
     <Compile Include="LibraryTests.fs" />
     <Compile Include="StorageCleanupTests.fs" />
@@ -32,6 +33,7 @@
     <Compile Include="ProjectGoogleDocRepositoryTests.fs" />
     <Compile Include="GoogleDocsAuthStoreTests.fs" />
     <Compile Include="GoogleDocsClientsTests.fs" />
+    <Compile Include="ProjectNoteRepositoryTests.fs" />
     <ProjectReference Include="../../src/LexScholar.Infrastructure/LexScholar.Infrastructure.fsproj" />
     <PackageReference Include="xunit.v3" />
     <None Include="../Fixtures/*" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />

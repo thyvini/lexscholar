@@ -90,7 +90,7 @@ let ``public export downloads a complete local archive with no credentials or se
             page.Request.Add(fun request ->
                 if (Uri request.Url).Host <> "127.0.0.1" && (Uri request.Url).Host <> "localhost" then
                     external.Add(request.Url))
-            do! Assertions.Expect(page.GetByText("Inclui todos os PDFs da biblioteca, os projetos vinculados a eles, seus vínculos, papéis e resumos salvos. Projetos sem documentos vinculados não são incluídos. Os resumos são gerados para revisão, não verificados.")).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByText("Inclui todos os PDFs da biblioteca, os projetos vinculados a eles, seus vínculos, papéis, resumos salvos e notas de projeto. Projetos sem documentos vinculados nem notas não são incluídos. A exportação exige ao menos um PDF na biblioteca. Os resumos são gerados para revisão, não verificados.")).ToBeVisibleAsync()
             do! Assertions.Expect(page.GetByText("Para uso fora do LexScholar. Não há restauração no aplicativo. Credenciais e configurações não são incluídas.")).ToBeVisibleAsync()
             let downloadTask = page.WaitForDownloadAsync()
             do! Ui.click (exportButton page)

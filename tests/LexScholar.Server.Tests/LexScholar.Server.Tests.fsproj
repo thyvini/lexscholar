@@ -41,6 +41,8 @@
     <Compile Include="LocalSecurityTests.fs" />
     <Compile Include="RestartTests.fs" />
     <Compile Include="LimitRestartTests.fs" />
+    <Compile Include="NotebookContractTests.fs" />
+    <Compile Include="NotebookLifecycleExportTests.fs" />
     <CompileAfter Include="TestProgram.fs" />
     <None Include="../Fixtures/*" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Fixtures/summary/*" LinkBase="Fixtures/summary" CopyToOutputDirectory="PreserveNewest" />

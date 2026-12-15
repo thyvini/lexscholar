@@ -124,3 +124,12 @@ let retrievalProblem = function
 let retrievalIndexError = function
     | "document_unavailable" -> Texts.retrievalDocIndexFailedUnavailable
     | _ -> Texts.retrievalDocIndexFailed
+
+let notebookValidationError (error: LexScholar.Domain.NoteValidationError) : string =
+    Texts.notebookValidationError error
+
+let notebookProblem = function
+    | Notebook.Problem.InvalidNote error -> notebookValidationError error
+    | Notebook.Problem.ProjectNotFound -> Texts.missingProject
+    | Notebook.Problem.NoteNotFound -> Texts.notebookErrorNoteNotFound
+    | Notebook.Problem.Transport -> Texts.notebookErrorTransport
