@@ -1504,7 +1504,20 @@ module private Ui =
                 | ProviderMsg (SummaryProvider.SavedResult (Ok _) | SummaryProvider.RemovedResult (Ok _)) ->
                     Questions.update Questions.Message.ProviderConfigChanged questions
                 | _ -> questions, None
-            questions, [ projectCancelEffect; projectEffect; providerEffect ]
+            // Mirror the notebook refresh: a project reload, a document
+            // removal, or a completed library deletion can change resolved
+            // citation statuses, so reload the history in the background
+            // instead of requiring a manual reload.
+            let questions, refreshEffect =
+                let refresh =
+                    match msg with
+                    | ProjectsMsg Reload -> true
+                    | LibraryMsg (Library.Removed (_, _, Ok ())) -> true
+                    | LibraryMsg (Library.DeletionMsg (Library.Deletion.Loaded (_, Ok _, _))) -> true
+                    | _ -> false
+                if refresh then Questions.update Questions.Message.Refresh questions
+                else questions, None
+            questions, [ projectCancelEffect; projectEffect; providerEffect; refreshEffect ]
         let state = { state with Questions = questions }
         let active = SummaryProvider.activeOf state.Provider
         let available : Summary.Available =
