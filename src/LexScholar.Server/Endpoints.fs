@@ -54,4 +54,5 @@ module Endpoints =
         GoogleDocsEndpoints.map app configuration
         NotebookEndpoints.map app directory coordination
         QuestionsEndpoints.map app directory coordination vault
+        EmailReadingEndpoints.map app directory coordination vault
         LibraryDeletionEndpoints.mapProduction app directory

@@ -1,0 +1,459 @@
+/// HTTP routes for self-contained email readings (F009 T006):
+/// Gmail send-only connection/client/connect/callback/disconnect, per-project
+/// send-now, schedule CRUD, and delivery history. Routes are registered under
+/// both the contract paths (`/api/email/client`, `/api/email/connect`,
+/// `/api/projects/{id}/email-reading/...`) and the prompt alias paths
+/// (`/api/email/connection/client`, `/api/email/connection/start`,
+/// `/api/projects/{id}/email-readings/...`) so either naming resolves.
+/// Every response carries `Cache-Control: no-store`; unsafe methods are
+/// protected by the host Origin/Host + antiforgery middleware. Secrets,
+/// tokens, the full recipient, reading text, and email bodies are never
+/// returned or logged. The OAuth `redirect_uri` is derived strictly from
+/// `context.Connection.LocalPort` — Host/Origin/Forwarded headers are never
+/// trusted for it.
+module LexScholar.Server.EmailReadingEndpoints
+
+open System
+open System.Globalization
+open System.IO
+open System.Net.Http
+open System.Text.Json
+open System.Threading.Tasks
+open Microsoft.AspNetCore.Builder
+open Microsoft.AspNetCore.Http
+open Microsoft.Extensions.DependencyInjection
+open Microsoft.Extensions.Logging
+open LexScholar.Application
+open LexScholar.Domain
+open LexScholar.Infrastructure
+
+module ER = LexScholar.Application.EmailReadings
+module EA = LexScholar.Application.EmailReadingAccess
+
+/// Distinct DI wrapper for outgoing Gmail OAuth/send HTTP traffic so tests can
+/// inject FakeEmailService alongside F013's summary handler and F007's
+/// GoogleHttpHandler without DI collision.
+type EmailHttpHandler(handler: HttpMessageHandler) =
+    member _.Handler = handler
+
+[<Literal>]
+let private maximumBodyBytes = 16_384
+
+[<Literal>]
+let private maximumConnectBodyBytes = 4_096
+
+let private noStore (context: HttpContext) =
+    context.Response.Headers.CacheControl <- "no-store"
+
+let private json (value: obj) : IResult =
+    Results.Json(value, JsonSerializerOptions.Web)
+
+let private jsonStatus (status: int) (value: obj) : IResult =
+    Results.Json(value, JsonSerializerOptions.Web, "application/json", status)
+
+let private problem (status: int) (code: string) (title: string) (detail: string) : IResult =
+    Results.Problem(statusCode = Nullable status, title = title, detail = detail, extensions = dict [ "code", box code ])
+
+let private payloadTooLarge () : IResult =
+    problem 413 "payload_too_large" "Payload too large" "The request exceeds the maximum allowed size. Nothing was sent."
+
+let private confirmationProblem (preview: ER.ConfirmationPreview) : IResult =
+    let extensions = System.Collections.Generic.Dictionary<string, obj>()
+    extensions["code"] <- box "confirmation_required"
+    extensions["providerLabel"] <- box preview.ProviderLabel
+    extensions["serviceHost"] <- (preview.ServiceHost |> Option.toObj)
+    extensions["model"] <- box preview.Model
+    extensions["recipientMasked"] <- (preview.RecipientMasked |> Option.toObj)
+    extensions["sources"] <-
+        box (preview.Sources |> List.map (fun s -> {| documentId = s.DocumentId; fileName = s.FileName |}))
+    Results.Problem(
+        statusCode = Nullable 409,
+        title = "Confirmation required",
+        detail = $"The reading will be composed with {preview.ProviderLabel} using model {preview.Model} and sent to the configured recipient. Nothing was sent.",
+        extensions = extensions)
+
+let private mapEmailError (err: ER.EmailReadingError) : IResult =
+    match err with
+    | ER.EmailReadingError.ProjectNotFound ->
+        problem 404 "project_not_found" "Project not found" "The project was not found."
+    | ER.EmailReadingError.NoSources ->
+        problem 409 "no_sources" "No sources" "The project has no usable sources for a reading. Nothing was sent."
+    | ER.EmailReadingError.EmailNotConnected
+    | ER.EmailReadingError.EmailDisconnected ->
+        problem 409 "email_not_connected" "Email not connected" "Connect Gmail sending before sending an email reading. Nothing was sent."
+    | ER.EmailReadingError.EmailAuthExpired ->
+        problem 401 "email_auth_expired" "Email authorization expired" "Your Gmail authorization expired or was revoked. Reconnect before sending. Nothing was sent."
+    | ER.EmailReadingError.EmailServiceUnavailable ->
+        problem 502 "gmail_rejected" "Gmail unavailable" "Gmail authorization could not be refreshed right now. Nothing was sent."
+    | ER.EmailReadingError.AiNotConfigured ->
+        problem 503 "summary_not_configured" "Summary service not configured" "Configure a summary provider before sending an email reading. Nothing was sent."
+    | ER.EmailReadingError.ConfirmationRequired preview ->
+        confirmationProblem preview
+    | ER.EmailReadingError.ProviderChanged ->
+        problem 409 "provider_changed" "Provider changed" "The send stopped because the summary provider configuration changed or was removed. Nothing was sent."
+    | ER.EmailReadingError.AiServiceFailure (Summarize.ServiceError.RateLimited _) ->
+        problem 429 "rate_limited" "Rate limited" "The summary provider is rate-limiting requests. Nothing was sent."
+    | ER.EmailReadingError.AiServiceFailure _ ->
+        problem 502 "ai_unusable_response" "AI service failed" "The summary provider did not give a usable reading. Nothing was sent."
+    | ER.EmailReadingError.AiUnusableResponse ->
+        problem 502 "ai_unusable_response" "AI service failed" "The summary provider did not give a usable reading. Nothing was sent."
+    | ER.EmailReadingError.Cancelled ->
+        problem 499 "cancelled" "Cancelled" "The request was cancelled. Nothing was recorded."
+    | ER.EmailReadingError.InvalidSchedule ->
+        problem 400 "invalid_schedule" "Invalid schedule" "The schedule time or timezone is invalid."
+
+// --- DTOs -------------------------------------------------------------------
+
+let private optObj (value: string option) : obj =
+    match value with
+    | None -> null
+    | Some v -> box v
+
+let private statusDto (status: EA.EmailConnectionStatus) =
+    {| clientConfigured = status.ClientConfigured
+       clientId = optObj status.ClientId
+       connected = status.Connected
+       recipientMasked = optObj status.RecipientMasked |}
+
+let private scheduleDto (schedule: EmailReadingSchedule option) (projectId: Guid) =
+    match schedule with
+    | Some s ->
+        {| projectId = s.ProjectId
+           enabled = s.Enabled
+           timeOfDay = optObj (Some s.TimeOfDay)
+           timezoneId = optObj (Some s.TimeZoneId)
+           recurringAiConsentUtc = optObj (s.RecurringAiConsentUtc |> Option.map (fun v -> v.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)))
+           recurringAiProviderLabel = optObj s.RecurringAiProviderLabel
+           recurringAiServiceHost = optObj s.RecurringAiServiceHost
+           recurringAiModel = optObj s.RecurringAiModel
+           lastFiredLocalDate = optObj s.LastFiredLocalDate
+           lastSkipReason = optObj (s.LastSkipReason |> Option.map ScheduleSkipReason.toWire) |} :> obj
+    | None ->
+        {| projectId = projectId
+           enabled = false
+           timeOfDay = null
+           timezoneId = null
+           recurringAiConsentUtc = null
+           recurringAiProviderLabel = null
+           recurringAiServiceHost = null
+           recurringAiModel = null
+           lastFiredLocalDate = null
+           lastSkipReason = null |} :> obj
+
+let private deliveryDto (delivery: EmailReadingDelivery) =
+    {| id = delivery.Id
+       projectId = delivery.ProjectId
+       status = DeliveryStatus.toWireString delivery.Status
+       trigger = DeliveryTrigger.toWireString delivery.Trigger
+       attemptedUtc = delivery.AttemptedUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
+       recipientMasked = delivery.RecipientMasked
+       sourceDocumentCount = delivery.SourceDocumentCount
+       providerLabel = optObj delivery.ProviderLabel
+       serviceHost = optObj delivery.ServiceHost
+       model = optObj delivery.Model
+       gmailMessageId = optObj delivery.GmailMessageId
+       errorCode = optObj delivery.ErrorCode |}
+
+// --- Body reading / parsing ---------------------------------------------------
+
+let private readBoundedBody (context: HttpContext) (limit: int) : Task<byte array option> = task {
+    use buffer = new MemoryStream()
+    let chunk = Array.zeroCreate<byte> 4096
+    let mutable over = false
+    let mutable finished = false
+    while not over && not finished do
+        let! read = context.Request.Body.ReadAsync(chunk.AsMemory(), context.RequestAborted)
+        if read = 0 then finished <- true
+        else
+            buffer.Write(chunk, 0, read)
+            if buffer.Length > int64 limit then over <- true
+    return if over then None else Some (buffer.ToArray()) }
+
+let private tryQuery (context: HttpContext) (name: string) =
+    match context.Request.Query.TryGetValue name with
+    | true, values when values.Count > 0 -> Some (string values.[0])
+    | _ -> None
+
+let private parseWith (bytes: byte array) (parse: JsonElement -> Result<'a, unit>) : Result<'a, unit> =
+    try
+        use document = JsonDocument.Parse bytes
+        if document.RootElement.ValueKind <> JsonValueKind.Object then Error ()
+        else parse document.RootElement
+    with :? JsonException -> Error ()
+
+let private optionalString (root: JsonElement) (name: string) : Result<string option, unit> =
+    match root.TryGetProperty name with
+    | false, _ -> Ok None
+    | true, value when value.ValueKind = JsonValueKind.Null -> Ok None
+    | true, value when value.ValueKind = JsonValueKind.String -> Ok (Some (value.GetString()))
+    | _ -> Error ()
+
+let private optionalBool (root: JsonElement) (name: string) : Result<bool, unit> =
+    match root.TryGetProperty name with
+    | false, _ -> Ok false
+    | true, value when value.ValueKind = JsonValueKind.Null -> Ok false
+    | true, value when value.ValueKind = JsonValueKind.True -> Ok true
+    | true, value when value.ValueKind = JsonValueKind.False -> Ok false
+    | _ -> Error ()
+
+let private parseClientInput (bytes: byte array) : Result<EA.EmailClientSaveInput, unit> =
+    parseWith bytes (fun root ->
+        match optionalString root "clientId", optionalString root "clientSecret", optionalString root "recipientEmail" with
+        | Ok clientId, Ok clientSecret, Ok recipient ->
+            Ok { ClientId = defaultArg clientId ""; ClientSecret = clientSecret; RecipientEmail = defaultArg recipient "" }
+        | _ -> Error ())
+
+let private parseSendInput (bytes: byte array) : Result<bool, unit> =
+    if bytes.Length = 0 then Ok false
+    else parseWith bytes (fun root -> optionalBool root "confirmSend")
+
+let private parseScheduleInput (bytes: byte array) : Result<ER.ScheduleUpsertInput, unit> =
+    parseWith bytes (fun root ->
+        let enabled =
+            match root.TryGetProperty "enabled" with
+            | true, value when value.ValueKind = JsonValueKind.True -> Ok true
+            | true, value when value.ValueKind = JsonValueKind.False -> Ok false
+            | _ -> Error ()
+        match enabled, optionalString root "timeOfDay", optionalString root "timezoneId", optionalBool root "confirmRecurringAi" with
+        | Ok enabled, Ok (Some t), Ok (Some z), Ok confirm ->
+            Ok { Enabled = enabled; TimeOfDay = t; TimeZoneId = z; ConfirmRecurringAi = confirm }
+        | _ -> Error ())
+
+// --- HTTP client composition --------------------------------------------------
+
+let private createEmailHttpClient (context: HttpContext) (createReal: unit -> HttpMessageHandler) =
+    let injected = context.RequestServices.GetService<EmailHttpHandler>()
+    if isNull (box injected) then new HttpClient(createReal (), true)
+    else new HttpClient(injected.Handler, false)
+
+let private emailOAuthFor (context: HttpContext) (clock: unit -> DateTimeOffset) : EA.EmailOAuthClient =
+    { Exchange = fun cfg code verifier redirectUri ct -> task {
+        use http = createEmailHttpClient context EmailOAuthClient.createHandler
+        return! EmailOAuthClient.exchange http clock cfg code verifier redirectUri ct }
+      Refresh = fun cfg refreshToken ct -> task {
+        use http = createEmailHttpClient context EmailOAuthClient.createHandler
+        return! EmailOAuthClient.refresh http clock cfg refreshToken ct }
+      Revoke = fun token ct -> task {
+        use http = createEmailHttpClient context EmailOAuthClient.createHandler
+        return! EmailOAuthClient.revoke http token ct } }
+
+let private serviceClient (injected: HttpMessageHandler) (createReal: unit -> HttpMessageHandler) =
+    match injected with
+    | null -> new HttpClient(createReal (), true)
+    | handler -> new HttpClient(handler, false)
+
+// --- Mapping ------------------------------------------------------------------
+
+let map (app: WebApplication) (directory: string) (coordination: LibraryCoordination) (summaryVault: SummaryProviderAccess.Vault) =
+    let clock () = DateTimeOffset.UtcNow
+    let emailVault = EA.Vault(EmailReadingAuthStore.storeFor directory, clock)
+
+    let projectName (projectId: Guid) : string option =
+        use db = WorkspaceDb.create directory
+        let row = db.Set<ResearchProjectRow>().Find(projectId)
+        if obj.ReferenceEquals(row, null) then None else Some row.Name
+
+    let loadSources (projectId: Guid) : ReadingSource list =
+        match LibraryRepository.listForProject directory projectId with
+        | Error _ -> []
+        | Ok associations ->
+            let classified =
+                associations
+                |> List.choose (fun (item, doc) ->
+                    let savedText =
+                        try
+                            match SummaryRepository.find directory { Project = projectId; Document = item.DocumentId } with
+                            | Some s ->
+                                let text = s.Points |> List.map (fun p -> p.Text) |> String.concat "\n"
+                                if String.IsNullOrWhiteSpace text then None else Some text
+                            | None -> None
+                        with _ -> None
+                    match savedText with
+                    | Some text ->
+                        Some(0, { DocumentId = item.DocumentId; FileName = doc.OriginalFileName; Text = text; Provenance = ReadingSourceProvenance.SavedSummary })
+                    | None ->
+                        let references = [ for n in 1 .. doc.PageCount -> (item.DocumentId, n) ]
+                        let pages = try RetrievalRepository.getPageTexts directory references with _ -> []
+                        let text = pages |> List.sortBy (fun p -> p.PageNumber) |> List.map (fun p -> p.Text) |> String.concat "\n"
+                        if String.IsNullOrWhiteSpace text then None
+                        else Some(1, { DocumentId = item.DocumentId; FileName = doc.OriginalFileName; Text = text; Provenance = ReadingSourceProvenance.PageText }))
+            classified |> List.sortBy fst |> List.map snd
+
+    let store : ER.SendStore =
+        { ProjectExists = EmailReadingRepository.projectExists directory
+          ProjectName = projectName
+          ProjectDocuments =
+            fun projectId ->
+                match LibraryRepository.listForProject directory projectId with
+                | Ok associations -> associations |> List.map (fun (item, _) -> item.DocumentId) |> Set.ofList
+                | Error _ -> Set.empty
+          IsPendingDeletion = LibraryDeletionRepository.isPending directory
+          LoadReadingSources = loadSources
+          FindSchedule = EmailReadingRepository.findSchedule directory
+          UpsertSchedule = EmailReadingRepository.upsertSchedule coordination directory
+          DeleteSchedule = EmailReadingRepository.deleteSchedule coordination directory
+          TryClaimScheduleDate = EmailReadingRepository.tryClaimScheduleDate coordination directory
+          SetLastSkipReason = EmailReadingRepository.setLastSkipReason coordination directory
+          ListEnabledSchedules = fun () -> EmailReadingRepository.listEnabledSchedules directory
+          DisableAllSchedules = EmailReadingRepository.disableAllSchedules coordination directory
+          SaveDelivery = EmailReadingRepository.insertDelivery coordination directory
+          ListDeliveries = EmailReadingRepository.listDeliveries directory
+          DeleteDelivery = EmailReadingRepository.deleteDelivery coordination directory }
+
+    let callbackRedirectUri (context: HttpContext) =
+        $"http://127.0.0.1:{context.Connection.LocalPort}/api/email/callback"
+
+    let makeSendContext (context: HttpContext) : ER.SendContext =
+        let logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadings")
+        let summaryInjected = context.RequestServices.GetService<HttpMessageHandler>()
+        { EmailVault = emailVault
+          EmailOAuth = emailOAuthFor context clock
+          SummaryVault = summaryVault
+          Complete = fun config messages ct -> task {
+              use client = serviceClient summaryInjected (fun () -> ChatCompletions.createHandler config.Endpoint)
+              let settings: ChatCompletions.Settings =
+                  { Endpoint = config.Endpoint
+                    Model = config.Model
+                    ApiKey = config.ApiKey
+                    Temperature = None
+                    MaxOutputTokens = None }
+              return! ChatCompletions.complete logger client settings messages ct }
+          SendGmail = fun accessToken raw ct -> task {
+              use http = createEmailHttpClient context GmailSendClient.createHandler
+              let! outcome = GmailSendClient.send http accessToken raw ct
+              return
+                  match outcome with
+                  | GmailSendClient.GmailSendOutcome.Sent messageId -> ER.GmailSubmitOutcome.Accepted (Some messageId)
+                  | GmailSendClient.GmailSendOutcome.DefiniteFailure code -> ER.GmailSubmitOutcome.CertainRejection code
+                  | GmailSendClient.GmailSendOutcome.Uncertain -> ER.GmailSubmitOutcome.Ambiguous
+                  | GmailSendClient.GmailSendOutcome.CancelledBeforeSend -> ER.GmailSubmitOutcome.CancelledBeforeSend }
+          NewId = fun () -> Guid.NewGuid()
+          Now = clock
+          NewBoundary = fun () -> "LexScholar-" + Guid.NewGuid().ToString("N") }
+
+    // GET /api/email/connection
+    app.MapGet("/api/email/connection", Func<HttpContext, Task<IResult>>(fun context -> task {
+        noStore context
+        let! status = EA.getStatus emailVault
+        return json (statusDto status :> obj) })) |> ignore
+
+    // DELETE /api/email/connection -> 200 { revocationConfirmed, disabledSchedules }
+    app.MapDelete("/api/email/connection", Func<HttpContext, Task<IResult>>(fun context -> task {
+        noStore context
+        let oauth = emailOAuthFor context clock
+        let! result = ER.disconnectEmail store emailVault oauth (clock ()) context.RequestAborted
+        return json {| revocationConfirmed = result.RevocationConfirmed; disabledSchedules = result.DisabledSchedules |} })) |> ignore
+
+    let putClient (context: HttpContext) : Task<IResult> = task {
+        noStore context
+        match! readBoundedBody context maximumBodyBytes with
+        | None -> return payloadTooLarge ()
+        | Some bytes ->
+            match parseClientInput bytes with
+            | Error () ->
+                return problem 400 "invalid_email_client" "Invalid email client" "The email client request is not valid."
+            | Ok input ->
+                match! EA.saveClient emailVault input with
+                | Ok status -> return json (statusDto status :> obj)
+                | Error _ ->
+                    return problem 400 "invalid_email_client" "Invalid email client" "The email client or recipient address is invalid." }
+    app.MapPut("/api/email/client", Func<HttpContext, Task<IResult>>(putClient)) |> ignore
+    app.MapPut("/api/email/connection/client", Func<HttpContext, Task<IResult>>(putClient)) |> ignore
+
+    let postConnect (context: HttpContext) : Task<IResult> = task {
+        noStore context
+        match! readBoundedBody context maximumConnectBodyBytes with
+        | None -> return payloadTooLarge ()
+        | Some _ ->
+            match! EA.startAuthorization emailVault (callbackRedirectUri context) with
+            | Ok url -> return Results.Redirect(url, permanent = false)
+            | Error EA.StartAuthorizationError.ClientNotConfigured ->
+                return problem 409 "email_client_not_configured" "Email client not configured" "Configure your Gmail Desktop OAuth Client ID and Client Secret before connecting." }
+    app.MapPost("/api/email/connect", Func<HttpContext, Task<IResult>>(postConnect)) |> ignore
+    app.MapPost("/api/email/connection/start", Func<HttpContext, Task<IResult>>(postConnect)) |> ignore
+
+    app.MapGet("/api/email/callback", Func<HttpContext, Task<IResult>>(fun context -> task {
+        noStore context
+        let state = tryQuery context "state"
+        let code = tryQuery context "code"
+        let error = tryQuery context "error"
+        let oauth = emailOAuthFor context clock
+        let! outcome = EA.completeAuthorization emailVault oauth state code error context.RequestAborted
+        let target =
+            match outcome with
+            | EA.CompleteAuthorizationOutcome.Connected -> "/?email=connected"
+            | EA.CompleteAuthorizationOutcome.ConsentDenied -> "/?email=denied"
+            | EA.CompleteAuthorizationOutcome.Failed -> "/?email=failed"
+        return Results.Redirect(target, permanent = false) })) |> ignore
+
+    let postSend (projectId: Guid) (context: HttpContext) : Task<IResult> = task {
+        noStore context
+        match! readBoundedBody context maximumBodyBytes with
+        | None -> return payloadTooLarge ()
+        | Some bytes ->
+            match parseSendInput bytes with
+            | Error () ->
+                return problem 400 "invalid_email_reading_request" "Invalid email reading request" "The send request is not valid. Nothing was sent."
+            | Ok confirmSend ->
+                let ctx = makeSendContext context
+                let! result = ER.sendNow store ctx projectId confirmSend context.RequestAborted
+                return
+                    match result with
+                    | Ok (ER.SendNowResult.Accepted delivery) ->
+                        jsonStatus 201 {| outcome = "accepted"; delivery = deliveryDto delivery |}
+                    | Ok (ER.SendNowResult.Uncertain delivery) ->
+                        jsonStatus 202 {| outcome = "uncertain"; delivery = deliveryDto delivery |}
+                    | Ok (ER.SendNowResult.Failed _) ->
+                        problem 502 "gmail_rejected" "Gmail rejected the message" "Gmail rejected the message; a failed delivery was recorded. Nothing needs to be retried automatically."
+                    | Error err -> mapEmailError err }
+    app.MapPost("/api/projects/{projectId:guid}/email-reading/send", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> postSend projectId context)) |> ignore
+    app.MapPost("/api/projects/{projectId:guid}/email-readings/send", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> postSend projectId context)) |> ignore
+
+    let getSchedule (projectId: Guid) (context: HttpContext) : IResult =
+        noStore context
+        match ER.getSchedule store projectId with
+        | Ok schedule -> json (scheduleDto schedule projectId)
+        | Error err -> mapEmailError err
+    app.MapGet("/api/projects/{projectId:guid}/email-reading/schedule", Func<Guid, HttpContext, IResult>(fun projectId context -> getSchedule projectId context)) |> ignore
+    app.MapGet("/api/projects/{projectId:guid}/email-readings/schedule", Func<Guid, HttpContext, IResult>(fun projectId context -> getSchedule projectId context)) |> ignore
+
+    let putSchedule (projectId: Guid) (context: HttpContext) : Task<IResult> = task {
+        noStore context
+        match! readBoundedBody context maximumBodyBytes with
+        | None -> return payloadTooLarge ()
+        | Some bytes ->
+            match parseScheduleInput bytes with
+            | Error () ->
+                return problem 400 "invalid_schedule" "Invalid schedule" "The schedule request is not valid."
+            | Ok input ->
+                let! result = ER.upsertSchedule store emailVault summaryVault projectId input (clock ())
+                return
+                    match result with
+                    | Ok schedule -> json (scheduleDto (Some schedule) projectId)
+                    | Error err -> mapEmailError err }
+    app.MapPut("/api/projects/{projectId:guid}/email-reading/schedule", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> putSchedule projectId context)) |> ignore
+    app.MapPut("/api/projects/{projectId:guid}/email-readings/schedule", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> putSchedule projectId context)) |> ignore
+
+    let deleteSchedule (projectId: Guid) (context: HttpContext) : IResult =
+        noStore context
+        match ER.deleteSchedule store projectId with
+        | Ok () -> Results.NoContent()
+        | Error err -> mapEmailError err
+    app.MapDelete("/api/projects/{projectId:guid}/email-reading/schedule", Func<Guid, HttpContext, IResult>(fun projectId context -> deleteSchedule projectId context)) |> ignore
+    app.MapDelete("/api/projects/{projectId:guid}/email-readings/schedule", Func<Guid, HttpContext, IResult>(fun projectId context -> deleteSchedule projectId context)) |> ignore
+
+    let getDeliveries (projectId: Guid) (context: HttpContext) : IResult =
+        noStore context
+        match ER.listDeliveries store projectId with
+        | Ok deliveries -> json {| deliveries = deliveries |> List.map deliveryDto |}
+        | Error err -> mapEmailError err
+    app.MapGet("/api/projects/{projectId:guid}/email-reading/deliveries", Func<Guid, HttpContext, IResult>(fun projectId context -> getDeliveries projectId context)) |> ignore
+    app.MapGet("/api/projects/{projectId:guid}/email-readings/deliveries", Func<Guid, HttpContext, IResult>(fun projectId context -> getDeliveries projectId context)) |> ignore
+
+    let deleteDelivery (projectId: Guid) (deliveryId: Guid) (context: HttpContext) : IResult =
+        noStore context
+        match ER.deleteDelivery store projectId deliveryId with
+        | Ok () -> Results.NoContent()
+        | Error err -> mapEmailError err
+    app.MapDelete("/api/projects/{projectId:guid}/email-reading/deliveries/{deliveryId:guid}", Func<Guid, Guid, HttpContext, IResult>(fun projectId deliveryId context -> deleteDelivery projectId deliveryId context)) |> ignore
+    app.MapDelete("/api/projects/{projectId:guid}/email-readings/deliveries/{deliveryId:guid}", Func<Guid, Guid, HttpContext, IResult>(fun projectId deliveryId context -> deleteDelivery projectId deliveryId context)) |> ignore
