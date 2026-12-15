@@ -522,3 +522,38 @@ let ``Portuguese texts and failure mappings cover validation, statuses and provi
     Assert.Equal(Texts.questionsErrorTransport, FailureTexts.questionsCode "something_else" None)
     Assert.Equal("1 documento", Texts.documentCount 1)
     Assert.Contains("insuficiente", Texts.questionsInsufficientEvidence)
+    Assert.Equal(
+        "Cobertura do escopo: 2 de 3 documento(s) indexado(s) localmente · 1 pendente(s) de indexação · 2 página(s) sem camada de texto (sem OCR).",
+        Texts.questionsCoverageSummary 2 3 1 0 2)
+
+[<Fact; Trait("Task", "T005")>]
+let ``ProviderConfigChanged and UpdateQuestionDraft clear stale notices and guard asking`` () =
+    let withNotice = { initial with QuestionDraft = "Qual prazo?"; ProviderNotConfiguredNotice = true }
+    let afterConfig, eff = update Message.ProviderConfigChanged withNotice
+    Assert.Equal(None, eff)
+    Assert.False(afterConfig.ProviderNotConfiguredNotice)
+    Assert.Equal("Qual prazo?", afterConfig.QuestionDraft)
+
+    let afterEdit, _ = update (Message.UpdateQuestionDraft "Nova pergunta?") withNotice
+    Assert.False(afterEdit.ProviderNotConfiguredNotice)
+    Assert.Equal("Nova pergunta?", afterEdit.QuestionDraft)
+
+    let asking, _ = update Message.Submit afterEdit
+    Assert.True(asking.Asking)
+    let ignoredEdit, _ = update (Message.UpdateQuestionDraft "Ignorada") asking
+    Assert.Equal("Nova pergunta?", ignoredEdit.QuestionDraft)
+
+    let previewed =
+        { afterEdit with
+            PendingConfirmation =
+                Some
+                    { ProviderLabel = "OpenAI"
+                      ServiceHost = "api.openai.com"
+                      Model = "gpt-5"
+                      Coverage = { TotalDocuments = 1; IndexedDocuments = 1; PendingDocuments = 0; FailedDocuments = 0; UnreadablePages = 0 }
+                      Passages = [ { DocumentId = Guid.NewGuid(); FileName = "a.pdf"; PageNumber = 1 } ]
+                      Question = "Nova pergunta?"
+                      Scope = ScopeChoice.Library } }
+    let editedAfterPreview, _ = update (Message.UpdateQuestionDraft "Pergunta revisada?") previewed
+    Assert.Equal(None, editedAfterPreview.PendingConfirmation)
+    Assert.Equal("Pergunta revisada?", editedAfterPreview.QuestionDraft)

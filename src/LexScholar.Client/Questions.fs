@@ -250,11 +250,16 @@ let update (message: Message) (model: Model) : Model * Effect option =
         model, None
 
     | Message.UpdateQuestionDraft value ->
-        { model with
-            QuestionDraft = if isNull value then "" else value
-            Error = None
-            NoEvidenceCoverage = None },
-        None
+        if model.Asking then
+            model, None
+        else
+            { model with
+                QuestionDraft = if isNull value then "" else value
+                PendingConfirmation = None
+                ProviderNotConfiguredNotice = false
+                Error = None
+                NoEvidenceCoverage = None },
+            None
 
     | Message.Submit ->
         if model.Asking then
@@ -369,8 +374,11 @@ let update (message: Message) (model: Model) : Model * Effect option =
             { model with
                 AskRequest = inFlight + 1
                 Asking = false
-                PendingConfirmation = None },
+                PendingConfirmation = None
+                ProviderNotConfiguredNotice = false },
             effect
+        elif model.ProviderNotConfiguredNotice then
+            { model with ProviderNotConfiguredNotice = false }, None
         else
             model, None
 

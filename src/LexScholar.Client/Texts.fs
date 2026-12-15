@@ -473,9 +473,9 @@ let questionsAiNotice = "Resposta gerada com auxílio de IA a partir das passage
 let questionsDroppedCitations n =
     if n = 1 then " 1 citação gerada foi omitida porque não pôde ser verificada nas passagens enviadas."
     else $" {n} citações geradas foram omitidas porque não puderam ser verificadas nas passagens enviadas."
-let questionsCoverageSummary (indexed: int) (pending: int) (failed: int) (unreadablePages: int) =
+let questionsCoverageSummary (indexed: int) (total: int) (pending: int) (failed: int) (unreadablePages: int) =
     let parts =
-        [ yield $" {indexed} de documentos indexados localmente"
+        [ yield $" {indexed} de {total} documento(s) indexado(s) localmente"
           if pending > 0 then yield $" {pending} pendente(s) de indexação"
           if failed > 0 then yield $" {failed} com falha de indexação"
           if unreadablePages > 0 then yield $" {unreadablePages} página(s) sem camada de texto (sem OCR)" ]
