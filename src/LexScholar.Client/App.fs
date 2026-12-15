@@ -776,13 +776,240 @@ module NotebookApi =
         | Some (_, body) -> return Error (problemOf body)
         | None -> return Error Notebook.Problem.Transport }
 
+/// HTTP client for the grounded Q&A endpoints (F011 US1): history list,
+/// ask (with the cloud-confirmation preview handshake), and confirmed
+/// deletion, with antiforgery tokens on unsafe requests. Ask honours the
+/// caller's cancellation token so `CancelAsk` aborts the in-flight send;
+/// every outcome is translated to the pure `Questions.AskOutcome` cases and
+/// failures map through `FailureTexts.questionsCode` — no response details leak.
+module QuestionsApi =
+    let private optionalString (element: JsonElement) (name: string) =
+        let mutable value = Unchecked.defaultof<JsonElement>
+        if element.TryGetProperty(name, &value) && value.ValueKind = JsonValueKind.String then Some (value.GetString())
+        else None
+
+    let private optionalGuid (element: JsonElement) (name: string) : Guid option =
+        optionalString element name |> Option.bind (fun value ->
+            match Guid.TryParse(value) with
+            | true, parsed -> Some parsed
+            | false, _ -> None)
+
+    let private instantOf (element: JsonElement) (name: string) : DateTimeOffset =
+        match optionalString element name with
+        | Some value ->
+            match DateTimeOffset.TryParse(value, Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.RoundtripKind) with
+            | true, instant -> instant
+            | false, _ -> DateTimeOffset.MinValue
+        | None -> DateTimeOffset.MinValue
+
+    let private problemInfo (body: string) : string option * string option =
+        try
+            use doc = JsonDocument.Parse(body)
+            optionalString doc.RootElement "code", optionalString doc.RootElement "reason"
+        with _ -> None, None
+
+    let private failedText (body: string) : string =
+        let code, reason = problemInfo body
+        FailureTexts.questionsCode (code |> Option.defaultValue "") reason
+
+    let private coverageOf (element: JsonElement) : Questions.QaCoverage =
+        { TotalDocuments = element.GetProperty("totalDocuments").GetInt32()
+          IndexedDocuments = element.GetProperty("indexedDocuments").GetInt32()
+          PendingDocuments = element.GetProperty("pendingDocuments").GetInt32()
+          FailedDocuments = element.GetProperty("failedDocuments").GetInt32()
+          UnreadablePages = element.GetProperty("unreadablePages").GetInt32() }
+
+    let private citationOf (element: JsonElement) : Questions.QaCitation =
+        let status =
+            match optionalString element "status" with
+            | Some "available" -> Questions.QaCitationStatus.Available
+            | Some "unassociated" -> Questions.QaCitationStatus.Unassociated
+            | _ -> Questions.QaCitationStatus.DocumentDeleted
+        { DocumentId = element.GetProperty("documentId").GetGuid()
+          OriginalFileName = element.GetProperty("originalFileName").GetString()
+          PageNumber = element.GetProperty("pageNumber").GetInt32()
+          Status = status
+          ContentUrl = optionalString element "contentUrl" }
+
+    let private pointOf (element: JsonElement) : Questions.QaPoint =
+        { Text = element.GetProperty("text").GetString()
+          Citations = element.GetProperty("citations").EnumerateArray() |> Seq.map citationOf |> Seq.toList }
+
+    let private provenanceOf (element: JsonElement) : Questions.QaProvenance =
+        { ProviderLabel = element.GetProperty("providerLabel").GetString()
+          ServiceHost = element.GetProperty("serviceHost").GetString()
+          Model = element.GetProperty("model").GetString()
+          InspectedPassageCount = element.GetProperty("inspectedPassageCount").GetInt32()
+          InspectedDocumentCount = element.GetProperty("inspectedDocumentCount").GetInt32() }
+
+    let private stringOf (element: JsonElement) (name: string) : string =
+        optionalString element name |> Option.defaultValue ""
+
+    let private scopeOfEntry (element: JsonElement) : Questions.ScopeChoice =
+        match optionalString element "scope" with
+        | Some "project" ->
+            match optionalGuid element "projectId" with
+            | Some projectId -> Questions.ScopeChoice.Project projectId
+            | None -> Questions.ScopeChoice.Library
+        | Some "document" ->
+            match optionalGuid element "documentId" with
+            | Some documentId -> Questions.ScopeChoice.Document documentId
+            | None -> Questions.ScopeChoice.Library
+        | _ -> Questions.ScopeChoice.Library
+
+    let private entryOf (element: JsonElement) : Questions.QaEntry =
+        { Id = element.GetProperty("id").GetGuid()
+          Scope = scopeOfEntry element
+          ScopeDocumentFileName = optionalString element "scopeDocumentFileName"
+          Question = element.GetProperty("question").GetString()
+          InsufficientEvidence =
+            let mutable value = Unchecked.defaultof<JsonElement>
+            element.TryGetProperty("insufficientEvidence", &value) && value.ValueKind = JsonValueKind.True
+          Points = element.GetProperty("points").EnumerateArray() |> Seq.map pointOf |> Seq.toList
+          DroppedCitationsCount = element.GetProperty("droppedCitationsCount").GetInt32()
+          Coverage = coverageOf (element.GetProperty("coverage"))
+          Provenance = provenanceOf (element.GetProperty("provenance"))
+          CreatedUtc = instantOf element "createdUtc" }
+
+    let private scopeQuery (scope: Questions.ScopeChoice) =
+        match scope with
+        | Questions.ScopeChoice.Library -> "scope=library"
+        | Questions.ScopeChoice.Project projectId -> $"scope=project&projectId={projectId:D}"
+        | Questions.ScopeChoice.Document documentId -> $"scope=document&documentId={documentId:D}"
+
+    let private sendUnsafe (http: HttpClient) (method: HttpMethod) (path: string) (content: HttpContent option) = async {
+        try
+            use! tokenResponse = http.GetAsync("api/antiforgery") |> Async.AwaitTask
+            if not tokenResponse.IsSuccessStatusCode then return None
+            else
+                let! tokenBody = tokenResponse.Content.ReadAsStringAsync() |> Async.AwaitTask
+                use tokenJson = JsonDocument.Parse(tokenBody)
+                use request = new HttpRequestMessage(method, path)
+                request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
+                content |> Option.iter (fun body -> request.Content <- body)
+                use! response = http.SendAsync(request) |> Async.AwaitTask
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                return Some (int response.StatusCode, body)
+        with _ -> return None }
+
+    let loadHistory (http: HttpClient) (scope: Questions.ScopeChoice option) : Async<Result<Questions.QaEntry list, string>> = async {
+        try
+            let path =
+                match scope with
+                | Some choice -> $"api/questions?{scopeQuery choice}"
+                | None -> "api/questions"
+            use! response = http.GetAsync(path) |> Async.AwaitTask
+            let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error (failedText body)
+            else
+                use doc = JsonDocument.Parse(body)
+                return Ok (doc.RootElement.GetProperty("entries").EnumerateArray() |> Seq.map entryOf |> Seq.toList)
+        with _ -> return Error Texts.questionsErrorLoadFailed }
+
+    let private askPayload
+        (scope: Questions.ScopeChoice)
+        (question: string)
+        (confirmSend: bool)
+        (approvedPassages: (Guid * int) list option)
+        : string =
+        let fields = Collections.Generic.Dictionary<string, obj>()
+        match scope with
+        | Questions.ScopeChoice.Library ->
+            fields["scope"] <- box "library"
+            fields["projectId"] <- null
+            fields["documentId"] <- null
+        | Questions.ScopeChoice.Project projectId ->
+            fields["scope"] <- box "project"
+            fields["projectId"] <- box $"{projectId:D}"
+            fields["documentId"] <- null
+        | Questions.ScopeChoice.Document documentId ->
+            fields["scope"] <- box "document"
+            fields["projectId"] <- null
+            fields["documentId"] <- box $"{documentId:D}"
+        fields["question"] <- box question
+        fields["confirmSend"] <- box confirmSend
+        fields["approvedPassages"] <-
+            match approvedPassages with
+            | None -> null
+            | Some passages ->
+                box [ for documentId, pageNumber in passages ->
+                        {| documentId = $"{documentId:D}"; pageNumber = pageNumber |} ]
+        JsonSerializer.Serialize fields
+
+    let ask
+        (http: HttpClient)
+        (scope: Questions.ScopeChoice)
+        (question: string)
+        (confirmSend: bool)
+        (approvedPassages: (Guid * int) list option)
+        (cancellation: Threading.CancellationToken)
+        : Async<Questions.AskOutcome> = async {
+        try
+            use! tokenResponse = http.GetAsync("api/antiforgery", cancellation) |> Async.AwaitTask
+            if not tokenResponse.IsSuccessStatusCode then
+                return Questions.AskOutcome.Failed Texts.questionsErrorTransport
+            else
+                let! tokenBody = tokenResponse.Content.ReadAsStringAsync() |> Async.AwaitTask
+                use tokenJson = JsonDocument.Parse(tokenBody)
+                use request = new HttpRequestMessage(HttpMethod.Post, "api/questions/ask")
+                request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
+                request.Content <- new StringContent(askPayload scope question confirmSend approvedPassages, Encoding.UTF8, "application/json")
+                use! response = http.SendAsync(request, cancellation) |> Async.AwaitTask
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                let status = int response.StatusCode
+                let code, _reason = problemInfo body
+                match status, code with
+                | 201, _ ->
+                    try
+                        use doc = JsonDocument.Parse(body)
+                        return Questions.AskOutcome.Answered (entryOf (doc.RootElement.GetProperty("entry")))
+                    with _ -> return Questions.AskOutcome.Failed Texts.questionsErrorTransport
+                | 200, _ ->
+                    try
+                        use doc = JsonDocument.Parse(body)
+                        return Questions.AskOutcome.NoEvidence (coverageOf (doc.RootElement.GetProperty("coverage")))
+                    with _ -> return Questions.AskOutcome.Failed Texts.questionsErrorTransport
+                | 409, Some "confirmation_required" ->
+                    try
+                        use doc = JsonDocument.Parse(body)
+                        let root = doc.RootElement
+                        let preview : Questions.ConfirmationPreview =
+                            { ProviderLabel = stringOf root "providerLabel"
+                              ServiceHost = stringOf root "serviceHost"
+                              Model = stringOf root "model"
+                              Coverage = coverageOf (root.GetProperty("coverage"))
+                              Passages =
+                                root.GetProperty("passages").EnumerateArray()
+                                |> Seq.map (fun passage ->
+                                    { DocumentId = passage.GetProperty("documentId").GetGuid()
+                                      FileName = passage.GetProperty("fileName").GetString()
+                                      PageNumber = passage.GetProperty("pageNumber").GetInt32() } : Questions.PreviewPassage)
+                                |> Seq.toList
+                              Question = question
+                              Scope = scope }
+                        return Questions.AskOutcome.NeedsConfirmation preview
+                    with _ -> return Questions.AskOutcome.Failed Texts.questionsErrorTransport
+                | 409, Some "provider_changed" -> return Questions.AskOutcome.ProviderChanged
+                | 503, Some "summary_not_configured" -> return Questions.AskOutcome.ProviderNotConfigured
+                | _ -> return Questions.AskOutcome.Failed (failedText body)
+        with
+        | :? OperationCanceledException -> return Questions.AskOutcome.Cancelled
+        | _ -> return Questions.AskOutcome.Failed Texts.questionsErrorTransport }
+
+    let deleteEntry (http: HttpClient) (entryId: Guid) : Async<Result<unit, string>> = async {
+        match! sendUnsafe http HttpMethod.Delete $"api/questions/{entryId:D}" None with
+        | Some (status, _) when status >= 200 && status < 300 -> return Ok ()
+        | Some (_, body) -> return Error (failedText body)
+        | None -> return Error Texts.questionsErrorDeleteFailed }
+
 /// The whole page: projects, shared library, summary provider setup, Google Docs, and the opened document's summary.
-type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; PendingProjectOpen: bool; Onboarding: bool option }
+type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; Questions: Questions.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; ShowQuestions: bool; PendingProjectOpen: bool; Onboarding: bool option }
 
 type Msg =
     | FinishOnboarding
     | ShowLibrary
     | ShowRetrieval
+    | ShowQuestions
     | ProjectsMsg of Message
     | LibraryMsg of Library.Message
     | SummaryMsg of Summary.Message
@@ -791,6 +1018,7 @@ type Msg =
     | StatusMsg of SummaryStatus.StatusMessage
     | RetrievalMsg of Retrieval.Message
     | NotebookMsg of Notebook.Message
+    | QuestionsMsg of Questions.Message
 
 module private Ui =
     let command http = function
@@ -859,8 +1087,9 @@ module private Ui =
         let showLibrary = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowLibrary
         let showRetrieval = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowRetrieval
         let showNotebook = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowNotebook
+        let showQuestions = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowQuestions
         let pendingProjectOpen = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.PendingProjectOpen
-        { state with Library = library; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; PendingProjectOpen = pendingProjectOpen },
+        { state with Library = library; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; PendingProjectOpen = pendingProjectOpen },
         Cmd.batch [
             effect |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none
             refresh |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none ]
@@ -955,6 +1184,40 @@ module private Ui =
             perform (fun () -> NotebookApi.deleteNote http projectId noteId) (fun result -> Notebook.Message.NoteDeleted (request, result))
         | None -> Cmd.none
 
+    /// In-flight ask cancellation sources by request number, so the pure
+    /// `CancelAsk` effect can abort exactly the HTTP request it fences.
+    let private questionsAskCancellations =
+        Collections.Generic.Dictionary<int, Threading.CancellationTokenSource>()
+
+    let private questionsAskLock = obj()
+
+    let questionsCommand (http: HttpClient) (effect: Questions.Effect option) : Cmd<Msg> =
+        let perform work toResult =
+            Cmd.OfAsync.perform work () (toResult >> QuestionsMsg)
+        match effect with
+        | Some (Questions.Effect.LoadHistory (request, scope)) ->
+            perform (fun () -> QuestionsApi.loadHistory http scope) (fun result -> Questions.Message.HistoryLoaded (request, result))
+        | Some (Questions.Effect.SubmitQuestion (request, scope, question, confirmSend, approvedPassages)) ->
+            Cmd.ofEffect (fun dispatch ->
+                Async.StartImmediate(async {
+                    let cancellation = new Threading.CancellationTokenSource()
+                    lock questionsAskLock (fun () -> questionsAskCancellations[request] <- cancellation)
+                    try
+                        let! outcome = QuestionsApi.ask http scope question confirmSend approvedPassages cancellation.Token
+                        dispatch (QuestionsMsg (Questions.Message.AskCompleted (request, outcome)))
+                    finally
+                        lock questionsAskLock (fun () -> questionsAskCancellations.Remove(request) |> ignore)
+                        cancellation.Dispose() }))
+        | Some (Questions.Effect.CancelAsk request) ->
+            Cmd.ofEffect (fun _ ->
+                lock questionsAskLock (fun () ->
+                    match questionsAskCancellations.TryGetValue(request) with
+                    | true, cancellation -> cancellation.Cancel()
+                    | false, _ -> ()))
+        | Some (Questions.Effect.DeleteEntry entryId) ->
+            perform (fun () -> QuestionsApi.deleteEntry http entryId) (fun result -> Questions.Message.EntryDeleted (entryId, result))
+        | None -> Cmd.none
+
     let providerCommand http (effect: SummaryProvider.Effect option) : Cmd<Msg> =
         let toMessage message = ProviderMsg message
         match effect with
@@ -998,12 +1261,20 @@ module private Ui =
             let library, _ = Library.update Library.HideOptions state.Library
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             updateLibrary http javascript (Library.DeletionMsg Library.Deletion.Load)
-                { state with ShowLibrary = true; ShowRetrieval = false; ShowNotebook = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
+                { state with ShowLibrary = true; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
         | ShowRetrieval ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             let retrieval, effect = Retrieval.update Retrieval.Message.LoadCoverage state.Retrieval
-            { state with ShowRetrieval = true; ShowLibrary = false; ShowNotebook = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Retrieval = retrieval },
+            { state with ShowRetrieval = true; ShowLibrary = false; ShowNotebook = false; ShowQuestions = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Retrieval = retrieval },
             retrievalCommand http effect
+        | ShowQuestions ->
+            let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
+            let questions, effect = Questions.update Questions.Message.Refresh state.Questions
+            { state with ShowQuestions = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Questions = questions },
+            questionsCommand http effect
+        | QuestionsMsg message ->
+            let questions, effect = Questions.update message state.Questions
+            { state with Questions = questions }, questionsCommand http effect
         | RetrievalMsg message ->
             let retrieval, effect = Retrieval.update message state.Retrieval
             { state with Retrieval = retrieval }, retrievalCommand http effect
@@ -1019,6 +1290,7 @@ module private Ui =
                 ShowNotebook = if opening then true elif closing then false else state.ShowNotebook
                 ShowLibrary = if opening then false else state.ShowLibrary
                 ShowRetrieval = if opening then false else state.ShowRetrieval
+                ShowQuestions = if opening then false else state.ShowQuestions
                 PendingProjectOpen = if opening then false else state.PendingProjectOpen
                 GoogleDocs = googleDocs },
             notebookCommand http effect
@@ -1041,7 +1313,9 @@ module private Ui =
                 if googleDocs.Project.ViewerOpen then false else state.ShowRetrieval
             let showNotebook =
                 if googleDocs.Project.ViewerOpen then false else state.ShowNotebook
-            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook },
+            let showQuestions =
+                if googleDocs.Project.ViewerOpen then false else state.ShowQuestions
+            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions },
             googleDocsCommand http navigation effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
@@ -1208,6 +1482,30 @@ module private Ui =
                 else notebook, None
             notebook, [ projectEffect; viewerEffect; refreshEffect ]
         let state = { state with Notebook = notebook }
+        // Perguntas follows the active project (fencing any in-flight ask and
+        // reloading that scope's history) and the summary-provider
+        // configuration (cancelling a stale ask/preview or clearing the
+        // unconfigured notice while preserving the question draft).
+        let questions, questionsEffects =
+            let projectCancelEffect =
+                if state.Projects.HasLoaded
+                   && state.Questions.ActiveProjectId <> state.Projects.Snapshot.Active
+                   && state.Questions.Asking then
+                    Some (Questions.Effect.CancelAsk state.Questions.AskRequest)
+                else
+                    None
+            let questions, projectEffect =
+                if state.Projects.HasLoaded && state.Questions.ActiveProjectId <> state.Projects.Snapshot.Active then
+                    Questions.update (Questions.Message.SetActiveProject state.Projects.Snapshot.Active) state.Questions
+                else
+                    state.Questions, None
+            let questions, providerEffect =
+                match msg with
+                | ProviderMsg (SummaryProvider.SavedResult (Ok _) | SummaryProvider.RemovedResult (Ok _)) ->
+                    Questions.update Questions.Message.ProviderConfigChanged questions
+                | _ -> questions, None
+            questions, [ projectCancelEffect; projectEffect; providerEffect ]
+        let state = { state with Questions = questions }
         let active = SummaryProvider.activeOf state.Provider
         let available : Summary.Available =
             { Configured = active.IsSome
@@ -1232,7 +1530,7 @@ module private Ui =
             let selectedPages = Retrieval.selectedPagesList state.Retrieval
             if summary.SelectedPages = selectedPages then summary
             else fst (Summary.update (Summary.SetSelectedPages selectedPages) summary)
-        { state with Summary = summary }, Cmd.batch [ command; yield! effects |> List.map (Some >> summaryCommand http); yield! notebookEffects |> List.map (notebookCommand http) ]
+        { state with Summary = summary }, Cmd.batch [ command; yield! effects |> List.map (Some >> summaryCommand http); yield! notebookEffects |> List.map (notebookCommand http); yield! questionsEffects |> List.map (questionsCommand http) ]
 
     let roleLabel = function
         | FocusedSource -> Texts.focusedSource
@@ -2388,9 +2686,14 @@ module private Ui =
             |> List.tryFind (fun p -> Some p.Id = model.Snapshot.Active)
             |> Option.map (fun p -> p.Name)
         let opened = state.Library.Associations |> List.tryFind (fun item -> Some item.Document.Id = state.Library.Opened)
+        let questionDocuments =
+            [ yield! state.Library.Documents
+              yield! state.Library.Associations |> List.map (fun association -> association.Document) ]
+            |> List.distinctBy (fun document -> document.Id)
         let projectLabel = projectName |> Option.defaultValue ""
         let location =
-            if state.ShowNotebook then Some Texts.notebookTitle
+            if state.ShowQuestions then Some Texts.questionsTitle
+            elif state.ShowNotebook then Some Texts.notebookTitle
             elif state.ShowRetrieval then Some Texts.retrievalTitle
             elif state.ShowLibrary then Some Texts.library
             elif state.GoogleDocs.Project.ViewerOpen then Some Texts.googleDocsManuscriptHeading
@@ -2503,6 +2806,14 @@ module private Ui =
                             on.click (fun _ -> dispatch' ShowRetrieval)
                             text Texts.retrievalNavButton
                         }
+                        button {
+                            attr.``type`` "button"
+                            "aria-label" => Texts.questionsTitle
+                            "data-testid" => "questions-open"
+                            attr.``class`` (if state.ShowQuestions then "library-navigation selected" else "library-navigation")
+                            on.click (fun _ -> dispatch' ShowQuestions)
+                            text Texts.questionsTitle
+                        }
                         NotebookView.sidebar state.Notebook (NotebookMsg >> dispatch')
                         projectForm model dispatch
                         section {
@@ -2574,10 +2885,13 @@ module private Ui =
                         cond state.ShowNotebook <| function
                             | true -> NotebookView.mainView state.Notebook (NotebookMsg >> dispatch')
                             | false -> empty ()
-                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && state.GoogleDocs.Project.ViewerOpen) <| function
+                        cond state.ShowQuestions <| function
+                            | true -> QuestionsView.mainView state.Questions questionDocuments (QuestionsMsg >> dispatch') (fun () -> dispatch' (ProviderMsg SummaryProvider.OpenPanel))
+                            | false -> empty ()
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && state.GoogleDocs.Project.ViewerOpen) <| function
                             | true -> manuscriptView state.GoogleDocs (GoogleDocsMsg >> dispatch')
                             | false -> empty ()
-                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
                             | true -> p { attr.``class`` "empty-main"; text Texts.chooseDocument }
                             | false -> empty ()
                         cond state.Library.RoleError <| function
@@ -2588,7 +2902,7 @@ module private Ui =
                                     text (FailureTexts.library failure)
                                 }
                             | None -> empty ()
-                        cond (if state.ShowRetrieval || state.ShowLibrary || state.ShowNotebook || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
+                        cond (if state.ShowRetrieval || state.ShowLibrary || state.ShowNotebook || state.ShowQuestions || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
                             | Some association ->
                                 section {
                                     let document = association.Document
@@ -2660,7 +2974,7 @@ type App() =
                 let target = UriBuilder(entryUri)
                 target.Host <- "127.0.0.1"
                 target.Path <- "/index.html"
-                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; PendingProjectOpen = false; Onboarding = None },
+                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; PendingProjectOpen = false; Onboarding = None },
                 Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo(target.Uri.ToString(), forceLoad = true, replace = true))
             else
                 let library, libraryEffect = Library.update Library.LoadLibrary Library.initial
@@ -2673,7 +2987,7 @@ type App() =
                     | None -> GoogleDocs.initial, Cmd.none
                 let googleDocs, googleEffect = GoogleDocs.update GoogleDocs.LoadConnection googleBase
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses
-                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; PendingProjectOpen = false; Onboarding = remembered },
+                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; PendingProjectOpen = false; Onboarding = remembered },
                 Cmd.batch [ stripQueryCmd
                             Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect
