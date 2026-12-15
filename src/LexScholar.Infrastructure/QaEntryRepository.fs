@@ -184,6 +184,9 @@ let deserializePayload (content: string) : QaPayload =
             [ for point in value.EnumerateArray() -> pointOf point ]
         | _ -> invalidPayload ()
 
+    if not insufficientEvidence && points.IsEmpty then
+        invalidPayload ()
+
     let coverageElement = requiredObject root "coverage"
 
     let coverage : QaCoverageSnapshot =
@@ -195,12 +198,17 @@ let deserializePayload (content: string) : QaPayload =
 
     let provenanceElement = requiredObject root "provenance"
 
+    let inspectedPassageCount = requiredNonNegativeInt provenanceElement "inspectedPassageCount"
+    let inspectedDocumentCount = requiredNonNegativeInt provenanceElement "inspectedDocumentCount"
+    if inspectedPassageCount < 1 || inspectedDocumentCount < 1 then
+        invalidPayload ()
+
     let provenance : QaProvenance =
         { ProviderLabel = requiredNonBlankString provenanceElement "providerLabel"
           ServiceHost = requiredNonBlankString provenanceElement "serviceHost"
           Model = requiredNonBlankString provenanceElement "model"
-          InspectedPassageCount = requiredNonNegativeInt provenanceElement "inspectedPassageCount"
-          InspectedDocumentCount = requiredNonNegativeInt provenanceElement "inspectedDocumentCount" }
+          InspectedPassageCount = inspectedPassageCount
+          InspectedDocumentCount = inspectedDocumentCount }
 
     { InsufficientEvidence = insufficientEvidence
       DroppedCitationsCount = requiredNonNegativeInt root "droppedCitationsCount"
@@ -217,8 +225,14 @@ let private payloadOf (entry: StoredQaEntry) : QaPayload =
 
 let private scopeFileNameOf (entry: StoredQaEntry) : string option =
     match entry.Scope with
-    | RetrievalScope.Document _ -> entry.ScopeDocumentFileName
-    | _ -> None
+    | RetrievalScope.Document _ ->
+        match entry.ScopeDocumentFileName with
+        | Some name when not (String.IsNullOrWhiteSpace name) && not (name.Contains('\u0000')) -> Some name
+        | _ -> invalidPayload ()
+    | _ ->
+        match entry.ScopeDocumentFileName with
+        | None -> None
+        | Some _ -> invalidPayload ()
 
 /// Decodes one stored row, applying the exact fail-closed codec above plus
 /// the scope-column invariants (`"library"`/`"project"`/`"document"` against
@@ -267,7 +281,7 @@ let decodeRow (row: QaEntryRow) : StoredQaEntry =
             | _ -> invalidPayload ()
         | "document" ->
             match nonEmptyId row.DocumentId with
-            | Some documentId when nonEmptyId row.ProjectId |> Option.isNone ->
+            | Some documentId when nonEmptyId row.ProjectId |> Option.isNone && scopeDocumentFileName.IsSome ->
                 RetrievalScope.Document documentId
             | _ -> invalidPayload ()
         | _ -> invalidPayload ()

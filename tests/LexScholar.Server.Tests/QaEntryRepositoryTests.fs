@@ -309,7 +309,10 @@ let ``payload deserialization fails closed on unknown versions and malformed pay
           envelope "false" "0" "[]" (validCoverage.Replace("\"totalDocuments\":1", "\"totalDocuments\":-1")) validProvenance
           envelope "false" "0" "[]" validCoverage "{\"providerLabel\":\"Local\",\"serviceHost\":\"127.0.0.1\"}"
           envelope "false" "0" "[]" validCoverage (validProvenance.Replace("\"model\":\"m\"", "\"model\":\"  \""))
-          envelope "false" "0" "[]" validCoverage (validProvenance.Replace("\"inspectedPassageCount\":1", "\"inspectedPassageCount\":-1")) ]
+          envelope "false" "0" "[]" validCoverage (validProvenance.Replace("\"inspectedPassageCount\":1", "\"inspectedPassageCount\":-1"))
+          envelope "false" "0" "[]" validCoverage validProvenance
+          envelope "false" "0" $"[{validPoint}]" validCoverage (validProvenance.Replace("\"inspectedPassageCount\":1", "\"inspectedPassageCount\":0"))
+          envelope "false" "0" $"[{validPoint}]" validCoverage (validProvenance.Replace("\"inspectedDocumentCount\":1", "\"inspectedDocumentCount\":0")) ]
 
     for payload in malformed do
         Assert.Throws<InvalidDataException>(fun () -> QaEntryRepository.deserializePayload payload |> ignore) |> ignore
@@ -343,9 +346,14 @@ let ``decoding rows fails closed on invalid scope data and malformed stored payl
     execute connection $"UPDATE QaEntries SET ScopeKind = 'library', ProjectId = '{projectId:D}' WHERE Id = '{entry.Id:D}'"
     Assert.Throws<InvalidDataException>(fun () -> QaEntryRepository.findEntry workspace.Root entry.Id |> ignore) |> ignore
 
-    // A document row without its DocumentId is inconsistent.
+    // A document row without its DocumentId or without its ScopeDocumentFileName is inconsistent.
     execute connection $"UPDATE QaEntries SET ScopeKind = 'document', ProjectId = NULL, DocumentId = NULL, ScopeDocumentFileName = 'artigo.pdf' WHERE Id = '{entry.Id:D}'"
     Assert.Throws<InvalidDataException>(fun () -> QaEntryRepository.findEntry workspace.Root entry.Id |> ignore) |> ignore
+    execute connection $"UPDATE QaEntries SET ScopeKind = 'document', ProjectId = NULL, DocumentId = '{documentId:D}', ScopeDocumentFileName = NULL WHERE Id = '{entry.Id:D}'"
+    Assert.Throws<InvalidDataException>(fun () -> QaEntryRepository.findEntry workspace.Root entry.Id |> ignore) |> ignore
+    // Inserting a non-document entry carrying a ScopeDocumentFileName fails closed instead of silently dropping it.
+    let badLibrary = { storedEntry (Guid.NewGuid()) RetrievalScope.Library now with ScopeDocumentFileName = Some "extra.pdf" }
+    Assert.Throws<InvalidDataException>(fun () -> QaEntryRepository.insertEntry workspace.Root badLibrary) |> ignore
 
     // Malformed and unknown-version payloads fail closed on read.
     execute connection $"UPDATE QaEntries SET ScopeKind = 'project', ProjectId = '{projectId:D}', DocumentId = NULL, ScopeDocumentFileName = NULL, PayloadJson = 'not json' WHERE Id = '{entry.Id:D}'"
