@@ -65,7 +65,7 @@
 
 ## Phase 5: Polish & Documentation Reconciliation
 
-- [ ] **T010** Reconcile user-facing and agent documentation (`docs/local-workspace.md`, `docs/specification-index.md`, `docs/agents/codebase.md`, `docs/product/vision-roadmap.md`, `AGENTS.md` active release branch → `release/0.9.0`), record quickstart & CI verification mapping in `specs/011-questions-and-answers/evidence/t010-docs-quickstart.md`, and tick completed tasks in `specs/011-questions-and-answers/tasks.md`. *(Depends on T009)*
+- [x] **T010** Reconcile user-facing and agent documentation (`docs/local-workspace.md`, `docs/specification-index.md`, `docs/agents/codebase.md`, `docs/product/vision-roadmap.md`, `AGENTS.md` active release branch → `release/0.9.0`), record quickstart & CI verification mapping in `specs/011-questions-and-answers/evidence/t010-docs-quickstart.md`, and tick completed tasks in `specs/011-questions-and-answers/tasks.md`. *(Depends on T009)* ([evidence](evidence/t010-docs-quickstart.md))
   - *Covers*: Constitution Principles II, IV, VI and AGENTS.md feature-completion reconciliation.
 
 ---
