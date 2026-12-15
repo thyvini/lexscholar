@@ -42,9 +42,17 @@ let private invalidScope () : IResult =
 let private invalidQuestion () : IResult =
     problem 400 "invalid_question" "The question is invalid." None
 
+let private invalidQuestionReason (reason: string) : IResult =
+    problem 400 "invalid_question" "The question is invalid." (Some reason)
+
 let private mapQaError (error: Questions.QaError) : IResult =
     match error with
-    | Questions.QaError.InvalidQuestion _ -> invalidQuestion ()
+    | Questions.QaError.InvalidQuestion QuestionValidationError.BlankQuestion ->
+        invalidQuestionReason "blank_question"
+    | Questions.QaError.InvalidQuestion QuestionValidationError.QuestionTooLong ->
+        invalidQuestionReason "question_too_long"
+    | Questions.QaError.InvalidQuestion QuestionValidationError.InvalidQuestionCharacter ->
+        invalidQuestionReason "invalid_question_character"
     | Questions.QaError.ProjectNotFound ->
         problem 404 "project_not_found" "Project not found." None
     | Questions.QaError.DocumentNotFound ->
@@ -419,18 +427,14 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
 
                             let! result = Questions.ask qaStoreForAsk askContext prepared run.Token
 
-                            if run.Token.IsCancellationRequested && not ct.IsCancellationRequested then
-                                return providerChanged ()
-                            else
-                                return
-                                    match result with
-                                    | Ok entry ->
-                                        Results.Created(
-                                            $"/api/questions/{entry.Id:D}",
-                                            {| outcome = "answered"; entry = entryDto entry |})
-                                    | Error Questions.QaError.Cancelled ->
-                                        if run.Token.IsCancellationRequested && not ct.IsCancellationRequested then
-                                            providerChanged ()
-                                        else
-                                            mapQaError Questions.QaError.Cancelled
-                                    | Error err -> mapQaError err })) |> ignore
+                            return
+                                match result with
+                                | Ok entry ->
+                                    Results.Created(
+                                        $"/api/questions/{entry.Id:D}",
+                                        {| outcome = "answered"; entry = entryDto entry |})
+                                | Error err ->
+                                    if run.Token.IsCancellationRequested && not ct.IsCancellationRequested then
+                                        providerChanged ()
+                                    else
+                                        mapQaError err })) |> ignore
