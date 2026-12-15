@@ -102,7 +102,7 @@ let ``export includes sorted notes with resolved citations in manifest and markd
     let manifestText = entryText zip "manifest.json"
     use manifest = JsonDocument.Parse(manifestText)
     let root = manifest.RootElement
-    Assert.Equal<string list>([ "associations"; "documents"; "format"; "notes"; "projects"; "version" ], fields root)
+    Assert.Equal<string list>([ "associations"; "documents"; "format"; "notes"; "projects"; "questions"; "version" ], fields root)
 
     let projects = root.GetProperty("projects").EnumerateArray() |> Seq.map (fun p -> p.GetProperty("id").GetGuid()) |> Seq.toList
     Assert.Contains(projectA, projects)

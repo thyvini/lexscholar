@@ -12,7 +12,8 @@ type Snapshot =
       Projects: ResearchProjectRow list
       Associations: ProjectDocumentRow list
       Summaries: (SummaryKey * StoredSummary) list
-      Notes: Notebook.StoredProjectNote list }
+      Notes: Notebook.StoredProjectNote list
+      Questions: StoredQaEntry list }
 
 /// The callback runs inside a deferred read transaction whose first read has
 /// already established the SQLite snapshot. The context must not escape it.
@@ -43,10 +44,25 @@ let read (db: WorkspaceDb) =
               UpdatedUtc = row.UpdatedUtc } : Notebook.StoredProjectNote)
         |> Seq.toList
 
+    // Q&A entries use the same fail-closed codec as single reads: a corrupt
+    // payload aborts the whole capture instead of silently dropping entries.
+    let questions =
+        db.Set<QaEntryRow>().AsNoTracking().ToList()
+        |> Seq.map QaEntryRepository.decodeRow
+        |> Seq.toList
+
+    let questionProjectIds =
+        questions
+        |> List.choose (fun entry ->
+            match entry.Scope with
+            | RetrievalScope.Project projectId -> Some projectId
+            | _ -> None)
+
     let projectIds =
         associations
         |> List.map (fun item -> item.ProjectId)
         |> List.append (notes |> List.map (fun note -> note.ProjectId))
+        |> List.append questionProjectIds
         |> Set.ofList
 
     { Documents = db.Set<LibraryDocumentRow>().AsNoTracking().ToList() |> Seq.toList
@@ -58,6 +74,7 @@ let read (db: WorkspaceDb) =
             let key = { Project = row.ProjectId; Document = row.DocumentId }
             key, SummaryRepository.deserialize key row.GeneratedAt row.Content)
         |> Seq.toList
-      Notes = notes }
+      Notes = notes
+      Questions = questions }
 
 let capture directory = withSnapshot directory read
