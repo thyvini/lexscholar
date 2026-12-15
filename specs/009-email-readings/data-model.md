@@ -22,6 +22,7 @@ Pure types/rules only — no I/O, no exceptions for expected failures (smart con
   - `RecurringAiConsentUtc: DateTimeOffset option`
   - `RecurringAiProviderLabel: string option`, `RecurringAiServiceHost: string option`, `RecurringAiModel: string option` (consent snapshot; all-or-none with the timestamp; `None` for loopback AI)
   - `LastFiredLocalDate: string option` (`yyyy-MM-dd` in `TimeZoneId`, or `None`)
+  - `LastSkipReason: string option` — sanitized skip reason (`"email_not_connected" | "ai_not_configured" | "consent_changed" | "no_sources"`), or `None` when the last fire succeeded or no fire has been skipped; persisted so it surfaces in the schedule UI
   - `CreatedUtc: DateTimeOffset`, `UpdatedUtc: DateTimeOffset`
 - **`EmailReadingDelivery`** (stored shape):
   - `Id: Guid`, `ProjectId: Guid`
@@ -54,6 +55,7 @@ New migration: `src/LexScholar.Infrastructure/Migrations/EmailReadings.fs`. Rows
 | `RecurringAiServiceHost` | `TEXT` | NULL | Consent snapshot |
 | `RecurringAiModel` | `TEXT` | NULL | Consent snapshot |
 | `LastFiredLocalDate` | `TEXT` | NULL | `yyyy-MM-dd` local date in `TimeZoneId`; claimed before firing (R5) |
+| `LastSkipReason` | `TEXT` | NULL | Sanitized skip reason: `"email_not_connected" \| "ai_not_configured" \| "consent_changed" \| "no_sources"`; NULL when the last fire succeeded or none skipped |
 | `CreatedUtc` | `TEXT` | NOT NULL | Round-trip UTC ISO-8601 |
 | `UpdatedUtc` | `TEXT` | NOT NULL | Round-trip UTC ISO-8601 |
 
@@ -114,12 +116,12 @@ Mode `0600` (`UnixFileMode.UserRead ||| UserWrite`), atomic temp+fsync+`File.Mov
 2. **ClientConfigured** → `POST /api/email/connect` → in-memory `PendingAuth` (`state`, PKCE verifier, `redirectUri` from `context.Connection.LocalPort`, 10-min TTL) → 302 to Google consent (`gmail.send` only).
 3. **PendingAuth** → `GET /api/email/callback`: `error=access_denied` → consume, 302 `/?email=denied`, save nothing; valid `code`+`state` → exchange, verify `gmail.send` scope + refresh token present → save tokens → **Connected**, 302 `/?email=connected`; invalid/expired state or exchange failure → consume/ignore, 302 `/?email=failed`.
 4. **Connected** → send: if `expiresAtUtc <= now + 5 min`, silently refresh *before* submission; `invalid_grant` on refresh clears `tokens` (keeps client+recipient) → `401 email_auth_expired`, no submission attempted.
-5. **Any state** → `DELETE /api/email/connection`: cancel in-flight sends, best-effort revoke refresh token, **delete `email-reading-auth.json`**, disable **all** schedules (`Enabled := 0`, consent snapshots cleared, `LastFiredLocalDate` retained) → **Unconfigured**. Delivery metadata rows are retained (inspectable/deletable per project); nothing is exported.
+5. **Any state** → `DELETE /api/email/connection`: cancel in-flight sends, best-effort revoke refresh token, **delete `email-reading-auth.json`**, disable **all** schedules (`Enabled := 0`, consent snapshots cleared, `LastFiredLocalDate` retained) → **Unconfigured**, responding `200 { revocationConfirmed: boolean, disabledSchedules: integer }` (mirroring F007 `DELETE /api/google/connection`; when `revocationConfirmed = false` the UI shows manual-revocation guidance). Delivery metadata rows are retained (inspectable/deletable per project); nothing is exported.
 
 ### Schedule lifecycle (per project)
 
-1. **No row** → `PUT .../schedule` (enabled) → validate time/zone; cloud AI + no `confirmRecurringAi` → `409 confirmation_required` (nothing persisted); with consent (cloud) or loopback → upsert row with snapshot (cloud) / null snapshot (loopback), `LastFiredLocalDate = null`. **Existing enabled row** → `PUT` keeping `enabled: true` retains the consent snapshot iff label/host/model still match the current provider (no re-confirmation on time/zone-only edits); a mismatched snapshot requires fresh `confirmRecurringAi`. `enabled: false` never requires a provider or consent and clears the snapshot.
-2. **Enabled** → scheduler tick where local date ≠ `LastFiredLocalDate` and local time ≥ `TimeOfDay` (today only) → claim date → fire (research R5) → at most one delivery per local date.
+1. **No row** → `PUT .../schedule` (enabled) → validate time/zone; `409 email_not_connected` applies only when `enabled: true` (disabling/editing while disconnected is allowed); cloud AI + no `confirmRecurringAi` → `409 confirmation_required` (nothing persisted); with consent (cloud) or loopback → upsert row with snapshot (cloud) / null snapshot (loopback), `LastFiredLocalDate = null`. **Existing enabled row** → `PUT` keeping `enabled: true` retains the consent snapshot iff label/host/model still match the current provider (no re-confirmation on time/zone-only edits); a mismatched snapshot requires fresh `confirmRecurringAi`. `enabled: false` never requires a provider or consent and clears the snapshot.
+2. **Enabled** → scheduler tick where local date ≠ `LastFiredLocalDate` and local time ≥ `TimeOfDay` (today only) → claim date → fire (research R5) → at most one delivery per local date; a skipped fire persists its sanitized reason in `LastSkipReason` (surfaced in the UI), and a successful fire clears it to null.
 3. **Enabled** → `PUT .../schedule` with `enabled=false` → row kept, `Enabled := 0`, consent snapshot cleared. `DELETE .../schedule` → row deleted (idempotent 204).
 4. **Project removed** → FK cascade deletes schedule + deliveries.
 

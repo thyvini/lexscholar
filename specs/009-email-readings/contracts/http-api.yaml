@@ -38,10 +38,28 @@ paths:
         programmatic revocation can remove all OAuth scopes granted to the same Google
         Cloud project. Local credentials are deleted even if remote revocation cannot
         be confirmed. Delivery-history metadata rows are retained (deletable per project);
-        schedules are disabled, not deleted.
+        schedules are disabled, not deleted. Mirrors F007 `DELETE /api/google/connection`:
+        when `revocationConfirmed` is `false`, the UI must show manual-revocation
+        guidance (check Google account permissions) even though local credentials are gone.
       responses:
-        '204':
+        '200':
           description: Disconnected (local credentials deleted)
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revocationConfirmed, disabledSchedules]
+                properties:
+                  revocationConfirmed:
+                    type: boolean
+                    description: True when remote revocation was acknowledged or no token existed to revoke; false when a token existed but Google did not acknowledge revocation (local credentials are still deleted — show manual-revocation guidance)
+                  disabledSchedules:
+                    type: integer
+                    minimum: 0
+                    description: Number of schedules disabled by this disconnect
         '401':
           description: Missing/invalid antiforgery token or Origin (`antiforgery_failed`)
 
@@ -261,7 +279,9 @@ paths:
         snapshot); an edit that keeps `enabled: true` with an existing snapshot still
         matching the current provider retains that consent without re-confirmation;
         loopback AI skips it. `summary_not_configured` (503) applies only when enabling.
-        Runs only while the host is running; missed
+        `409 email_not_connected` applies ONLY when `enabled: true` — disabling or
+        editing a schedule while Gmail is disconnected is allowed and never requires a
+        connection. Runs only while the host is running; missed
         days are skipped with zero backlog. Editing never creates a backlog.
       parameters:
         - name: projectId
@@ -306,8 +326,9 @@ paths:
           description: Project not found (`project_not_found`)
         '409':
           description: >
-            `confirmation_required` (cloud recurring-AI preview) or `email_not_connected`;
-            unknown timezone is `invalid_schedule` (400)
+            `confirmation_required` (cloud recurring-AI preview, only when enabling) or
+            `email_not_connected` (ONLY when `enabled: true`; disabling/editing while
+            disconnected is allowed); unknown timezone is `invalid_schedule` (400)
           content:
             application/problem+json:
               schema:
@@ -414,6 +435,10 @@ components:
           type: [string, "null"]
           format: date
           description: Local date (in timezoneId) of the most recent claimed fire; past missed days are never backfilled
+        lastSkipReason:
+          type: [string, "null"]
+          enum: ["email_not_connected", "ai_not_configured", "consent_changed", "no_sources", null]
+          description: Sanitized reason for the most recent skipped scheduled fire; null when the last fire succeeded or no fire has been skipped
 
     EmailReadingDelivery:
       type: object
@@ -457,7 +482,7 @@ components:
       properties:
         code:
           type: string
-          enum: [confirmation_required, email_not_connected, email_client_not_configured, email_auth_expired, provider_changed, no_sources, invalid_email_client, invalid_schedule, gmail_rejected, ai_unusable_response, summary_not_configured, project_not_found, payload_too_large, rate_limited]
+          enum: [confirmation_required, email_not_connected, email_client_not_configured, email_auth_expired, provider_changed, no_sources, invalid_email_client, invalid_email_reading_request, invalid_schedule, gmail_rejected, ai_unusable_response, summary_not_configured, project_not_found, payload_too_large, rate_limited, antiforgery_failed]
         title: { type: string }
         status: { type: integer }
         providerLabel:
