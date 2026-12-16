@@ -249,7 +249,11 @@ paths:
         '502':
           description: Certain Gmail rejection after submission (`gmail_rejected`, a `failed` delivery is recorded) or unusable AI response (`ai_unusable_response`, no delivery recorded)
         '503':
-          description: AI provider not configured (`summary_not_configured`, no delivery recorded)
+          description: >
+            AI provider not configured (`summary_not_configured`, no delivery recorded)
+            or Gmail authorization could not be refreshed before submission
+            (`gmail_unavailable`, nothing sent and no delivery recorded; never
+            `gmail_rejected`, which means Gmail definitely rejected after submission)
 
   /api/projects/{projectId}/email-reading/schedule:
     get:
@@ -482,7 +486,7 @@ components:
       properties:
         code:
           type: string
-          enum: [confirmation_required, email_not_connected, email_client_not_configured, email_auth_expired, provider_changed, no_sources, invalid_email_client, invalid_email_reading_request, invalid_schedule, gmail_rejected, ai_unusable_response, summary_not_configured, project_not_found, payload_too_large, rate_limited, antiforgery_failed]
+          enum: [confirmation_required, email_not_connected, email_client_not_configured, email_auth_expired, provider_changed, no_sources, invalid_email_client, invalid_email_reading_request, invalid_schedule, gmail_rejected, gmail_unavailable, ai_unusable_response, summary_not_configured, project_not_found, payload_too_large, rate_limited, antiforgery_failed]
         title: { type: string }
         status: { type: integer }
         providerLabel:
