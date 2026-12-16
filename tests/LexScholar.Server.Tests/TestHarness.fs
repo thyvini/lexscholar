@@ -50,7 +50,7 @@ type TestHarness private (workspace: TemporaryWorkspace, ownsWorkspace: bool, ap
     member _.App = app
     member _.Client = client
 
-    static member Start(?settings: (string * string) list, ?serveClient: bool, ?configure: WebApplication -> unit, ?configureBuilder: WebApplicationBuilder -> unit, ?environment: string, ?workspace: TemporaryWorkspace, ?summaryHandler: HttpMessageHandler, ?googleHandler: HttpMessageHandler, ?emailHandler: HttpMessageHandler, ?summaryExtraction: SummaryEndpoints.PageExtraction, ?indexExtraction: RetrievalEndpoints.IndexExtraction, ?deletionRecovery: LexScholar.Infrastructure.LibraryDeletionRecovery.StartupForTests) =
+    static member Start(?settings: (string * string) list, ?serveClient: bool, ?configure: WebApplication -> unit, ?configureBuilder: WebApplicationBuilder -> unit, ?environment: string, ?workspace: TemporaryWorkspace, ?summaryHandler: HttpMessageHandler, ?googleHandler: HttpMessageHandler, ?emailHandler: HttpMessageHandler, ?summaryExtraction: SummaryEndpoints.PageExtraction, ?indexExtraction: RetrievalEndpoints.IndexExtraction, ?deletionRecovery: LexScholar.Infrastructure.LibraryDeletionRecovery.StartupForTests, ?emailClock: EmailReadingScheduler.EmailClock, ?emailSchedulerOptions: EmailReadingScheduler.EmailReadingSchedulerOptions) =
         let ownsWorkspace = Option.isNone workspace
         let workspace = match workspace with Some shared -> shared | None -> TemporaryWorkspace.Create()
         let mutable app: WebApplication option = None
@@ -61,6 +61,8 @@ type TestHarness private (workspace: TemporaryWorkspace, ownsWorkspace: bool, ap
             summaryHandler |> Option.iter (fun handler -> builder.Services.AddSingleton<HttpMessageHandler>(handler) |> ignore)
             googleHandler |> Option.iter (fun handler -> builder.Services.AddSingleton<GoogleDocsEndpoints.GoogleHttpHandler>(GoogleDocsEndpoints.GoogleHttpHandler(handler)) |> ignore)
             emailHandler |> Option.iter (fun handler -> builder.Services.AddSingleton<EmailReadingEndpoints.EmailHttpHandler>(EmailReadingEndpoints.EmailHttpHandler(handler)) |> ignore)
+            emailClock |> Option.iter (fun clock -> builder.Services.AddSingleton<EmailReadingScheduler.EmailClock>(clock) |> ignore)
+            emailSchedulerOptions |> Option.iter (fun options -> builder.Services.AddSingleton<EmailReadingScheduler.EmailReadingSchedulerOptions>(options) |> ignore)
             summaryExtraction |> Option.iter (fun extraction -> builder.Services.AddSingleton<SummaryEndpoints.PageExtraction>(extraction) |> ignore)
             indexExtraction |> Option.iter (fun extraction -> builder.Services.AddSingleton<RetrievalEndpoints.IndexExtraction>(extraction) |> ignore)
             environment |> Option.iter (fun name -> builder.Environment.EnvironmentName <- name)
@@ -134,6 +136,18 @@ module SummaryJobsAccess =
               ApiKey = None
               Confirmed = false }
         LexScholar.Infrastructure.SummaryProviderStore.save root config
+
+/// Reaches the host's daily email-reading scheduler from tests without polling:
+/// trigger one tick at the injected clock, then await idle deterministically.
+module EmailSchedulerAccess =
+    let scheduler (app: WebApplication) : EmailReadingScheduler.EmailReadingScheduler =
+        (app :> IApplicationBuilder).Properties["LexScholar.EmailReadingScheduler"] :?> EmailReadingScheduler.EmailReadingScheduler
+
+    let triggerTickAsync (app: WebApplication) : System.Threading.Tasks.Task<unit> =
+        (scheduler app).TriggerTickAsync()
+
+    let waitForIdleAsync (app: WebApplication) : System.Threading.Tasks.Task<unit> =
+        (scheduler app).WaitForIdleAsync()
 
 /// Reaches the host's local retrieval background indexer from tests without polling.
 module RetrievalIndexerAccess =

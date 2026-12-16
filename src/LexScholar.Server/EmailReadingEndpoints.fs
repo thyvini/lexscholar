@@ -238,33 +238,75 @@ let private parseScheduleInput (bytes: byte array) : Result<ER.ScheduleUpsertInp
 
 // --- HTTP client composition --------------------------------------------------
 
-let private createEmailHttpClient (context: HttpContext) (createReal: unit -> HttpMessageHandler) =
-    let injected = context.RequestServices.GetService<EmailHttpHandler>()
+let createEmailHttpClientFor (services: IServiceProvider) (createReal: unit -> HttpMessageHandler) =
+    let injected = services.GetService<EmailHttpHandler>()
     if isNull (box injected) then new HttpClient(createReal (), true)
     else new HttpClient(injected.Handler, false)
 
-let private emailOAuthFor (context: HttpContext) (clock: unit -> DateTimeOffset) : EA.EmailOAuthClient =
+let emailOAuthForServices (services: IServiceProvider) (clock: unit -> DateTimeOffset) : EA.EmailOAuthClient =
     { Exchange = fun cfg code verifier redirectUri ct -> task {
-        use http = createEmailHttpClient context EmailOAuthClient.createHandler
+        use http = createEmailHttpClientFor services EmailOAuthClient.createHandler
         return! EmailOAuthClient.exchange http clock cfg code verifier redirectUri ct }
       Refresh = fun cfg refreshToken ct -> task {
-        use http = createEmailHttpClient context EmailOAuthClient.createHandler
+        use http = createEmailHttpClientFor services EmailOAuthClient.createHandler
         return! EmailOAuthClient.refresh http clock cfg refreshToken ct }
       Revoke = fun token ct -> task {
-        use http = createEmailHttpClient context EmailOAuthClient.createHandler
+        use http = createEmailHttpClientFor services EmailOAuthClient.createHandler
         return! EmailOAuthClient.revoke http token ct } }
+
+let private emailOAuthFor (context: HttpContext) (clock: unit -> DateTimeOffset) : EA.EmailOAuthClient =
+    emailOAuthForServices context.RequestServices clock
 
 let private serviceClient (injected: HttpMessageHandler) (createReal: unit -> HttpMessageHandler) =
     match injected with
     | null -> new HttpClient(createReal (), true)
     | handler -> new HttpClient(handler, false)
 
-// --- Mapping ------------------------------------------------------------------
+/// The send vault over the 0600 credential store at `directory`.
+let vaultFor (directory: string) (clock: unit -> DateTimeOffset) : EA.Vault =
+    EA.Vault(EmailReadingAuthStore.storeFor directory, clock)
 
-let map (app: WebApplication) (directory: string) (coordination: LibraryCoordination) (summaryVault: SummaryProviderAccess.Vault) =
-    let clock () = DateTimeOffset.UtcNow
-    let emailVault = EA.Vault(EmailReadingAuthStore.storeFor directory, clock)
+/// Composes the full send context (vaults, AI completion, single Gmail
+/// submission) from a service provider — shared verbatim by the HTTP
+/// endpoints (per-request services) and the hosted scheduler (app services),
+/// so a scheduled send uses exactly the manual-send wiring (T009).
+let sendContextFor
+    (services: IServiceProvider)
+    (emailVault: EA.Vault)
+    (summaryVault: SummaryProviderAccess.Vault)
+    (clock: unit -> DateTimeOffset)
+    : ER.SendContext =
+    let logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadings")
+    let summaryInjected = services.GetService<HttpMessageHandler>()
 
+    { EmailVault = emailVault
+      EmailOAuth = emailOAuthForServices services clock
+      SummaryVault = summaryVault
+      Complete = fun config messages ct -> task {
+          use client = serviceClient summaryInjected (fun () -> ChatCompletions.createHandler config.Endpoint)
+          let settings: ChatCompletions.Settings =
+              { Endpoint = config.Endpoint
+                Model = config.Model
+                ApiKey = config.ApiKey
+                Temperature = None
+                MaxOutputTokens = None }
+          return! ChatCompletions.complete logger client settings messages ct }
+      SendGmail = fun accessToken raw ct -> task {
+          use http = createEmailHttpClientFor services GmailSendClient.createHandler
+          let! outcome = GmailSendClient.send http accessToken raw ct
+          return
+              match outcome with
+              | GmailSendClient.GmailSendOutcome.Sent messageId -> ER.GmailSubmitOutcome.Accepted (Some messageId)
+              | GmailSendClient.GmailSendOutcome.DefiniteFailure code -> ER.GmailSubmitOutcome.CertainRejection code
+              | GmailSendClient.GmailSendOutcome.Uncertain -> ER.GmailSubmitOutcome.Ambiguous
+              | GmailSendClient.GmailSendOutcome.CancelledBeforeSend -> ER.GmailSubmitOutcome.CancelledBeforeSend }
+      NewId = fun () -> Guid.NewGuid()
+      Now = clock
+      NewBoundary = fun () -> "LexScholar-" + Guid.NewGuid().ToString("N") }
+
+/// The `SendStore` bound directly to the repositories at `directory` —
+/// shared verbatim by the HTTP endpoints and the hosted scheduler (T009).
+let storeFor (directory: string) (coordination: LibraryCoordination) : ER.SendStore =
     let projectName (projectId: Guid) : string option =
         use db = WorkspaceDb.create directory
         let row = db.Set<ResearchProjectRow>().Find(projectId)
@@ -346,57 +388,42 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
             let fallback = collectFallback unsummarized [] saved.Length savedChars
             saved @ fallback
 
-    let store : ER.SendStore =
-        { ProjectExists = EmailReadingRepository.projectExists directory
-          ProjectName = projectName
-          ProjectDocuments =
-            fun projectId ->
-                match LibraryRepository.listForProject directory projectId with
-                | Ok associations -> associations |> List.map (fun (item, _) -> item.DocumentId) |> Set.ofList
-                | Error _ -> Set.empty
-          IsPendingDeletion = LibraryDeletionRepository.isPending directory
-          LoadReadingSources = loadSources
-          FindSchedule = EmailReadingRepository.findSchedule directory
-          UpsertSchedule = EmailReadingRepository.upsertSchedule coordination directory
-          DeleteSchedule = EmailReadingRepository.deleteSchedule coordination directory
-          TryClaimScheduleDate = EmailReadingRepository.tryClaimScheduleDate coordination directory
-          SetLastSkipReason = EmailReadingRepository.setLastSkipReason coordination directory
-          ListEnabledSchedules = fun () -> EmailReadingRepository.listEnabledSchedules directory
-          DisableAllSchedules = EmailReadingRepository.disableAllSchedules coordination directory
-          SaveDelivery = EmailReadingRepository.insertDelivery coordination directory
-          ListDeliveries = EmailReadingRepository.listDeliveries directory
-          DeleteDelivery = EmailReadingRepository.deleteDelivery coordination directory }
+    { ProjectExists = EmailReadingRepository.projectExists directory
+      ProjectName = projectName
+      ProjectDocuments =
+        fun projectId ->
+            match LibraryRepository.listForProject directory projectId with
+            | Ok associations -> associations |> List.map (fun (item, _) -> item.DocumentId) |> Set.ofList
+            | Error _ -> Set.empty
+      IsPendingDeletion = LibraryDeletionRepository.isPending directory
+      LoadReadingSources = loadSources
+      FindSchedule = EmailReadingRepository.findSchedule directory
+      UpsertSchedule = EmailReadingRepository.upsertSchedule coordination directory
+      DeleteSchedule = EmailReadingRepository.deleteSchedule coordination directory
+      TryClaimScheduleDate = EmailReadingRepository.tryClaimScheduleDate coordination directory
+      SetLastSkipReason = EmailReadingRepository.setLastSkipReason coordination directory
+      ListEnabledSchedules = fun () -> EmailReadingRepository.listEnabledSchedules directory
+      DisableAllSchedules = EmailReadingRepository.disableAllSchedules coordination directory
+      SaveDelivery = EmailReadingRepository.insertDelivery coordination directory
+      ListDeliveries = EmailReadingRepository.listDeliveries directory
+      DeleteDelivery = EmailReadingRepository.deleteDelivery coordination directory }
 
+// --- Mapping ------------------------------------------------------------------
+
+/// Maps the email routes over a pre-composed vault/store/clock, so the host
+/// composition root can share those exact instances with the scheduler.
+let mapWithServices
+    (app: WebApplication)
+    (summaryVault: SummaryProviderAccess.Vault)
+    (emailVault: EA.Vault)
+    (store: ER.SendStore)
+    (clock: unit -> DateTimeOffset)
+    =
     let callbackRedirectUri (context: HttpContext) =
         $"http://127.0.0.1:{context.Connection.LocalPort}/api/email/callback"
 
     let makeSendContext (context: HttpContext) : ER.SendContext =
-        let logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadings")
-        let summaryInjected = context.RequestServices.GetService<HttpMessageHandler>()
-        { EmailVault = emailVault
-          EmailOAuth = emailOAuthFor context clock
-          SummaryVault = summaryVault
-          Complete = fun config messages ct -> task {
-              use client = serviceClient summaryInjected (fun () -> ChatCompletions.createHandler config.Endpoint)
-              let settings: ChatCompletions.Settings =
-                  { Endpoint = config.Endpoint
-                    Model = config.Model
-                    ApiKey = config.ApiKey
-                    Temperature = None
-                    MaxOutputTokens = None }
-              return! ChatCompletions.complete logger client settings messages ct }
-          SendGmail = fun accessToken raw ct -> task {
-              use http = createEmailHttpClient context GmailSendClient.createHandler
-              let! outcome = GmailSendClient.send http accessToken raw ct
-              return
-                  match outcome with
-                  | GmailSendClient.GmailSendOutcome.Sent messageId -> ER.GmailSubmitOutcome.Accepted (Some messageId)
-                  | GmailSendClient.GmailSendOutcome.DefiniteFailure code -> ER.GmailSubmitOutcome.CertainRejection code
-                  | GmailSendClient.GmailSendOutcome.Uncertain -> ER.GmailSubmitOutcome.Ambiguous
-                  | GmailSendClient.GmailSendOutcome.CancelledBeforeSend -> ER.GmailSubmitOutcome.CancelledBeforeSend }
-          NewId = fun () -> Guid.NewGuid()
-          Now = clock
-          NewBoundary = fun () -> "LexScholar-" + Guid.NewGuid().ToString("N") }
+        sendContextFor context.RequestServices emailVault summaryVault clock
 
     // GET /api/email/connection
     app.MapGet("/api/email/connection", Func<HttpContext, Task<IResult>>(fun context -> task {
@@ -516,3 +543,12 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
         | Ok () -> Results.NoContent()
         | Error err -> mapEmailError context false err
     app.MapDelete("/api/projects/{projectId:guid}/email-reading/deliveries/{deliveryId:guid}", Func<Guid, Guid, HttpContext, IResult>(fun projectId deliveryId context -> deleteDelivery projectId deliveryId context)) |> ignore
+/// Maps the email routes with production wiring (real clock, fresh vault/store).
+let map (app: WebApplication) (directory: string) (coordination: LibraryCoordination) (summaryVault: SummaryProviderAccess.Vault) =
+    let clock () = DateTimeOffset.UtcNow
+    mapWithServices
+        app
+        summaryVault
+        (vaultFor directory clock)
+        (storeFor directory coordination)
+        clock
