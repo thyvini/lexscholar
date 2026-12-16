@@ -30,6 +30,14 @@ let private noticeNode (model: EmailReadings.Model) (dispatch: EmailReadings.Mes
                 "role" => (if isError then "alert" else "status")
                 p { text (FailureTexts.emailConnectionNotice notice) }
                 cond notice <| function
+                    | EmailReadings.ConnectionNotice.Disconnected(_, disabledSchedules) ->
+                        p {
+                            attr.``class`` "email-readings-hint"
+                            "data-testid" => "email-readings-disconnected-schedules"
+                            text (Texts.emailReadingDisconnectedSchedulesDisabled disabledSchedules)
+                        }
+                    | _ -> empty ()
+                cond notice <| function
                     | EmailReadings.ConnectionNotice.Disconnected(false, _) ->
                         p {
                             a {
@@ -62,6 +70,14 @@ let banner (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit
                 "data-testid" => "email-readings-notice"
                 "role" => "status"
                 p { text (FailureTexts.emailConnectionNotice notice) }
+                cond notice <| function
+                    | EmailReadings.ConnectionNotice.Disconnected(_, disabledSchedules) ->
+                        p {
+                            attr.``class`` "email-readings-hint"
+                            "data-testid" => "email-readings-disconnected-schedules"
+                            text (Texts.emailReadingDisconnectedSchedulesDisabled disabledSchedules)
+                        }
+                    | _ -> empty ()
                 cond notice <| function
                     | EmailReadings.ConnectionNotice.Disconnected(false, _) ->
                         p {
@@ -397,6 +413,39 @@ let private sendSection (model: EmailReadings.Model) (dispatch: EmailReadings.Me
         sendOutcome model dispatch
     }
 
+/// The next local fire of an enabled daily schedule, as wall-clock text in
+/// the schedule's own timezone: today at `HH:MM` when that instant is still
+/// ahead today and the schedule has not already fired today, otherwise
+/// tomorrow at `HH:MM`. Unknown zones (or a DST-invalid wall time) fall back
+/// to the stored `HH:MM` plus timezone instead of failing the render; the
+/// server scheduler remains the authority on the actual fire.
+let private nextFireText (schedule: EmailReadings.ScheduleState) : string option =
+    match schedule.Enabled, schedule.TimeOfDay, schedule.TimezoneId with
+    | true, Some timeOfDay, Some timezoneId ->
+        let fallback = $"{timeOfDay} ({timezoneId})"
+        let parsed =
+            match timeOfDay.Split(':') with
+            | [| hours; minutes |] ->
+                match Int32.TryParse hours, Int32.TryParse minutes with
+                | (true, h), (true, m) when h >= 0 && h <= 23 && m >= 0 && m <= 59 -> Some(h, m)
+                | _ -> None
+            | _ -> None
+        match parsed with
+        | None -> Some fallback
+        | Some (hours, minutes) ->
+            try
+                let zone = TimeZoneInfo.FindSystemTimeZoneById(timezoneId)
+                let localNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone)
+                let today = localNow.Date.AddHours(float hours).AddMinutes(float minutes)
+                let todayText = today.ToString("yyyy-MM-dd", Globalization.CultureInfo.InvariantCulture)
+                let candidate =
+                    if today > localNow && schedule.LastFiredLocalDate <> Some todayText then today
+                    else today.AddDays(1.0)
+                let formatted = candidate.ToString("dd/MM/yyyy HH:mm", Globalization.CultureInfo.InvariantCulture)
+                Some $"{formatted} ({timezoneId})"
+            with _ -> Some fallback
+    | _ -> None
+
 let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit) : Node =
     section {
         attr.``class`` "email-readings-schedule"
@@ -423,6 +472,14 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
                                         text $"{Texts.emailReadingScheduleEnabled}: {timeOfDay}"
                                     }
                         | false -> empty ()
+                    cond (nextFireText schedule) <| function
+                        | None -> empty ()
+                        | Some whenText ->
+                            p {
+                                attr.``class`` "email-readings-hint"
+                                "data-testid" => "email-readings-schedule-next-fire"
+                                text (Texts.emailReadingScheduleNextFire whenText)
+                            }
                     cond schedule.LastFiredLocalDate <| function
                         | None -> empty ()
                         | Some date ->
