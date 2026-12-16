@@ -22,6 +22,7 @@
     <Compile Include="Notebook.fs" />
     <Compile Include="Questions.fs" />
     <Compile Include="EmailReadingAccess.fs" />
+    <Compile Include="EmailReadings.fs" />
     <ProjectReference Include="../LexScholar.Domain/LexScholar.Domain.fsproj" />
   </ItemGroup>
 </Project>
