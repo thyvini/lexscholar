@@ -206,6 +206,7 @@ let emailCode (code: string) : string =
     | "invalid_email_reading_request" -> Texts.emailReadingErrorInvalidRequest
     | "invalid_schedule" -> Texts.emailReadingErrorInvalidSchedule
     | "gmail_rejected" -> Texts.emailReadingErrorGmailRejected
+    | "gmail_unavailable" -> Texts.emailReadingErrorGmailUnavailable
     | "ai_unusable_response" -> Texts.emailReadingErrorAiUnusable
     | "summary_not_configured" -> Texts.emailReadingErrorProviderNotConfigured
     | "project_not_found" -> Texts.missingProject

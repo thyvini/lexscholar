@@ -1002,14 +1002,266 @@ module QuestionsApi =
         | Some (_, body) -> return Error (failedText body)
         | None -> return Error Texts.questionsErrorDeleteFailed }
 
+/// HTTP client for the email-readings endpoints (F009 US1/US2): Gmail
+/// send-only connection/client/connect/disconnect, per-project send-now
+/// (with the cloud-confirmation preview handshake and exactly one submission),
+/// schedule CRUD, and delivery history, with antiforgery tokens on unsafe
+/// requests. Every outcome is translated to the pure `EmailReadings` cases and
+/// failures map through `FailureTexts.emailCode` — no response details leak.
+/// The connect call asks for `Accept: application/json` so the server answers
+/// `{ authorizationUrl }` (like F007) instead of its default cross-origin 302,
+/// which a fetch caller cannot read.
+module EmailReadingsApi =
+    let private optionalString (element: JsonElement) (name: string) =
+        let mutable value = Unchecked.defaultof<JsonElement>
+        if element.TryGetProperty(name, &value) && value.ValueKind = JsonValueKind.String then Some (value.GetString())
+        else None
+
+    let private stringOf (element: JsonElement) (name: string) : string =
+        optionalString element name |> Option.defaultValue ""
+
+    let private instantOptionOf (element: JsonElement) (name: string) : DateTimeOffset option =
+        optionalString element name
+        |> Option.bind (fun value ->
+            match DateTimeOffset.TryParse(value, Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.RoundtripKind) with
+            | true, instant -> Some instant
+            | false, _ -> None)
+
+    let private problemCode (body: string) : string =
+        try
+            use doc = JsonDocument.Parse(body)
+            optionalString doc.RootElement "code" |> Option.defaultValue ""
+        with _ -> ""
+
+    let private failedText (body: string) : string =
+        FailureTexts.emailCode (problemCode body)
+
+    let private parseConnection (body: string) : EmailReadings.ConnectionStatus =
+        use doc = JsonDocument.Parse(body)
+        let root = doc.RootElement
+        { ClientConfigured = root.GetProperty("clientConfigured").GetBoolean()
+          ClientId = optionalString root "clientId"
+          Connected = root.GetProperty("connected").GetBoolean()
+          RecipientMasked = optionalString root "recipientMasked" }
+
+    let private deliveryOf (element: JsonElement) : EmailReadings.SendDelivery =
+        let status =
+            match optionalString element "status" with
+            | Some "uncertain" -> DeliveryStatus.Uncertain
+            | Some "failed" -> DeliveryStatus.Failed
+            | _ -> DeliveryStatus.Accepted
+        let trigger =
+            match optionalString element "trigger" with
+            | Some "scheduled" -> DeliveryTrigger.Scheduled
+            | _ -> DeliveryTrigger.Manual
+        { Id = element.GetProperty("id").GetGuid()
+          ProjectId = element.GetProperty("projectId").GetGuid()
+          Status = status
+          Trigger = trigger
+          AttemptedUtc =
+            instantOptionOf element "attemptedUtc" |> Option.defaultValue DateTimeOffset.MinValue
+          RecipientMasked = stringOf element "recipientMasked"
+          SourceDocumentCount = element.GetProperty("sourceDocumentCount").GetInt32()
+          ProviderLabel = optionalString element "providerLabel"
+          ServiceHost = optionalString element "serviceHost"
+          Model = optionalString element "model"
+          GmailMessageId = optionalString element "gmailMessageId"
+          ErrorCode = optionalString element "errorCode" }
+
+    let private scheduleOf (element: JsonElement) : EmailReadings.ScheduleState =
+        { ProjectId = element.GetProperty("projectId").GetGuid()
+          Enabled = element.GetProperty("enabled").GetBoolean()
+          TimeOfDay = optionalString element "timeOfDay"
+          TimezoneId = optionalString element "timezoneId"
+          RecurringAiConsentUtc = instantOptionOf element "recurringAiConsentUtc"
+          RecurringAiProviderLabel = optionalString element "recurringAiProviderLabel"
+          RecurringAiServiceHost = optionalString element "recurringAiServiceHost"
+          RecurringAiModel = optionalString element "recurringAiModel"
+          LastFiredLocalDate = optionalString element "lastFiredLocalDate"
+          LastSkipReason =
+            optionalString element "lastSkipReason" |> Option.bind ScheduleSkipReason.tryParse }
+
+    let private sendUnsafe (http: HttpClient) (method: HttpMethod) (path: string) (content: HttpContent option) = async {
+        try
+            use! tokenResponse = http.GetAsync("api/antiforgery") |> Async.AwaitTask
+            if not tokenResponse.IsSuccessStatusCode then return None
+            else
+                let! tokenBody = tokenResponse.Content.ReadAsStringAsync() |> Async.AwaitTask
+                use tokenJson = JsonDocument.Parse(tokenBody)
+                use request = new HttpRequestMessage(method, path)
+                request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
+                content |> Option.iter (fun body -> request.Content <- body)
+                use! response = http.SendAsync(request) |> Async.AwaitTask
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                return Some (int response.StatusCode, body)
+        with _ -> return None }
+
+    let fetchConnection (http: HttpClient) : Async<Result<EmailReadings.ConnectionStatus, string>> = async {
+        try
+            use! response = http.GetAsync("api/email/connection") |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error Texts.emailReadingErrorLoadFailed
+            else
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                return Ok (parseConnection body)
+        with _ -> return Error Texts.emailReadingErrorLoadFailed }
+
+    let saveClient (http: HttpClient) (req: EmailReadings.ClientSaveRequest) : Async<Result<EmailReadings.ConnectionStatus, EmailReadings.ClientProblem>> = async {
+        let fields = Collections.Generic.Dictionary<string, obj>()
+        fields["clientId"] <- box req.ClientId
+        req.ClientSecret |> Option.iter (fun secret -> fields["clientSecret"] <- box secret)
+        fields["recipientEmail"] <- box req.RecipientEmail
+        use content = new StringContent(JsonSerializer.Serialize fields, Encoding.UTF8, "application/json")
+        match! sendUnsafe http HttpMethod.Put "api/email/client" (Some (content :> HttpContent)) with
+        | Some (200, body) ->
+            try return Ok (parseConnection body)
+            with _ -> return Error EmailReadings.ClientProblem.RequestFailed
+        | Some (413, _) -> return Error EmailReadings.ClientProblem.RequestTooLarge
+        | _ -> return Error EmailReadings.ClientProblem.RequestFailed }
+
+    let requestAuthorizationUrl (http: HttpClient) : Async<Result<string, string>> = async {
+        try
+            use! tokenResponse = http.GetAsync("api/antiforgery") |> Async.AwaitTask
+            if not tokenResponse.IsSuccessStatusCode then return Error Texts.emailReadingConnectFailed
+            else
+                let! tokenBody = tokenResponse.Content.ReadAsStringAsync() |> Async.AwaitTask
+                use tokenJson = JsonDocument.Parse(tokenBody)
+                use request = new HttpRequestMessage(HttpMethod.Post, "api/email/connect")
+                request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
+                request.Headers.Accept.Add(Headers.MediaTypeWithQualityHeaderValue("application/json"))
+                request.Content <- new StringContent("{}", Encoding.UTF8, "application/json")
+                use! response = http.SendAsync(request) |> Async.AwaitTask
+                let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+                if int response.StatusCode = 200 then
+                    try
+                        use doc = JsonDocument.Parse(body)
+                        match optionalString doc.RootElement "authorizationUrl" with
+                        | Some url when not (String.IsNullOrWhiteSpace url) -> return Ok url
+                        | _ -> return Error Texts.emailReadingConnectFailed
+                    with _ -> return Error Texts.emailReadingConnectFailed
+                else return Error Texts.emailReadingConnectFailed
+        with _ -> return Error Texts.emailReadingConnectFailed }
+
+    let disconnect (http: HttpClient) : Async<Result<EmailReadings.DisconnectOutcome, string>> = async {
+        match! sendUnsafe http HttpMethod.Delete "api/email/connection" None with
+        | Some (200, body) ->
+            try
+                use doc = JsonDocument.Parse(body)
+                return Ok
+                    { RevocationConfirmed = doc.RootElement.GetProperty("revocationConfirmed").GetBoolean()
+                      DisabledSchedules = doc.RootElement.GetProperty("disabledSchedules").GetInt32() }
+            with _ -> return Error Texts.emailReadingDisconnectFailed
+        | _ -> return Error Texts.emailReadingDisconnectFailed }
+
+    let loadSchedule (http: HttpClient) (projectId: Guid) : Async<Result<EmailReadings.ScheduleState, string>> = async {
+        try
+            use! response = http.GetAsync($"api/projects/{projectId:D}/email-reading/schedule") |> Async.AwaitTask
+            let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error (failedText body)
+            else
+                use doc = JsonDocument.Parse(body)
+                return Ok (scheduleOf doc.RootElement)
+        with _ -> return Error Texts.emailReadingErrorTransport }
+
+    let saveSchedule (http: HttpClient) (projectId: Guid) (draft: EmailReadings.ScheduleDraft) (confirmRecurringAi: bool) : Async<EmailReadings.ScheduleOutcome> = async {
+        let fields = Collections.Generic.Dictionary<string, obj>()
+        fields["enabled"] <- box draft.Enabled
+        fields["timeOfDay"] <- box draft.TimeOfDay
+        fields["timezoneId"] <- box draft.TimezoneId
+        fields["confirmRecurringAi"] <- box confirmRecurringAi
+        use content = new StringContent(JsonSerializer.Serialize fields, Encoding.UTF8, "application/json")
+        match! sendUnsafe http HttpMethod.Put $"api/projects/{projectId:D}/email-reading/schedule" (Some (content :> HttpContent)) with
+        | Some (200, body) ->
+            try return EmailReadings.ScheduleOutcome.Saved (scheduleOf (JsonDocument.Parse(body).RootElement))
+            with _ -> return EmailReadings.ScheduleOutcome.Failed Texts.emailReadingErrorTransport
+        | Some (409, body) when problemCode body = "confirmation_required" ->
+            try
+                use doc = JsonDocument.Parse(body)
+                let root = doc.RootElement
+                return EmailReadings.ScheduleOutcome.NeedsRecurringConfirmation
+                    { ProviderLabel = stringOf root "providerLabel"
+                      ServiceHost = stringOf root "serviceHost"
+                      Model = stringOf root "model" }
+            with _ -> return EmailReadings.ScheduleOutcome.Failed Texts.emailReadingErrorTransport
+        | Some (_, body) -> return EmailReadings.ScheduleOutcome.Failed (failedText body)
+        | None -> return EmailReadings.ScheduleOutcome.Failed Texts.emailReadingErrorTransport }
+
+    let deleteSchedule (http: HttpClient) (projectId: Guid) : Async<Result<unit, string>> = async {
+        match! sendUnsafe http HttpMethod.Delete $"api/projects/{projectId:D}/email-reading/schedule" None with
+        | Some (status, _) when status >= 200 && status < 300 -> return Ok ()
+        | Some (_, body) -> return Error (failedText body)
+        | None -> return Error Texts.emailReadingErrorTransport }
+
+    let loadDeliveries (http: HttpClient) (projectId: Guid) : Async<Result<EmailReadings.SendDelivery list, string>> = async {
+        try
+            use! response = http.GetAsync($"api/projects/{projectId:D}/email-reading/deliveries") |> Async.AwaitTask
+            let! body = response.Content.ReadAsStringAsync() |> Async.AwaitTask
+            if not response.IsSuccessStatusCode then return Error (failedText body)
+            else
+                use doc = JsonDocument.Parse(body)
+                return Ok (doc.RootElement.GetProperty("deliveries").EnumerateArray() |> Seq.map deliveryOf |> Seq.toList)
+        with _ -> return Error Texts.emailReadingErrorTransport }
+
+    let sendReading (http: HttpClient) (projectId: Guid) (confirmSend: bool) (cancellation: Threading.CancellationToken) : Async<EmailReadings.SendOutcome> = async {
+        try
+            use! tokenResponse = http.GetAsync("api/antiforgery", cancellation) |> Async.AwaitTask
+            if not tokenResponse.IsSuccessStatusCode then
+                return EmailReadings.SendOutcome.Failed(Texts.emailReadingErrorTransport, None)
+            else
+                let! tokenBody = tokenResponse.Content.ReadAsStringAsync(cancellation) |> Async.AwaitTask
+                use tokenJson = JsonDocument.Parse(tokenBody)
+                use request = new HttpRequestMessage(HttpMethod.Post, $"api/projects/{projectId:D}/email-reading/send")
+                request.Headers.Add("X-CSRF-TOKEN", tokenJson.RootElement.GetProperty("requestToken").GetString())
+                request.Content <- new StringContent(JsonSerializer.Serialize({| confirmSend = confirmSend |}), Encoding.UTF8, "application/json")
+                use! response = http.SendAsync(request, cancellation) |> Async.AwaitTask
+                let! body = response.Content.ReadAsStringAsync(cancellation) |> Async.AwaitTask
+                let status = int response.StatusCode
+                let code = problemCode body
+                match status, code with
+                | 201, _ ->
+                    try
+                        use doc = JsonDocument.Parse(body)
+                        return EmailReadings.SendOutcome.Accepted (deliveryOf (doc.RootElement.GetProperty("delivery")))
+                    with _ -> return EmailReadings.SendOutcome.Failed(Texts.emailReadingErrorTransport, None)
+                | 202, _ ->
+                    try
+                        use doc = JsonDocument.Parse(body)
+                        return EmailReadings.SendOutcome.Uncertain (deliveryOf (doc.RootElement.GetProperty("delivery")))
+                    with _ -> return EmailReadings.SendOutcome.Failed(Texts.emailReadingErrorTransport, None)
+                | 409, "confirmation_required" ->
+                    try
+                        use doc = JsonDocument.Parse(body)
+                        let root = doc.RootElement
+                        let preview : EmailReadings.SendPreview =
+                            { ProviderLabel = stringOf root "providerLabel"
+                              ServiceHost = stringOf root "serviceHost"
+                              Model = stringOf root "model"
+                              Sources =
+                                [ for source in root.GetProperty("sources").EnumerateArray() ->
+                                    { DocumentId = source.GetProperty("documentId").GetGuid()
+                                      FileName = source.GetProperty("fileName").GetString() } ]
+                              RecipientMasked = optionalString root "recipientMasked" }
+                        return EmailReadings.SendOutcome.NeedsConfirmation preview
+                    with _ -> return EmailReadings.SendOutcome.Failed(Texts.emailReadingErrorTransport, None)
+                | _ -> return EmailReadings.SendOutcome.Failed(FailureTexts.emailCode code, None)
+        with
+        | :? OperationCanceledException -> return EmailReadings.SendOutcome.Cancelled
+        | _ -> return EmailReadings.SendOutcome.Failed(Texts.emailReadingErrorTransport, None) }
+
+    let deleteDelivery (http: HttpClient) (projectId: Guid) (deliveryId: Guid) : Async<Result<unit, string>> = async {
+        match! sendUnsafe http HttpMethod.Delete $"api/projects/{projectId:D}/email-reading/deliveries/{deliveryId:D}" None with
+        | Some (status, _) when status >= 200 && status < 300 -> return Ok ()
+        | Some (_, body) -> return Error (failedText body)
+        | None -> return Error Texts.emailReadingErrorDeleteFailed }
+
 /// The whole page: projects, shared library, summary provider setup, Google Docs, and the opened document's summary.
-type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; Questions: Questions.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; ShowQuestions: bool; PendingProjectOpen: bool; Onboarding: bool option }
+type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; Questions: Questions.Model; EmailReadings: EmailReadings.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; ShowQuestions: bool; ShowEmailReadings: bool; PendingProjectOpen: bool; Onboarding: bool option }
 
 type Msg =
     | FinishOnboarding
     | ShowLibrary
     | ShowRetrieval
     | ShowQuestions
+    | ShowEmailReadings
     | ProjectsMsg of Message
     | LibraryMsg of Library.Message
     | SummaryMsg of Summary.Message
@@ -1019,6 +1271,7 @@ type Msg =
     | RetrievalMsg of Retrieval.Message
     | NotebookMsg of Notebook.Message
     | QuestionsMsg of Questions.Message
+    | EmailReadingsMsg of EmailReadings.Message
 
 module private Ui =
     let command http = function
@@ -1088,8 +1341,9 @@ module private Ui =
         let showRetrieval = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowRetrieval
         let showNotebook = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowNotebook
         let showQuestions = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowQuestions
+        let showEmailReadings = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowEmailReadings
         let pendingProjectOpen = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.PendingProjectOpen
-        { state with Library = library; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; PendingProjectOpen = pendingProjectOpen },
+        { state with Library = library; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings; PendingProjectOpen = pendingProjectOpen },
         Cmd.batch [
             effect |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none
             refresh |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none ]
@@ -1218,6 +1472,58 @@ module private Ui =
             perform (fun () -> QuestionsApi.deleteEntry http entryId) (fun result -> Questions.Message.EntryDeleted (entryId, result))
         | None -> Cmd.none
 
+    /// In-flight email-send cancellation sources by request number, mirroring
+    /// the questions ask cancellation: `CancelSend` aborts exactly the HTTP
+    /// request its pure effect fences, and project/provider changes discard
+    /// late responses through the state machine's request counter.
+    let private emailSendCancellations =
+        Collections.Generic.Dictionary<int, Threading.CancellationTokenSource>()
+
+    let private emailSendLock = obj()
+
+    let emailReadingsCommand (http: HttpClient) (navigation: NavigationManager) (effect: EmailReadings.Effect option) : Cmd<Msg> =
+        let perform work toResult =
+            Cmd.OfAsync.perform work () (toResult >> EmailReadingsMsg)
+        match effect with
+        | Some (EmailReadings.Effect.FetchConnection request) ->
+            perform (fun () -> EmailReadingsApi.fetchConnection http) (fun result -> EmailReadings.Message.ConnectionLoaded (request, result))
+        | Some (EmailReadings.Effect.SaveClient request) ->
+            perform (fun () -> EmailReadingsApi.saveClient http request) EmailReadings.Message.ClientSavedResult
+        | Some EmailReadings.Effect.RequestAuthorizationUrl ->
+            perform (fun () -> EmailReadingsApi.requestAuthorizationUrl http) EmailReadings.Message.ConnectStarted
+        | Some (EmailReadings.Effect.NavigateToAuthorization url) ->
+            Cmd.ofEffect (fun _ -> navigation.NavigateTo(url, forceLoad = true))
+        | Some EmailReadings.Effect.DisconnectEmail ->
+            perform (fun () -> EmailReadingsApi.disconnect http) EmailReadings.Message.DisconnectedResult
+        | Some (EmailReadings.Effect.LoadProjectData (projectId, scheduleRequest, deliveryRequest)) ->
+            Cmd.batch
+                [ perform (fun () -> EmailReadingsApi.loadSchedule http projectId) (fun result -> EmailReadings.Message.ScheduleLoaded (scheduleRequest, projectId, result))
+                  perform (fun () -> EmailReadingsApi.loadDeliveries http projectId) (fun result -> EmailReadings.Message.DeliveriesLoaded (deliveryRequest, projectId, result)) ]
+        | Some (EmailReadings.Effect.SaveSchedule (projectId, request, draft, confirmRecurringAi)) ->
+            perform (fun () -> EmailReadingsApi.saveSchedule http projectId draft confirmRecurringAi) (fun outcome -> EmailReadings.Message.ScheduleSaveCompleted (request, outcome))
+        | Some (EmailReadings.Effect.DeleteSchedule (projectId, request)) ->
+            perform (fun () -> EmailReadingsApi.deleteSchedule http projectId) (fun result -> EmailReadings.Message.ScheduleDeleted (request, result))
+        | Some (EmailReadings.Effect.SendReading (projectId, request, confirmSend)) ->
+            Cmd.ofEffect (fun dispatch ->
+                Async.StartImmediate(async {
+                    let cancellation = new Threading.CancellationTokenSource()
+                    lock emailSendLock (fun () -> emailSendCancellations[request] <- cancellation)
+                    try
+                        let! outcome = EmailReadingsApi.sendReading http projectId confirmSend cancellation.Token
+                        dispatch (EmailReadingsMsg (EmailReadings.Message.SendCompleted (request, outcome)))
+                    finally
+                        lock emailSendLock (fun () -> emailSendCancellations.Remove(request) |> ignore)
+                        cancellation.Dispose() }))
+        | Some (EmailReadings.Effect.CancelSend request) ->
+            Cmd.ofEffect (fun _ ->
+                lock emailSendLock (fun () ->
+                    match emailSendCancellations.TryGetValue(request) with
+                    | true, cancellation -> cancellation.Cancel()
+                    | false, _ -> ()))
+        | Some (EmailReadings.Effect.DeleteDelivery (projectId, request, deliveryId)) ->
+            perform (fun () -> EmailReadingsApi.deleteDelivery http projectId deliveryId) (fun result -> EmailReadings.Message.DeliveryDeleted (request, projectId, deliveryId, result))
+        | None -> Cmd.none
+
     let providerCommand http (effect: SummaryProvider.Effect option) : Cmd<Msg> =
         let toMessage message = ProviderMsg message
         match effect with
@@ -1261,17 +1567,24 @@ module private Ui =
             let library, _ = Library.update Library.HideOptions state.Library
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             updateLibrary http javascript (Library.DeletionMsg Library.Deletion.Load)
-                { state with ShowLibrary = true; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
+                { state with ShowLibrary = true; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
         | ShowRetrieval ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             let retrieval, effect = Retrieval.update Retrieval.Message.LoadCoverage state.Retrieval
-            { state with ShowRetrieval = true; ShowLibrary = false; ShowNotebook = false; ShowQuestions = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Retrieval = retrieval },
+            { state with ShowRetrieval = true; ShowLibrary = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Retrieval = retrieval },
             retrievalCommand http effect
         | ShowQuestions ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             let questions, effect = Questions.update Questions.Message.Refresh state.Questions
-            { state with ShowQuestions = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Questions = questions },
+            { state with ShowQuestions = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Questions = questions },
             questionsCommand http effect
+        | ShowEmailReadings ->
+            let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
+            { state with ShowEmailReadings = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; GoogleDocs = googleDocs; PendingProjectOpen = false },
+            Cmd.none
+        | EmailReadingsMsg message ->
+            let emailReadings, effect = EmailReadings.update message state.EmailReadings
+            { state with EmailReadings = emailReadings }, emailReadingsCommand http navigation effect
         | QuestionsMsg message ->
             let questions, effect = Questions.update message state.Questions
             { state with Questions = questions }, questionsCommand http effect
@@ -1291,6 +1604,7 @@ module private Ui =
                 ShowLibrary = if opening then false else state.ShowLibrary
                 ShowRetrieval = if opening then false else state.ShowRetrieval
                 ShowQuestions = if opening then false else state.ShowQuestions
+                ShowEmailReadings = if opening then false else state.ShowEmailReadings
                 PendingProjectOpen = if opening then false else state.PendingProjectOpen
                 GoogleDocs = googleDocs },
             notebookCommand http effect
@@ -1315,7 +1629,9 @@ module private Ui =
                 if googleDocs.Project.ViewerOpen then false else state.ShowNotebook
             let showQuestions =
                 if googleDocs.Project.ViewerOpen then false else state.ShowQuestions
-            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions },
+            let showEmailReadings =
+                if googleDocs.Project.ViewerOpen then false else state.ShowEmailReadings
+            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings },
             googleDocsCommand http navigation effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
@@ -1519,6 +1835,24 @@ module private Ui =
                 else questions, None
             questions, [ projectCancelEffect; projectEffect; providerEffect; refreshEffect ]
         let state = { state with Questions = questions }
+        // Email readings follow the active project (fencing any in-flight send
+        // and reloading that project's schedule + delivery history, while the
+        // workspace-global Gmail connection survives) and the summary-provider
+        // configuration (cancelling a stale send/preview tied to the old
+        // provider while preserving setup drafts and finished outcomes).
+        let emailReadings, emailEffects =
+            let emailReadings, projectEffect =
+                if state.Projects.HasLoaded && state.EmailReadings.ActiveProjectId <> state.Projects.Snapshot.Active then
+                    EmailReadings.update (EmailReadings.Message.SetActiveProject state.Projects.Snapshot.Active) state.EmailReadings
+                else
+                    state.EmailReadings, None
+            let emailReadings, providerEffect =
+                match msg with
+                | ProviderMsg (SummaryProvider.SavedResult (Ok _) | SummaryProvider.RemovedResult (Ok _)) ->
+                    EmailReadings.update EmailReadings.Message.ProviderConfigChanged emailReadings
+                | _ -> emailReadings, None
+            emailReadings, [ projectEffect; providerEffect ]
+        let state = { state with EmailReadings = emailReadings }
         let active = SummaryProvider.activeOf state.Provider
         let available : Summary.Available =
             { Configured = active.IsSome
@@ -1543,7 +1877,7 @@ module private Ui =
             let selectedPages = Retrieval.selectedPagesList state.Retrieval
             if summary.SelectedPages = selectedPages then summary
             else fst (Summary.update (Summary.SetSelectedPages selectedPages) summary)
-        { state with Summary = summary }, Cmd.batch [ command; yield! effects |> List.map (Some >> summaryCommand http); yield! notebookEffects |> List.map (notebookCommand http); yield! questionsEffects |> List.map (questionsCommand http) ]
+        { state with Summary = summary }, Cmd.batch [ command; yield! effects |> List.map (Some >> summaryCommand http); yield! notebookEffects |> List.map (notebookCommand http); yield! questionsEffects |> List.map (questionsCommand http); yield! emailEffects |> List.map (emailReadingsCommand http navigation) ]
 
     let roleLabel = function
         | FocusedSource -> Texts.focusedSource
@@ -2705,7 +3039,8 @@ module private Ui =
             |> List.distinctBy (fun document -> document.Id)
         let projectLabel = projectName |> Option.defaultValue ""
         let location =
-            if state.ShowQuestions then Some Texts.questionsTitle
+            if state.ShowEmailReadings then Some Texts.emailReadingTitle
+            elif state.ShowQuestions then Some Texts.questionsTitle
             elif state.ShowNotebook then Some Texts.notebookTitle
             elif state.ShowRetrieval then Some Texts.retrievalTitle
             elif state.ShowLibrary then Some Texts.library
@@ -2827,6 +3162,14 @@ module private Ui =
                             on.click (fun _ -> dispatch' ShowQuestions)
                             text Texts.questionsTitle
                         }
+                        button {
+                            attr.``type`` "button"
+                            "aria-label" => Texts.emailReadingTitle
+                            "data-testid" => "email-readings-open"
+                            attr.``class`` (if state.ShowEmailReadings then "library-navigation selected" else "library-navigation")
+                            on.click (fun _ -> dispatch' ShowEmailReadings)
+                            text Texts.emailReadingTitle
+                        }
                         NotebookView.sidebar state.Notebook (NotebookMsg >> dispatch')
                         projectForm model dispatch
                         section {
@@ -2888,6 +3231,9 @@ module private Ui =
                         "data-testid" => "main"
                         attr.``class`` "main-column"
                         googleDocsBanner state.GoogleDocs (GoogleDocsMsg >> dispatch')
+                        cond (not state.ShowEmailReadings) <| function
+                            | true -> EmailReadingsView.banner state.EmailReadings (EmailReadingsMsg >> dispatch')
+                            | false -> empty ()
                         providerBanner state.Provider (ProviderMsg >> dispatch')
                         cond state.ShowLibrary <| function
                             | true -> libraryView state.Library (LibraryMsg >> dispatch')
@@ -2901,10 +3247,13 @@ module private Ui =
                         cond state.ShowQuestions <| function
                             | true -> QuestionsView.mainView state.Questions questionDocuments (QuestionsMsg >> dispatch') (fun () -> dispatch' (ProviderMsg SummaryProvider.OpenPanel))
                             | false -> empty ()
-                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && state.GoogleDocs.Project.ViewerOpen) <| function
+                        cond state.ShowEmailReadings <| function
+                            | true -> EmailReadingsView.mainView state.EmailReadings (EmailReadingsMsg >> dispatch')
+                            | false -> empty ()
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && not state.ShowEmailReadings && state.GoogleDocs.Project.ViewerOpen) <| function
                             | true -> manuscriptView state.GoogleDocs (GoogleDocsMsg >> dispatch')
                             | false -> empty ()
-                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && not state.ShowEmailReadings && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
                             | true -> p { attr.``class`` "empty-main"; text Texts.chooseDocument }
                             | false -> empty ()
                         cond state.Library.RoleError <| function
@@ -2915,7 +3264,7 @@ module private Ui =
                                     text (FailureTexts.library failure)
                                 }
                             | None -> empty ()
-                        cond (if state.ShowRetrieval || state.ShowLibrary || state.ShowNotebook || state.ShowQuestions || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
+                        cond (if state.ShowRetrieval || state.ShowLibrary || state.ShowNotebook || state.ShowQuestions || state.ShowEmailReadings || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
                             | Some association ->
                                 section {
                                     let document = association.Document
@@ -2970,7 +3319,7 @@ type App() =
                     | "finished" -> Some false
                     | _ -> None
                 with _ -> None
-        let tryParseGoogleOutcome (uri: Uri) =
+        let tryParseOutcome (key: string) (uri: Uri) =
             let query = uri.Query.TrimStart('?')
             if String.IsNullOrWhiteSpace query then None
             else
@@ -2978,8 +3327,8 @@ type App() =
                 |> Array.tryPick (fun pair ->
                     let idx = pair.IndexOf('=')
                     if idx > 0 then
-                        let key = Uri.UnescapeDataString(pair.Substring(0, idx))
-                        if key = "google" then Some (Uri.UnescapeDataString(pair.Substring(idx + 1)))
+                        let parsedKey = Uri.UnescapeDataString(pair.Substring(0, idx))
+                        if parsedKey = key then Some (Uri.UnescapeDataString(pair.Substring(idx + 1)))
                         else None
                     else None)
         let start _ =
@@ -2987,24 +3336,36 @@ type App() =
                 let target = UriBuilder(entryUri)
                 target.Host <- "127.0.0.1"
                 target.Path <- "/index.html"
-                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; PendingProjectOpen = false; Onboarding = None },
+                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = EmailReadings.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; PendingProjectOpen = false; Onboarding = None },
                 Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo(target.Uri.ToString(), forceLoad = true, replace = true))
             else
                 let library, libraryEffect = Library.update Library.LoadLibrary Library.initial
                 let provider, providerEffect = SummaryProvider.update SummaryProvider.Load SummaryProvider.initial
-                let googleBase, stripQueryCmd =
-                    match tryParseGoogleOutcome entryUri with
-                    | Some outcome ->
-                        let g, _ = GoogleDocs.update (GoogleDocs.ApplyReturnOutcome outcome) GoogleDocs.initial
-                        g, Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo("/index.html", forceLoad = false, replace = true))
-                    | None -> GoogleDocs.initial, Cmd.none
+                let googleOutcome = tryParseOutcome "google" entryUri
+                let emailOutcome = tryParseOutcome "email" entryUri
+                let googleBase =
+                    match googleOutcome with
+                    | Some outcome -> fst (GoogleDocs.update (GoogleDocs.ApplyReturnOutcome outcome) GoogleDocs.initial)
+                    | None -> GoogleDocs.initial
+                // Strip any OAuth return outcome (`/?google=` / `/?email=`) from
+                // the address bar, mirroring the F007 callback handling.
+                let stripQueryCmd =
+                    if googleOutcome.IsSome || emailOutcome.IsSome then
+                        Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo("/index.html", forceLoad = false, replace = true))
+                    else Cmd.none
+                let emailBase =
+                    match emailOutcome with
+                    | Some outcome -> fst (EmailReadings.update (EmailReadings.Message.ApplyReturnOutcome outcome) EmailReadings.initial)
+                    | None -> EmailReadings.initial
                 let googleDocs, googleEffect = GoogleDocs.update GoogleDocs.LoadConnection googleBase
+                let emailReadings, emailEffect = EmailReadings.update EmailReadings.Message.LoadConnection emailBase
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses
-                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; PendingProjectOpen = false; Onboarding = remembered },
+                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = emailReadings; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; PendingProjectOpen = false; Onboarding = remembered },
                 Cmd.batch [ stripQueryCmd
                             Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect
                             Ui.googleDocsCommand http this.Navigation googleEffect
+                            Ui.emailReadingsCommand http this.Navigation emailEffect
                             Ui.statusCommand http statusEffect
                             libraryEffect |> Option.map (Ui.libraryCommand http this.JavaScript) |> Option.defaultValue Cmd.none ]
         let update msg state =

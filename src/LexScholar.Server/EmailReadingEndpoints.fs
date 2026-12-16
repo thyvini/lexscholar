@@ -459,6 +459,12 @@ let mapWithServices
         | None -> return payloadTooLarge ()
         | Some _ ->
             match! EA.startAuthorization emailVault (callbackRedirectUri context) with
+            | Ok url when context.Request.Headers.Accept.ToString().Contains("application/json", StringComparison.OrdinalIgnoreCase) ->
+                // XHR callers (the WASM client, mirroring F007's Google connect)
+                // cannot read a cross-origin 302 Location; they navigate
+                // top-level to the returned URL themselves. Default callers
+                // keep the contracted 302 redirect below.
+                return json {| authorizationUrl = url |}
             | Ok url -> return Results.Redirect(url, permanent = false)
             | Error EA.StartAuthorizationError.ClientNotConfigured ->
                 return problem 409 "email_client_not_configured" "Email client not configured" "Configure your Gmail Desktop OAuth Client ID and Client Secret before connecting." }
