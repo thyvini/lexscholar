@@ -1,10 +1,10 @@
 /// HTTP routes for self-contained email readings (F009 T006):
 /// Gmail send-only connection/client/connect/callback/disconnect, per-project
-/// send-now, schedule CRUD, and delivery history. Routes are registered under
-/// both the contract paths (`/api/email/client`, `/api/email/connect`,
-/// `/api/projects/{id}/email-reading/...`) and the prompt alias paths
-/// (`/api/email/connection/client`, `/api/email/connection/start`,
-/// `/api/projects/{id}/email-readings/...`) so either naming resolves.
+/// send-now, schedule CRUD, and delivery history. ONLY the exact routes in
+/// `specs/009-email-readings/contracts/http-api.yaml` are registered
+/// (`/api/email/connection`, `/api/email/client`, `/api/email/connect`,
+/// `/api/email/callback`,
+/// `/api/projects/{projectId:guid}/email-reading/send|schedule|deliveries`); no alias routes exist.
 /// Every response carries `Cache-Control: no-store`; unsafe methods are
 /// protected by the host Origin/Host + antiforgery middleware. Secrets,
 /// tokens, the full recipient, reading text, and email bodies are never
@@ -57,7 +57,7 @@ let private problem (status: int) (code: string) (title: string) (detail: string
 let private payloadTooLarge () : IResult =
     problem 413 "payload_too_large" "Payload too large" "The request exceeds the maximum allowed size. Nothing was sent."
 
-let private confirmationProblem (preview: ER.ConfirmationPreview) : IResult =
+let private confirmationProblem (recurringSchedule: bool) (preview: ER.ConfirmationPreview) : IResult =
     let extensions = System.Collections.Generic.Dictionary<string, obj>()
     extensions["code"] <- box "confirmation_required"
     extensions["providerLabel"] <- box preview.ProviderLabel
@@ -66,13 +66,18 @@ let private confirmationProblem (preview: ER.ConfirmationPreview) : IResult =
     extensions["recipientMasked"] <- (preview.RecipientMasked |> Option.toObj)
     extensions["sources"] <-
         box (preview.Sources |> List.map (fun s -> {| documentId = s.DocumentId; fileName = s.FileName |}))
+    let detail =
+        if recurringSchedule then
+            $"Enabling daily scheduled sends will compose readings on the schedule with {preview.ProviderLabel} using model {preview.Model} and send them to the configured recipient. This confirmation only enables the recurring schedule; no reading is composed or sent now."
+        else
+            $"The reading will be composed with {preview.ProviderLabel} using model {preview.Model} and sent to the configured recipient. Nothing was sent."
     Results.Problem(
         statusCode = Nullable 409,
         title = "Confirmation required",
-        detail = $"The reading will be composed with {preview.ProviderLabel} using model {preview.Model} and sent to the configured recipient. Nothing was sent.",
+        detail = detail,
         extensions = extensions)
 
-let private mapEmailError (err: ER.EmailReadingError) : IResult =
+let private mapEmailError (context: HttpContext) (recurringSchedule: bool) (err: ER.EmailReadingError) : IResult =
     match err with
     | ER.EmailReadingError.ProjectNotFound ->
         problem 404 "project_not_found" "Project not found" "The project was not found."
@@ -84,11 +89,15 @@ let private mapEmailError (err: ER.EmailReadingError) : IResult =
     | ER.EmailReadingError.EmailAuthExpired ->
         problem 401 "email_auth_expired" "Email authorization expired" "Your Gmail authorization expired or was revoked. Reconnect before sending. Nothing was sent."
     | ER.EmailReadingError.EmailServiceUnavailable ->
-        problem 502 "gmail_rejected" "Gmail unavailable" "Gmail authorization could not be refreshed right now. Nothing was sent."
+        // Pre-send token-refresh failure: nothing was submitted to Gmail and
+        // no delivery is recorded, so this must never use `gmail_rejected`
+        // (contract: certain rejection after submission, failed delivery
+        // recorded). `gmail_unavailable` is the contracted pre-send code.
+        problem 503 "gmail_unavailable" "Gmail unavailable" "Gmail authorization could not be refreshed right now. Nothing was sent and no delivery was recorded."
     | ER.EmailReadingError.AiNotConfigured ->
         problem 503 "summary_not_configured" "Summary service not configured" "Configure a summary provider before sending an email reading. Nothing was sent."
     | ER.EmailReadingError.ConfirmationRequired preview ->
-        confirmationProblem preview
+        confirmationProblem recurringSchedule preview
     | ER.EmailReadingError.ProviderChanged ->
         problem 409 "provider_changed" "Provider changed" "The send stopped because the summary provider configuration changed or was removed. Nothing was sent."
     | ER.EmailReadingError.AiServiceFailure (Summarize.ServiceError.RateLimited _) ->
@@ -98,7 +107,15 @@ let private mapEmailError (err: ER.EmailReadingError) : IResult =
     | ER.EmailReadingError.AiUnusableResponse ->
         problem 502 "ai_unusable_response" "AI service failed" "The summary provider did not give a usable reading. Nothing was sent."
     | ER.EmailReadingError.Cancelled ->
-        problem 499 "cancelled" "Cancelled" "The request was cancelled. Nothing was recorded."
+        // `cancelled` is not in the contract's closed `EmailProblem` enum.
+        // When the request itself was aborted the client is gone, so answer
+        // with an empty 499 and no problem code; an internal cancellation
+        // that reaches here without an aborted request maps to the
+        // contracted `provider_changed` (409) and records nothing.
+        if context.RequestAborted.IsCancellationRequested then
+            Results.StatusCode(499)
+        else
+            problem 409 "provider_changed" "Request cancelled" "The request was cancelled before anything was sent. Nothing was recorded."
     | ER.EmailReadingError.InvalidSchedule ->
         problem 400 "invalid_schedule" "Invalid schedule" "The schedule time or timezone is invalid."
 
@@ -253,31 +270,81 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
         let row = db.Set<ResearchProjectRow>().Find(projectId)
         if obj.ReferenceEquals(row, null) then None else Some row.Name
 
+    // Bounded source loading: saved summaries first, then indexed page text
+    // only for documents with no saved summary (`find` returning `None`).
+    // Genuine repository failures propagate instead of being swallowed as
+    // empty sources. Page-text loading stops as soon as the 12-source cap
+    // or the 24,000-character total budget is satisfied, and never loads
+    // pages beyond the remaining budget for a source.
     let loadSources (projectId: Guid) : ReadingSource list =
+        let truncateTo (budget: int) (text: string) : string =
+            let trimmed = text.Trim()
+            if trimmed.Length <= budget then trimmed
+            else
+                let cut = trimmed.Substring(0, budget)
+                if cut.Length > 0 && Char.IsHighSurrogate(cut[cut.Length - 1]) then cut.Substring(0, cut.Length - 1) else cut
+
+        let loadBoundedPageText (documentId: Guid) (pageCount: int) (remaining: int) : string =
+            let rec loop page textsRev totalChars =
+                if page > pageCount || totalChars >= remaining then
+                    textsRev |> List.rev |> String.concat "\n"
+                else
+                    match RetrievalRepository.getPageTexts directory [ (documentId, page) ] with
+                    | [] -> loop (page + 1) textsRev totalChars
+                    | pageText :: _ -> loop (page + 1) (pageText.Text :: textsRev) (totalChars + pageText.Text.Length + 1)
+            if remaining <= 0 || pageCount <= 0 then "" else loop 1 [] 0
+
         match LibraryRepository.listForProject directory projectId with
-        | Error _ -> []
+        | Error Library.AssociationError.ProjectNotFound -> []
+        | Error err -> failwithf "Failed to list project documents for email reading: %A" err
         | Ok associations ->
-            let classified =
-                associations
-                |> List.choose (fun (item, doc) ->
-                    let savedText =
-                        try
-                            match SummaryRepository.find directory { Project = projectId; Document = item.DocumentId } with
-                            | Some s ->
-                                let text = s.Points |> List.map (fun p -> p.Text) |> String.concat "\n"
-                                if String.IsNullOrWhiteSpace text then None else Some text
-                            | None -> None
-                        with _ -> None
-                    match savedText with
-                    | Some text ->
-                        Some(0, { DocumentId = item.DocumentId; FileName = doc.OriginalFileName; Text = text; Provenance = ReadingSourceProvenance.SavedSummary })
+            let rec collectSaved remaining savedRev unsummarizedRev charsUsed =
+                match remaining with
+                | [] -> List.rev savedRev, List.rev unsummarizedRev, charsUsed
+                | _ when savedRev.Length >= ER.maximumSources || charsUsed >= ER.maximumSourceCharacters ->
+                    List.rev savedRev, List.rev unsummarizedRev, charsUsed
+                | (item, doc) :: rest ->
+                    match SummaryRepository.find directory { Project = projectId; Document = item.DocumentId } with
+                    | Some summary ->
+                        let raw = summary.Points |> List.map (fun p -> p.Text) |> String.concat "\n"
+                        if String.IsNullOrWhiteSpace raw then
+                            collectSaved rest savedRev unsummarizedRev charsUsed
+                        else
+                            let text = truncateTo (ER.maximumSourceCharacters - charsUsed) raw
+                            if text.Length = 0 then collectSaved rest savedRev unsummarizedRev charsUsed
+                            else
+                                let source =
+                                    { DocumentId = item.DocumentId
+                                      FileName = doc.OriginalFileName
+                                      Text = text
+                                      Provenance = ReadingSourceProvenance.SavedSummary }
+                                collectSaved rest (source :: savedRev) unsummarizedRev (charsUsed + text.Length)
                     | None ->
-                        let references = [ for n in 1 .. doc.PageCount -> (item.DocumentId, n) ]
-                        let pages = try RetrievalRepository.getPageTexts directory references with _ -> []
-                        let text = pages |> List.sortBy (fun p -> p.PageNumber) |> List.map (fun p -> p.Text) |> String.concat "\n"
-                        if String.IsNullOrWhiteSpace text then None
-                        else Some(1, { DocumentId = item.DocumentId; FileName = doc.OriginalFileName; Text = text; Provenance = ReadingSourceProvenance.PageText }))
-            classified |> List.sortBy fst |> List.map snd
+                        collectSaved rest savedRev ((item, doc) :: unsummarizedRev) charsUsed
+
+            let saved, unsummarized, savedChars = collectSaved associations [] [] 0
+
+            let rec collectFallback candidates selectedRev count charsUsed =
+                match candidates with
+                | [] -> List.rev selectedRev
+                | _ when count >= ER.maximumSources || charsUsed >= ER.maximumSourceCharacters ->
+                    List.rev selectedRev
+                | (item, doc) :: rest ->
+                    let remaining = ER.maximumSourceCharacters - charsUsed
+                    let raw = loadBoundedPageText item.DocumentId doc.PageCount remaining
+                    if String.IsNullOrWhiteSpace raw then
+                        collectFallback rest selectedRev count charsUsed
+                    else
+                        let text = truncateTo remaining raw
+                        let source =
+                            { DocumentId = item.DocumentId
+                              FileName = doc.OriginalFileName
+                              Text = text
+                              Provenance = ReadingSourceProvenance.PageText }
+                        collectFallback rest (source :: selectedRev) (count + 1) (charsUsed + text.Length)
+
+            let fallback = collectFallback unsummarized [] saved.Length savedChars
+            saved @ fallback
 
     let store : ER.SendStore =
         { ProjectExists = EmailReadingRepository.projectExists directory
@@ -358,7 +425,6 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
                 | Error _ ->
                     return problem 400 "invalid_email_client" "Invalid email client" "The email client or recipient address is invalid." }
     app.MapPut("/api/email/client", Func<HttpContext, Task<IResult>>(putClient)) |> ignore
-    app.MapPut("/api/email/connection/client", Func<HttpContext, Task<IResult>>(putClient)) |> ignore
 
     let postConnect (context: HttpContext) : Task<IResult> = task {
         noStore context
@@ -370,7 +436,6 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
             | Error EA.StartAuthorizationError.ClientNotConfigured ->
                 return problem 409 "email_client_not_configured" "Email client not configured" "Configure your Gmail Desktop OAuth Client ID and Client Secret before connecting." }
     app.MapPost("/api/email/connect", Func<HttpContext, Task<IResult>>(postConnect)) |> ignore
-    app.MapPost("/api/email/connection/start", Func<HttpContext, Task<IResult>>(postConnect)) |> ignore
 
     app.MapGet("/api/email/callback", Func<HttpContext, Task<IResult>>(fun context -> task {
         noStore context
@@ -405,17 +470,15 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
                         jsonStatus 202 {| outcome = "uncertain"; delivery = deliveryDto delivery |}
                     | Ok (ER.SendNowResult.Failed _) ->
                         problem 502 "gmail_rejected" "Gmail rejected the message" "Gmail rejected the message; a failed delivery was recorded. Nothing needs to be retried automatically."
-                    | Error err -> mapEmailError err }
+                    | Error err -> mapEmailError context false err }
     app.MapPost("/api/projects/{projectId:guid}/email-reading/send", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> postSend projectId context)) |> ignore
-    app.MapPost("/api/projects/{projectId:guid}/email-readings/send", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> postSend projectId context)) |> ignore
 
     let getSchedule (projectId: Guid) (context: HttpContext) : IResult =
         noStore context
         match ER.getSchedule store projectId with
         | Ok schedule -> json (scheduleDto schedule projectId)
-        | Error err -> mapEmailError err
+        | Error err -> mapEmailError context false err
     app.MapGet("/api/projects/{projectId:guid}/email-reading/schedule", Func<Guid, HttpContext, IResult>(fun projectId context -> getSchedule projectId context)) |> ignore
-    app.MapGet("/api/projects/{projectId:guid}/email-readings/schedule", Func<Guid, HttpContext, IResult>(fun projectId context -> getSchedule projectId context)) |> ignore
 
     let putSchedule (projectId: Guid) (context: HttpContext) : Task<IResult> = task {
         noStore context
@@ -430,30 +493,26 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
                 return
                     match result with
                     | Ok schedule -> json (scheduleDto (Some schedule) projectId)
-                    | Error err -> mapEmailError err }
+                    | Error err -> mapEmailError context true err }
     app.MapPut("/api/projects/{projectId:guid}/email-reading/schedule", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> putSchedule projectId context)) |> ignore
-    app.MapPut("/api/projects/{projectId:guid}/email-readings/schedule", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> putSchedule projectId context)) |> ignore
 
     let deleteSchedule (projectId: Guid) (context: HttpContext) : IResult =
         noStore context
         match ER.deleteSchedule store projectId with
         | Ok () -> Results.NoContent()
-        | Error err -> mapEmailError err
+        | Error err -> mapEmailError context false err
     app.MapDelete("/api/projects/{projectId:guid}/email-reading/schedule", Func<Guid, HttpContext, IResult>(fun projectId context -> deleteSchedule projectId context)) |> ignore
-    app.MapDelete("/api/projects/{projectId:guid}/email-readings/schedule", Func<Guid, HttpContext, IResult>(fun projectId context -> deleteSchedule projectId context)) |> ignore
 
     let getDeliveries (projectId: Guid) (context: HttpContext) : IResult =
         noStore context
         match ER.listDeliveries store projectId with
         | Ok deliveries -> json {| deliveries = deliveries |> List.map deliveryDto |}
-        | Error err -> mapEmailError err
+        | Error err -> mapEmailError context false err
     app.MapGet("/api/projects/{projectId:guid}/email-reading/deliveries", Func<Guid, HttpContext, IResult>(fun projectId context -> getDeliveries projectId context)) |> ignore
-    app.MapGet("/api/projects/{projectId:guid}/email-readings/deliveries", Func<Guid, HttpContext, IResult>(fun projectId context -> getDeliveries projectId context)) |> ignore
 
     let deleteDelivery (projectId: Guid) (deliveryId: Guid) (context: HttpContext) : IResult =
         noStore context
         match ER.deleteDelivery store projectId deliveryId with
         | Ok () -> Results.NoContent()
-        | Error err -> mapEmailError err
+        | Error err -> mapEmailError context false err
     app.MapDelete("/api/projects/{projectId:guid}/email-reading/deliveries/{deliveryId:guid}", Func<Guid, Guid, HttpContext, IResult>(fun projectId deliveryId context -> deleteDelivery projectId deliveryId context)) |> ignore
-    app.MapDelete("/api/projects/{projectId:guid}/email-readings/deliveries/{deliveryId:guid}", Func<Guid, Guid, HttpContext, IResult>(fun projectId deliveryId context -> deleteDelivery projectId deliveryId context)) |> ignore

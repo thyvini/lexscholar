@@ -2,18 +2,17 @@
 
 ## Scope delivered
 
-- `src/LexScholar.Server/EmailReadingEndpoints.fs` implementing every route in
-  `contracts/http-api.yaml`, registered under **both** the contract paths and
-  the prompt alias paths:
-  - Contract: `GET|DELETE /api/email/connection`, `PUT /api/email/client`
-    (16 KiB), `POST /api/email/connect` (4 KiB), `GET /api/email/callback`,
-    `POST /api/projects/{projectId:guid}/email-reading/send` (16 KiB),
-    `GET|PUT|DELETE /api/projects/{projectId:guid}/email-reading/schedule`,
-    `GET /api/projects/{projectId:guid}/email-reading/deliveries`,
-    `DELETE .../deliveries/{deliveryId:guid}`.
-  - Aliases: `PUT /api/email/connection/client`,
-    `POST /api/email/connection/start`,
-    `/api/projects/{projectId:guid}/email-readings/send|schedule|deliveries`.
+- `src/LexScholar.Server/EmailReadingEndpoints.fs` registering ONLY the exact
+  routes in `contracts/http-api.yaml` (no alias routes):
+  `GET|DELETE /api/email/connection`, `PUT /api/email/client` (16 KiB),
+  `POST /api/email/connect` (4 KiB), `GET /api/email/callback`,
+  `POST /api/projects/{projectId:guid}/email-reading/send` (16 KiB),
+  `GET|PUT|DELETE /api/projects/{projectId:guid}/email-reading/schedule`,
+  `GET /api/projects/{projectId:guid}/email-reading/deliveries`,
+  `DELETE .../deliveries/{deliveryId:guid}`. Former alias paths
+  (`/api/email/connection/client`, `/api/email/connection/start`,
+  `/api/projects/{projectId:guid}/email-readings/...`) answer 404 (asserted
+  in the contract tests).
 - `POST .../connect` derives `redirect_uri` strictly from
   `context.Connection.LocalPort` at `/api/email/callback` (never Host/Origin/
   Forwarded) and answers 302 to Google (contract). Callback validates the
@@ -28,7 +27,14 @@
   409 `no_sources` / 409 `provider_changed` / 401 `email_auth_expired` /
   404 `project_not_found` / 413 `payload_too_large` /
   400 `invalid_email_reading_request` / 429 `rate_limited` /
-  503 `summary_not_configured` / 502 `ai_unusable_response`.
+  503 `summary_not_configured` / 503 `gmail_unavailable` (pre-send token-refresh
+  failure: nothing sent, no delivery recorded — never `gmail_rejected`, which
+  is reserved for certain rejection after submission with a failed delivery) /
+  502 `ai_unusable_response`. Cancellation emits no uncontracted code: an
+  aborted request gets an empty 499, otherwise the contracted
+  `provider_changed` (409) with nothing recorded. The recurring-schedule
+  confirmation preview carries a distinct detail (enabling daily scheduled
+  sends; no reading is composed or sent now), unlike the send-now preview.
   Schedule PUT returns `409 email_not_connected` only when `enabled = true`;
   disabling while disconnected is allowed. `lastSkipReason` serializes via
   `ScheduleSkipReason.toWire`.
@@ -47,7 +53,11 @@
   are off (`EmailOAuthClient.createHandler` / `GmailSendClient.createHandler`).
   The edge composes `EmailReadingAccess.Vault` (0600 store), the `SendStore`
   bound directly to `EmailReadingRepository` (saved summaries first, then
-  bounded indexed page text; pending-deletion excluded by the workflow),
+  bounded indexed page text only when `SummaryRepository.find` returns `None`;
+  page loading stops at the 12-source / 24,000-char budget and never loads
+  pages beyond the remaining budget; repository exceptions propagate rather
+  than being swallowed as empty sources; pending-deletion excluded by the
+  workflow),
   `EmailOAuthClient`, and `GmailSendClient` (outcome mapped onto
   `GmailSubmitOutcome`, exactly one submission per send).
 - `TestHarness.Start(..., ?emailHandler: HttpMessageHandler)` registers only
@@ -55,7 +65,7 @@
 - `tests/LexScholar.Server.Tests/FakeEmailService.fs` (token/revoke/send
   scripting + request recording) and
   `tests/LexScholar.Server.Tests/EmailReadingContractTests.fs`
-  (`[<Trait("Task", "T006")>]`, 6 tests), both registered in the test fsproj.
+  (`[<Trait("Task", "T006")>]`, 7 tests), both registered in the test fsproj.
   Route handlers are wrapped in inline lambdas so Minimal API binds
   `{projectId}`/`{deliveryId}` by parameter name (curried F# functions lose
   the names and bind as empty 400s — found and fixed during GREEN).
@@ -73,7 +83,7 @@ timeout 90 dotnet test --project tests/LexScholar.Server.Tests/LexScholar.Server
 
 ```
 timeout 90 dotnet test --project tests/LexScholar.Server.Tests/LexScholar.Server.Tests.fsproj -c Release --filter-class '*EmailReadingContractTests*'
-# total: 6, passed: 6, failed: 0
+# total: 7, passed: 7, failed: 0
 
 dotnet build LexScholar.sln -c Release -warnaserror
 # Compilação com êxito. 0 Aviso(s), 0 Erro(s)
@@ -97,7 +107,7 @@ disconnect shape `{ revocationConfirmed: true, disabledSchedules: 1 }` with
 auth-file deletion, revoke request, schedule disabled, idempotent second
 disconnect; cloud send preview (409, exact provider/host/model/source
 filenames/masked recipient, zero AI/Gmail calls) then confirmed 201 accepted
-via the plural alias with exactly one AI and one Gmail call (Bearer token,
+via the contracted route with exactly one AI and one Gmail call (Bearer token,
 `raw` payload) and no reading/secret/full-recipient leakage; loopback-AI
 send without confirmation; uncertain send → 202 with exactly one Gmail
 request and a persisted `uncertain`/`gmail_ambiguous` delivery; certain
@@ -108,7 +118,33 @@ disconnected 409); schedule default-disabled nulls, enabled-while-disconnected
 409 vs disabled-allowed 200, invalid time/zone 400, loopback null snapshot,
 cloud recurring-consent preview + snapshot persistence, `lastSkipReason`
 serialization, idempotent DELETE; delivery ordering (newest first) and
-single delete via the plural alias.
+single delete via the contracted route; former alias paths answer 404;
+a page-text-only send (document indexed, no saved summary) composes from
+indexed page text over HTTP.
+
+## Review fixes (gpt-review on PR #307: 4 P1 + 3 P2)
+
+- Removed all 8 uncontracted alias route registrations; only the exact
+  `contracts/http-api.yaml` routes remain, tests use contracted paths, and
+  former alias paths are asserted 404.
+- `EmailServiceUnavailable` now maps to 503 `gmail_unavailable` (added to the
+  contract enum and send-operation 503 description), never `502 gmail_rejected`.
+- `loadSources` no longer swallows repository exceptions (only
+  `ProjectNotFound` from the association list, already excluded by the
+  workflow's existence check, yields no sources) and only falls back to
+  indexed page text when `SummaryRepository.find` returns `None`.
+- Page-text fallback loading is bounded: it stops at the 12-source cap and
+  the 24,000-char total budget and does not load pages beyond the remaining
+  budget, instead of loading every page of every project PDF.
+- Added a contract test for the page-text-only fallback over HTTP (document
+  indexed, no saved summary, indexer waited on; AI request carries the
+  indexed page text).
+- Cancellation emits no uncontracted problem code (empty 499 when the request
+  was aborted; contracted 409 `provider_changed` otherwise).
+- The recurring-schedule confirmation preview has a distinct detail about
+  enabling daily scheduled sends (asserted in tests), separate from the
+  send-now preview wording.
+- Contract tests: 7 total, 7 passed (updated from 6).
 
 ## Limitations
 
@@ -120,5 +156,10 @@ single delete via the plural alias.
   `antiforgery_failed`; changing `HostSecurity` was out of scope.
 - Page-text fallback sources come from the F008 index (`getPageTexts`), so a
   send immediately after import may see zero page-text sources until indexing
-  settles; saved summaries are always available synchronously. Contract tests
-  seed saved summaries for determinism.
+  settles; saved summaries are always available synchronously. Most contract
+  tests seed saved summaries for determinism; one dedicated test exercises
+  the page-text-only fallback over HTTP (indexer waited on, no saved summary).
+- `gmail_unavailable` (503) was added to the contract `EmailProblem` enum for
+  pre-send token-refresh failures; the T007 client's `emailCode` mapping
+  degrades unknown codes to its transport copy, so dedicated PT-BR copy for
+  this code is follow-up client work (T008/T011), not this slice.

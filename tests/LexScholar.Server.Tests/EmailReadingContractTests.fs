@@ -209,9 +209,9 @@ let ``connection status, client validation, oversized bodies, and host antiforge
     Assert.Equal("payload_too_large", ServerTestHelpers.problemCode oBody)
     assertNoSecrets oBody
 
-    // Valid save via the prompt alias route: masked recipient, secret never echoed, zero outbound calls.
+    // Valid save via the contracted route: masked recipient, secret never echoed, zero outbound calls.
     let okStatus, okBody, okCc, _ =
-        sendRaw client HttpMethod.Put "/api/email/connection/client"
+        sendRaw client HttpMethod.Put "/api/email/client"
             (Some $"""{{"clientId":"email-client.apps.googleusercontent.com","clientSecret":"{clientSecret}","recipientEmail":"{fullRecipient}"}}""")
             (Some token) origin
     Assert.Equal(HttpStatusCode.OK, okStatus)
@@ -223,6 +223,15 @@ let ``connection status, client validation, oversized bodies, and host antiforge
     Assert.False(okDoc.RootElement.GetProperty("connected").GetBoolean())
     Assert.Equal(maskedRecipient, okDoc.RootElement.GetProperty("recipientMasked").GetString())
     Assert.Empty(fake.Requests)
+
+    // Only exact contracted routes exist: former alias paths answer 404.
+    let aliasClientStatus, _, _, _ =
+        sendRaw client HttpMethod.Put "/api/email/connection/client"
+            (Some $"""{{"clientId":"c","clientSecret":"s","recipientEmail":"{fullRecipient}"}}""") (Some token) origin
+    Assert.Equal(HttpStatusCode.NotFound, aliasClientStatus)
+    let aliasSendStatus, _, _, _ =
+        sendRaw client HttpMethod.Post $"/api/projects/{projectId:D}/email-readings/send" (Some "{}") (Some token) origin
+    Assert.Equal(HttpStatusCode.NotFound, aliasSendStatus)
 
 [<Fact; Trait("Task", "T006")>]
 let ``OAuth start uses LocalPort redirect_uri gmail.send scope and S256, callback handles denied reused state and connected, disconnect returns revocation shape`` () =
@@ -243,9 +252,9 @@ let ``OAuth start uses LocalPort redirect_uri gmail.send scope and S256, callbac
             (Some token) origin
     Assert.Equal(HttpStatusCode.OK, saveStatus)
 
-    // Start via the prompt alias: 302 to Google with LocalPort-derived redirect_uri.
+    // Start via the contracted route: 302 to Google with LocalPort-derived redirect_uri.
     let c1Status, _, c1Cc, c1Loc =
-        sendRaw client HttpMethod.Post "/api/email/connection/start" None (Some token) origin
+        sendRaw client HttpMethod.Post "/api/email/connect" None (Some token) origin
     Assert.Equal(HttpStatusCode.Found, c1Status)
     Assert.Contains("no-store", c1Cc, StringComparison.OrdinalIgnoreCase)
     let location1 = match c1Loc with Some value -> value | None -> failwith "missing Location header"
@@ -356,6 +365,7 @@ let ``send-now cloud preview then confirmed accepted and local loopback accepted
     assertNoSecrets pBody
     use pDoc = JsonDocument.Parse pBody
     Assert.Equal("confirmation_required", pDoc.RootElement.GetProperty("code").GetString())
+    Assert.Contains("The reading will be composed", pDoc.RootElement.GetProperty("detail").GetString())
     Assert.Equal("Google Gemini", pDoc.RootElement.GetProperty("providerLabel").GetString())
     Assert.Equal("generativelanguage.googleapis.com", pDoc.RootElement.GetProperty("serviceHost").GetString())
     Assert.Equal("gemini-3.5-flash-lite", pDoc.RootElement.GetProperty("model").GetString())
@@ -366,9 +376,9 @@ let ``send-now cloud preview then confirmed accepted and local loopback accepted
     Assert.Empty(chat.Requests)
     Assert.Empty(email.SendRequests)
 
-    // Confirmed cloud send via the prompt plural alias -> 201 accepted, exactly one AI + one Gmail call.
+    // Confirmed cloud send via the contracted route -> 201 accepted, exactly one AI + one Gmail call.
     let sStatus, sBody, sCc, _ =
-        sendRaw harness.Client HttpMethod.Post $"/api/projects/{projectId:D}/email-readings/send"
+        sendRaw harness.Client HttpMethod.Post $"/api/projects/{projectId:D}/email-reading/send"
             (Some """{"confirmSend":true}""") (Some (csrfToken harness.Client)) (sameOrigin harness.Client)
     Assert.Equal(HttpStatusCode.Created, sStatus)
     Assert.Contains("no-store", sCc, StringComparison.OrdinalIgnoreCase)
@@ -578,7 +588,7 @@ let ``schedule GET PUT DELETE including disconnected rules cloud recurring conse
     Assert.Equal("email_not_connected", ServerTestHelpers.problemCode enBody)
 
     let disStatus, disBody, _, _ =
-        sendRaw client HttpMethod.Put $"/api/projects/{projectId:D}/email-readings/schedule"
+        sendRaw client HttpMethod.Put $"/api/projects/{projectId:D}/email-reading/schedule"
             (Some """{"enabled":false,"timeOfDay":"07:00","timezoneId":"UTC"}""") (Some token) origin
     Assert.Equal(HttpStatusCode.OK, disStatus)
     use disDoc = JsonDocument.Parse disBody
@@ -648,6 +658,11 @@ let ``schedule GET PUT DELETE including disconnected rules cloud recurring conse
     use cpDoc = JsonDocument.Parse cpBody
     Assert.Equal("Google Gemini", cpDoc.RootElement.GetProperty("providerLabel").GetString())
     Assert.Equal("gemini-3.5-flash-lite", cpDoc.RootElement.GetProperty("model").GetString())
+    // Recurring preview detail is about enabling daily scheduled sends, not
+    // composing a reading now.
+    let cpDetail = cpDoc.RootElement.GetProperty("detail").GetString()
+    Assert.Contains("daily scheduled sends", cpDetail)
+    Assert.Contains("no reading is composed or sent now", cpDetail)
     assertNoSecrets cpBody
 
     let okStatus, okBody, _, _ =
@@ -680,20 +695,56 @@ let ``schedule GET PUT DELETE including disconnected rules cloud recurring conse
     EmailReadingRepository.insertDelivery coordination harness.Root (delivery olderId stamp)
     EmailReadingRepository.insertDelivery coordination harness.Root (delivery newerId (stamp.AddHours(2.0)))
     let lStatus, lBody, _, _ =
-        sendRaw client HttpMethod.Get $"/api/projects/{projectId:D}/email-readings/deliveries" None None None
+        sendRaw client HttpMethod.Get $"/api/projects/{projectId:D}/email-reading/deliveries" None None None
     Assert.Equal(HttpStatusCode.OK, lStatus)
     use lDoc = JsonDocument.Parse lBody
     let ids = [ for d in lDoc.RootElement.GetProperty("deliveries").EnumerateArray() -> d.GetProperty("id").GetGuid() ]
     Assert.Equal<Guid list>([ newerId; olderId ], ids)
 
     let dlStatus, _, _, _ =
-        sendRaw client HttpMethod.Delete $"/api/projects/{projectId:D}/email-readings/deliveries/{newerId:D}" None (Some token) origin
+        sendRaw client HttpMethod.Delete $"/api/projects/{projectId:D}/email-reading/deliveries/{newerId:D}" None (Some token) origin
     Assert.Equal(HttpStatusCode.NoContent, dlStatus)
     let dl2Status, _, _, _ =
-        sendRaw client HttpMethod.Delete $"/api/projects/{projectId:D}/email-readings/deliveries/{newerId:D}" None (Some token) origin
+        sendRaw client HttpMethod.Delete $"/api/projects/{projectId:D}/email-reading/deliveries/{newerId:D}" None (Some token) origin
     Assert.Equal(HttpStatusCode.NoContent, dl2Status)
 
     let nfDelStatus, nfDelBody, _, _ =
         sendRaw client HttpMethod.Get $"/api/projects/{unknown:D}/email-reading/deliveries" None None None
     Assert.Equal(HttpStatusCode.NotFound, nfDelStatus)
     Assert.Equal("project_not_found", ServerTestHelpers.problemCode nfDelBody)
+
+[<Fact; Trait("Task", "T006")>]
+let ``send-now falls back to indexed page text when no saved summary exists`` () =
+    let pageTextCanary = "unique indexed page text for email fallback"
+    let chat = new FakeChatService(ChatScript.Reply "Leitura a partir do texto indexado.")
+    let email = new FakeEmailService()
+    use harness = TestHarness.Start(summaryHandler = chat, emailHandler = email)
+    seedConnectedEmail harness.Root
+    SummaryJobsAccess.seedLocalProvider harness.Root
+    let client = harness.Client
+
+    // Document indexed without any saved summary: the page-text-only branch.
+    let projectId = createProject client "Projeto Texto Indexado"
+    let documentId = uploadPdf client "indexado.pdf" (makePdf [ pageTextCanary ])
+    associate client projectId documentId
+    Assert.True(
+        (SummaryRepository.find harness.Root { Project = projectId; Document = documentId }).IsNone,
+        "precondition: no saved summary may exist for the page-text fallback")
+    RetrievalIndexerAccess.waitForDocument harness.App documentId |> fun task -> task.GetAwaiter().GetResult()
+    Assert.True(
+        (SummaryRepository.find harness.Root { Project = projectId; Document = documentId }).IsNone,
+        "indexing must not create a saved summary")
+
+    let sStatus, sBody, sCc, _ =
+        sendRaw client HttpMethod.Post $"/api/projects/{projectId:D}/email-reading/send"
+            (Some """{"confirmSend":false}""") (Some (csrfToken client)) (sameOrigin client)
+    Assert.Equal(HttpStatusCode.Created, sStatus)
+    Assert.Contains("no-store", sCc, StringComparison.OrdinalIgnoreCase)
+    Assert.DoesNotContain(pageTextCanary, sBody)
+    assertNoSecrets sBody
+    use sDoc = JsonDocument.Parse sBody
+    Assert.Equal("accepted", sDoc.RootElement.GetProperty("outcome").GetString())
+    Assert.Equal(1, sDoc.RootElement.GetProperty("delivery").GetProperty("sourceDocumentCount").GetInt32())
+    Assert.Equal(1, chat.Requests.Length)
+    Assert.Contains(pageTextCanary, chat.Requests[0].Body)
+    Assert.Equal(1, email.SendRequests.Length)
