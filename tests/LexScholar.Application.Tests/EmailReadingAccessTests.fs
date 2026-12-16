@@ -318,7 +318,7 @@ let ``disconnect during an in-flight refresh reports Disconnected and saves noth
                 releaseRefresh.Task }
 
     let prepareTask = prepareSend vault heldOAuth CancellationToken.None
-    do! entered.Task
+    do! entered.Task.WaitAsync(TimeSpan.FromSeconds 5.0)
 
     let! revoked = disconnect vault noopOAuth CancellationToken.None
     Assert.True(revoked)
@@ -328,7 +328,75 @@ let ``disconnect during an in-flight refresh reports Disconnected and saves noth
         Ok { AccessToken = "at-late"; RefreshToken = "rt-late"; ExpiresAtUtc = now.AddHours(1.0); Scope = GmailSendScope.value })
     |> ignore
 
-    let! result = prepareTask
+    let! result = prepareTask.WaitAsync(TimeSpan.FromSeconds 5.0)
+    Assert.Equal(Error PrepareSendError.Disconnected, result)
+    Assert.Equal(None, readCurrent ())
+}
+
+[<Fact; Trait("Task", "T002")>]
+let ``prepareSend after refresh uses the recipient updated during refresh, not the stale snapshot`` () = task {
+    let now = DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero)
+    let store, readCurrent, _ = memoryStore (Some (record now (now.AddMinutes(2.0))))
+    let vault = Vault(store, fun () -> now)
+
+    let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    let releaseRefresh = TaskCompletionSource<Result<EmailTokens, EmailOAuthError>>(TaskCreationOptions.RunContinuationsAsynchronously)
+    let heldOAuth : EmailOAuthClient =
+        { noopOAuth with
+            Refresh = fun _ _ _ ->
+                entered.TrySetResult() |> ignore
+                releaseRefresh.Task }
+
+    let prepareTask = prepareSend vault heldOAuth CancellationToken.None
+    do! entered.Task.WaitAsync(TimeSpan.FromSeconds 5.0)
+
+    // Recipient-only saveClient during the unlocked refresh await: same
+    // ClientId, so tokens (and the in-flight run) are retained.
+    let! saved =
+        saveClient vault
+            { ClientId = "cid-1"; ClientSecret = None; RecipientEmail = "novo@exemplo.org" }
+    Assert.True(saved.IsOk)
+
+    releaseRefresh.TrySetResult(
+        Ok { AccessToken = "at-fresh"; RefreshToken = "rt-fresh"; ExpiresAtUtc = now.AddHours(1.0); Scope = GmailSendScope.value })
+    |> ignore
+
+    let! result = prepareTask.WaitAsync(TimeSpan.FromSeconds 5.0)
+    match result with
+    | Ok p ->
+        Assert.Equal("at-fresh", p.AccessToken)
+        Assert.Equal("novo@exemplo.org", p.Recipient.Value)
+        (p.Run :> IDisposable).Dispose()
+    | Error err -> failwith $"Unexpected error: {err}"
+    let current = (readCurrent ()).Value
+    Assert.Equal("novo@exemplo.org", current.Recipient.Value)
+    Assert.Equal(Some "at-fresh", current.Tokens |> Option.map _.AccessToken)
+}
+
+[<Fact; Trait("Task", "T002")>]
+let ``prepareSend maps a refresh faulted with OperationCanceledException on disconnect to Disconnected`` () = task {
+    let now = DateTimeOffset(2026, 12, 15, 12, 0, 0, TimeSpan.Zero)
+    let store, readCurrent, _ = memoryStore (Some (record now (now.AddMinutes(2.0))))
+    let vault = Vault(store, fun () -> now)
+
+    let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    let heldOAuth : EmailOAuthClient =
+        { noopOAuth with
+            Refresh = fun _ _ ct ->
+                entered.TrySetResult() |> ignore
+                task {
+                    do! Task.Delay(Timeout.InfiniteTimeSpan, ct)
+                    return Error EmailOAuthError.Unreachable } }
+
+    let prepareTask = prepareSend vault heldOAuth CancellationToken.None
+    do! entered.Task.WaitAsync(TimeSpan.FromSeconds 5.0)
+
+    // Disconnect cancels the run token the refresh is awaiting, so the
+    // refresh task faults with OperationCanceledException.
+    let! revoked = disconnect vault noopOAuth CancellationToken.None
+    Assert.True(revoked)
+
+    let! result = prepareTask.WaitAsync(TimeSpan.FromSeconds 5.0)
     Assert.Equal(Error PrepareSendError.Disconnected, result)
     Assert.Equal(None, readCurrent ())
 }

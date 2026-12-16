@@ -73,8 +73,40 @@ the source during `EndRuns`; caching the token struct in `SendRun` fixed that.
 - **GREEN (solution build)**: `dotnet build LexScholar.sln -c Release -warnaserror`
   Result: `Compilação com êxito. 0 Aviso(s), 0 Erro(s)`.
 
+## Review fixes (PR #302, gpt-review P1/P2)
+
+- The refresh-save locked section now returns the current stored recipient
+  (`current.Recipient`), so a recipient-only `saveClient` update during the
+  unlocked refresh await is respected instead of sending to the stale
+  pre-refresh snapshot.
+- `oauth.Exchange` and `oauth.Refresh` are now awaited (`return!` for the
+  call) inside `try ... with`, so a faulted/cancelled OAuth task (e.g.
+  `OperationCanceledException` when `disconnect` cancels the run token) is
+  caught and mapped cleanly (`Disconnected` when the vault ended the run,
+  otherwise `ServiceUnavailable`/`Failed`) instead of escaping unhandled.
+  `oauth.Revoke` already awaited inside its `try ... with`.
+- `EndRuns` increments `generation` inside `lock runSync`, together with
+  snapshotting and clearing `runs` (matching F007).
+- The disconnect-during-refresh handshake await (and the other new
+  handshakes) is bounded with `.WaitAsync(TimeSpan.FromSeconds 5.0)` so a
+  regression fails fast instead of hanging.
+
+- **RED (review-fix tests)**: `timeout 60 dotnet test --project tests/LexScholar.Application.Tests/LexScholar.Application.Tests.fsproj -c Release --filter-class '*EmailReadingAccessTests*'`
+  Result: `total: 8, falhou: 2, concluído com êxito: 6, ignorados: 0` — the
+  recipient test saw the stale `pesquisador@exemplo.org` instead of
+  `novo@exemplo.org`, and the refresh-cancellation test faulted with an
+  unhandled `TaskCanceledException` escaping `prepareSend`.
+- **GREEN (targeted, after the fixes)**:
+  `timeout 60 dotnet test --project tests/LexScholar.Application.Tests/LexScholar.Application.Tests.fsproj -c Release --filter-class '*EmailReadingAccessTests*'`
+  Result: `total: 8, falhou: 0, concluído com êxito: 8, ignorados: 0`.
+- **GREEN (full Application suite)**:
+  `timeout 60 dotnet test --project tests/LexScholar.Application.Tests/LexScholar.Application.Tests.fsproj -c Release`
+  Result: `total: 95, falhou: 0, concluído com êxito: 95, ignorados: 0`.
+- **GREEN (solution build)**: `dotnet build LexScholar.sln -c Release -warnaserror`
+  Result: `Compilação com êxito. 0 Aviso(s), 0 Erro(s)`.
+
 ## Not covered here (later tasks)
 
 SQLite + `0600` auth-file persistence (T003), Gmail HTTP clients (T004),
-send/schedule workflows (T005), HTTP surface (T006). `tasks.md` is intentionally
-not edited by this slice.
+send/schedule workflows (T005), HTTP surface (T006). T002 is ticked in
+`specs/009-email-readings/tasks.md`.

@@ -130,9 +130,9 @@ type Vault(store: EmailAuthStore, ?clock: unit -> DateTimeOffset) =
                     source.Dispose())))
 
     member _.EndRuns() : unit =
-        Interlocked.Increment(&generation) |> ignore
         let snapshot =
             lock runSync (fun () ->
+                Interlocked.Increment(&generation) |> ignore
                 let sources = runs.ToArray()
                 runs.Clear()
                 sources)
@@ -275,8 +275,11 @@ let completeAuthorization
     | Choice1Of3 (client, authCode, pending, run) ->
         use run = run
         let! exchangeResult =
-            try oauth.Exchange client authCode pending.CodeVerifier pending.RedirectUri run.Token
-            with _ -> Task.FromResult (Error EmailOAuthError.Unreachable)
+            task {
+                try
+                    return! oauth.Exchange client authCode pending.CodeVerifier pending.RedirectUri run.Token
+                with _ ->
+                    return Error EmailOAuthError.Unreachable }
         match exchangeResult with
         | Error _ -> return CompleteAuthorizationOutcome.Failed
         | Ok tokens when not (validateTokens tokens) ->
@@ -328,8 +331,11 @@ let prepareSend (vault: Vault) (oauth: EmailOAuthClient) (cancellation: Cancella
             return Ok { Client = client; Recipient = recipient; AccessToken = initialTokens.AccessToken; Run = run }
         else
             let! refreshResult =
-                try oauth.Refresh client initialTokens.RefreshToken run.Token
-                with _ -> Task.FromResult (Error EmailOAuthError.Unreachable)
+                task {
+                    try
+                        return! oauth.Refresh client initialTokens.RefreshToken run.Token
+                    with _ ->
+                        return Error EmailOAuthError.Unreachable }
             if run.EndedByVault then
                 return fail PrepareSendError.Disconnected
             else
@@ -360,13 +366,13 @@ let prepareSend (vault: Vault) (oauth: EmailOAuthClient) (cancellation: Cancella
                                     match store.Read() with
                                     | Some current when String.Equals(current.Client.ClientId, client.ClientId, StringComparison.Ordinal) ->
                                         store.Save { current with Tokens = Some normalized }
-                                        return Ok normalized
+                                        return Ok (normalized, current.Recipient)
                                     | _ ->
                                         return Error PrepareSendError.Disconnected })
                         match saved with
                         | Error err -> return fail err
-                        | Ok activeTokens ->
-                            return Ok { Client = client; Recipient = recipient; AccessToken = activeTokens.AccessToken; Run = run } }
+                        | Ok (activeTokens, latestRecipient) ->
+                            return Ok { Client = client; Recipient = latestRecipient; AccessToken = activeTokens.AccessToken; Run = run } }
 
 let disconnect (vault: Vault) (oauth: EmailOAuthClient) (cancellation: CancellationToken) : Task<bool> = task {
     let! refreshToken =
