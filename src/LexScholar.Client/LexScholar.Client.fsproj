@@ -13,6 +13,7 @@
     <Compile Include="Retrieval.fs" />
     <Compile Include="Notebook.fs" />
     <Compile Include="Questions.fs" />
+    <Compile Include="EmailReadings.fs" />
     <Compile Include="FailureTexts.fs" />
     <Compile Include="NotebookView.fs" />
     <Compile Include="QuestionsView.fs" />
