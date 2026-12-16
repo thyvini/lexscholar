@@ -94,7 +94,7 @@ let private applied directory =
     use db = WorkspaceDb.create directory
     db.Database.GetAppliedMigrations() |> Seq.toList
 
-let private currentMigrations = [ "20261108000000_Initial"; "20261110000000_Projects"; "20261111000000_Documents"; "20261112000000_DocumentSummaries"; "20261123000000_LibraryDeletions"; "20261208000000_ProjectGoogleDocs"; "20261209000000_DocumentRetrievalIndex"; "20261210000000_ProjectNotes"; "20261214000000_QaEntries" ]
+let private currentMigrations = [ "20261108000000_Initial"; "20261110000000_Projects"; "20261111000000_Documents"; "20261112000000_DocumentSummaries"; "20261123000000_LibraryDeletions"; "20261208000000_ProjectGoogleDocs"; "20261209000000_DocumentRetrievalIndex"; "20261210000000_ProjectNotes"; "20261214000000_QaEntries"; "20261215000000_EmailReadings" ]
 
 [<DllImport("libc", EntryPoint = "realpath", SetLastError = true)>]
 extern nativeint private realPath(string path, nativeint resolved)
@@ -160,7 +160,7 @@ let ``fresh database applies a migration and records its history`` () =
     Assert.Equal(int64 currentMigrations.Length, unbox<int64> (scalar connection "SELECT count(*) FROM __EFMigrationsHistory"))
     // Workspace, project, document, association, summary, deletion operation, item, linked Google Doc,
     // document index state, document pages, FTS5 virtual table (+ 4 FTS5 shadow tables), project notes, and Q&A entries.
-    Assert.Equal(17L, unbox<int64> (scalar connection "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__EF%'"))
+    Assert.Equal(19L, unbox<int64> (scalar connection "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__EF%'"))
 
 [<Fact; Trait("Task", "T010")>]
 let ``reopening and repeated initialization preserve existing data and history`` () =

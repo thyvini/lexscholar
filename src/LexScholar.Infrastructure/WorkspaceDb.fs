@@ -135,6 +135,35 @@ type QaEntryRow() =
     member val PayloadJson = "" with get, set
     member val CreatedUtc = DateTimeOffset.MinValue with get, set
 
+type EmailReadingScheduleRow() =
+    member val ProjectId = Guid.Empty with get, set
+    member val Enabled = false with get, set
+    member val TimeOfDay = "" with get, set
+    member val TimeZoneId = "" with get, set
+    member val RecurringAiConsentUtc: string = null with get, set
+    member val RecurringAiProviderLabel: string = null with get, set
+    member val RecurringAiServiceHost: string = null with get, set
+    member val RecurringAiModel: string = null with get, set
+    member val LastFiredLocalDate: string = null with get, set
+    /// Sanitized skip reason wire string, or NULL when the last fire succeeded.
+    member val LastSkipReason: string = null with get, set
+    member val CreatedUtc = DateTimeOffset.MinValue with get, set
+    member val UpdatedUtc = DateTimeOffset.MinValue with get, set
+
+type EmailReadingDeliveryRow() =
+    member val Id = Guid.Empty with get, set
+    member val ProjectId = Guid.Empty with get, set
+    member val Status = "" with get, set
+    member val Trigger = "" with get, set
+    member val AttemptedUtc = DateTimeOffset.MinValue with get, set
+    member val RecipientMasked = "" with get, set
+    member val SourceDocumentCount = 0 with get, set
+    member val ProviderLabel: string = null with get, set
+    member val ServiceHost: string = null with get, set
+    member val Model: string = null with get, set
+    member val GmailMessageId: string = null with get, set
+    member val ErrorCode: string = null with get, set
+
 type WorkspaceDb(options: DbContextOptions) =
     inherit DbContext(options)
     override _.ConfigureConventions(builder: ModelConfigurationBuilder) =
@@ -243,6 +272,26 @@ type WorkspaceDb(options: DbContextOptions) =
         qa.HasIndex([| "ProjectId"; "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_ProjectId_CreatedUtc_Id") |> ignore
         qa.HasIndex([| "DocumentId"; "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_DocumentId_CreatedUtc_Id") |> ignore
         qa.HasOne<ResearchProjectRow>().WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let emailSchedule = model.Entity<EmailReadingScheduleRow>()
+        emailSchedule.ToTable("EmailReadingSchedules", fun (table: TableBuilder<EmailReadingScheduleRow>) ->
+            table.HasCheckConstraint("CK_EmailReadingSchedules_LastSkipReason", "LastSkipReason IS NULL OR LastSkipReason IN ('email_not_connected', 'ai_not_configured', 'consent_changed', 'no_sources')") |> ignore) |> ignore
+        emailSchedule.HasKey("ProjectId") |> ignore
+        emailSchedule.Property<Guid>("ProjectId").ValueGeneratedNever() |> ignore
+        emailSchedule.Property<string>("TimeOfDay").IsRequired() |> ignore
+        emailSchedule.Property<string>("TimeZoneId").IsRequired() |> ignore
+        emailSchedule.HasOne<ResearchProjectRow>().WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let emailDelivery = model.Entity<EmailReadingDeliveryRow>()
+        emailDelivery.ToTable("EmailReadingDeliveries", fun (table: TableBuilder<EmailReadingDeliveryRow>) ->
+            table.HasCheckConstraint("CK_EmailReadingDeliveries_Status", "Status IN ('accepted', 'uncertain', 'failed')") |> ignore
+            table.HasCheckConstraint("CK_EmailReadingDeliveries_Trigger", "Trigger IN ('manual', 'scheduled')") |> ignore
+            table.HasCheckConstraint("CK_EmailReadingDeliveries_SourceDocumentCount", "SourceDocumentCount >= 0") |> ignore) |> ignore
+        emailDelivery.HasKey("Id") |> ignore
+        emailDelivery.Property<Guid>("Id").ValueGeneratedNever() |> ignore
+        emailDelivery.Property<string>("Status").IsRequired() |> ignore
+        emailDelivery.Property<string>("Trigger").IsRequired() |> ignore
+        emailDelivery.Property<string>("RecipientMasked").IsRequired() |> ignore
+        emailDelivery.HasIndex([| "ProjectId"; "AttemptedUtc"; "Id" |]).HasDatabaseName("IX_EmailReadingDeliveries_ProjectId_AttemptedUtc_Id") |> ignore
+        emailDelivery.HasOne<ResearchProjectRow>().WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
 
 module WorkspaceDb =
     let databasePath dataDirectory = Path.Combine(dataDirectory, "workspace.sqlite")
