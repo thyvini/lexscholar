@@ -328,6 +328,24 @@ let ``disconnect confirmation preserves revocationConfirmed false manual guidanc
     Assert.False(doneModel.ScheduleDraft.Enabled)
     Assert.Equal(1, doneModel.Deliveries.Length)
 
+    // A schedule load started before disconnect cannot overwrite the locally
+    // disabled schedule when it answers after disconnect: the success bumps
+    // ScheduleRequest and clears LoadingSchedule, fencing the late load.
+    let loadReq = disconnecting.ScheduleRequest + 5
+    let loadingDisconnecting = { disconnecting with LoadingSchedule = true; ScheduleRequest = loadReq }
+    let doneLoading, _ =
+        update
+            (Message.DisconnectedResult
+                (Ok { RevocationConfirmed = true; DisabledSchedules = 1 }))
+            loadingDisconnecting
+    Assert.False(doneLoading.LoadingSchedule)
+    Assert.Equal(loadReq + 1, doneLoading.ScheduleRequest)
+    let lateLoad, lateLoadEff =
+        update (Message.ScheduleLoaded (loadReq, projectId, Ok (schedule projectId))) doneLoading
+    Assert.Equal(None, lateLoadEff)
+    Assert.False(lateLoad.Schedule.Value.Enabled)
+    Assert.Equal(None, lateLoad.Schedule.Value.RecurringAiProviderLabel)
+
     // Confirmed revocation says so instead.
     let revokedText = FailureTexts.emailConnectionNotice (ConnectionNotice.Disconnected(true, 2))
     Assert.Equal(Texts.emailReadingDisconnectedRevoked, revokedText)
@@ -391,8 +409,13 @@ let ``Accepted prepends the delivery and discards stale send responses`` () =
     // The acceptance-is-not-delivery disclosure is the Accepted copy.
     Assert.Contains("não garante entrega", Texts.emailReadingAccepted)
 
-    // Re-completing the same delivery does not duplicate it in history.
-    let redone, _ = update (Message.SendCompleted (req, SendOutcome.Accepted accepted)) doneModel
+    // A duplicate completion for the same request is discarded entirely: the
+    // send is no longer `Sending`, so it cannot duplicate history or replace
+    // the finished outcome.
+    let duplicate = delivery (Guid.NewGuid()) projectId DeliveryStatus.Accepted
+    let redone, redoneEff = update (Message.SendCompleted (req, SendOutcome.Accepted duplicate)) doneModel
+    Assert.Equal(None, redoneEff)
+    Assert.Equal(SendState.Accepted accepted, redone.Send)
     Assert.Equal<Guid list>([ accepted.Id; old.Id ], redone.Deliveries |> List.map _.Id)
 
 [<Fact; Trait("Task", "T007")>]
@@ -418,6 +441,16 @@ let ``Uncertain discloses check-inbox-before-retrying, never auto-retries, and r
     let idle, idleEff = update Message.DismissSendOutcome doneModel
     Assert.Equal(None, idleEff)
     Assert.Equal(SendState.Idle, idle.Send)
+    // Dismissing bumps the request counter, so a duplicate completion for the
+    // dismissed request cannot resurrect the outcome.
+    Assert.Equal(doneModel.SendRequest + 1, idle.SendRequest)
+    let late, lateEff =
+        update
+            (Message.SendCompleted (doneModel.SendRequest, SendOutcome.Uncertain uncertain))
+            idle
+    Assert.Equal(None, lateEff)
+    Assert.Equal(SendState.Idle, late.Send)
+    Assert.Equal<Guid list>([ uncertain.Id ], late.Deliveries |> List.map _.Id)
 
     let resending, resendEff = update Message.SubmitSend idle
     Assert.Equal(SendState.Sending, resending.Send)
@@ -452,10 +485,16 @@ let ``NeedsConfirmation shows the cloud preview; ConfirmSend resends confirmed a
     Assert.Equal(None, blockedEff)
     Assert.Equal(awaiting.Send, blocked.Send)
 
-    // Cancelling returns to Idle with no effect and no send.
+    // Cancelling returns to Idle with no effect and no send, and bumps the
+    // request counter so a duplicate completion cannot resurrect the preview.
     let cancelled, cancelEff = update Message.CancelSendConfirmation awaiting
     Assert.Equal(None, cancelEff)
     Assert.Equal(SendState.Idle, cancelled.Send)
+    Assert.Equal(awaiting.SendRequest + 1, cancelled.SendRequest)
+    let latePreview, latePreviewEff =
+        update (Message.SendCompleted (req, SendOutcome.NeedsConfirmation preview)) cancelled
+    Assert.Equal(None, latePreviewEff)
+    Assert.Equal(SendState.Idle, latePreview.Send)
 
     // Confirming sends exactly one confirmed request with a fresh counter.
     let confirming, confirmEff = update Message.ConfirmSend awaiting
@@ -631,6 +670,34 @@ let ``Refresh reloads schedule and deliveries for the active project and is guar
     let again, againEff = update Message.Refresh refreshing
     Assert.Equal(None, againEff)
     Assert.Equal(refreshing.ScheduleRequest, again.ScheduleRequest)
+
+[<Fact; Trait("Task", "T007")>]
+let ``Refresh during an in-flight schedule save is a no-op and does not strand SavingSchedule`` () =
+    let projectId = Guid.NewGuid()
+    let model = connectedModel projectId
+    let model, _ = update (Message.EditScheduleTimeOfDay "08:00") model
+    let model, _ = update (Message.EditScheduleTimezone "America/Sao_Paulo") model
+    let model, _ = update (Message.EditScheduleEnabled true) model
+    let saving, saveEff = update Message.SubmitSchedule model
+    Assert.True(saving.SavingSchedule)
+    Assert.True(saveEff.IsSome)
+
+    // Refresh must not bump ScheduleRequest while the save is in flight:
+    // otherwise the guarded ScheduleSaveCompleted response would be fenced
+    // and SavingSchedule would stay true forever.
+    let refreshed, refreshEff = update Message.Refresh saving
+    Assert.Equal(None, refreshEff)
+    Assert.Equal(saving.ScheduleRequest, refreshed.ScheduleRequest)
+    Assert.Equal(saving.DeliveryRequest, refreshed.DeliveryRequest)
+    Assert.True(refreshed.SavingSchedule)
+
+    // The in-flight save still completes normally after the ignored Refresh.
+    let saved = { schedule projectId with Enabled = true }
+    let doneModel, doneEff =
+        update (Message.ScheduleSaveCompleted (saving.ScheduleRequest, ScheduleOutcome.Saved saved)) refreshed
+    Assert.Equal(None, doneEff)
+    Assert.False(doneModel.SavingSchedule)
+    Assert.Equal(Some saved, doneModel.Schedule)
 
 [<Fact; Trait("Task", "T007")>]
 let ``ScheduleLoaded applies the schedule draft and lastSkipReason, stale loads are dropped`` () =
@@ -867,7 +934,8 @@ let ``delivery inline delete confirmation confirms once, deletes only the target
     let deleting, delEff = update Message.ConfirmDeleteDelivery again
     Assert.Equal(Some first.Id, deleting.DeletingDeliveryId)
     Assert.Equal(None, deleting.ConfirmingDeleteDeliveryId)
-    Assert.Equal(Some (Effect.DeleteDelivery (projectId, first.Id)), delEff)
+    Assert.Equal(loaded.DeliveryRequest + 1, deleting.DeliveryRequest)
+    Assert.Equal(Some (Effect.DeleteDelivery (projectId, deleting.DeliveryRequest, first.Id)), delEff)
     Assert.True(isBusy deleting)
 
     // A second confirm while deleting emits nothing; requesting another is ignored.
@@ -877,9 +945,31 @@ let ``delivery inline delete confirmation confirms once, deletes only the target
     Assert.Equal(None, ignoredReqEff)
     Assert.Equal(None, ignoredReq.ConfirmingDeleteDeliveryId)
 
+    // A stale delete result (older request, or landing after a project
+    // switch) is discarded and never mutates the active project's error.
+    let staleReq, staleReqEff =
+        update
+            (Message.DeliveryDeleted (deleting.DeliveryRequest - 1, projectId, first.Id, Error "atrasado"))
+            deleting
+    Assert.Equal(None, staleReqEff)
+    Assert.Equal(Some first.Id, staleReq.DeletingDeliveryId)
+    Assert.Equal(None, staleReq.DeliveryError)
+
+    let switched, _ = update (Message.SetActiveProject (Some (Guid.NewGuid()))) deleting
+    let lateDelete, lateDeleteEff =
+        update
+            (Message.DeliveryDeleted (deleting.DeliveryRequest, projectId, first.Id, Error "atrasado"))
+            switched
+    Assert.Equal(None, lateDeleteEff)
+    Assert.Equal(None, lateDelete.DeliveryError)
+    Assert.Equal(None, lateDelete.DeletingDeliveryId)
+    Assert.True(lateDelete.Deliveries.IsEmpty)
+
     // Failure keeps the entry and surfaces the error.
     let failed, _ =
-        update (Message.DeliveryDeleted (first.Id, Error "Não foi possível excluir o registro.")) deleting
+        update
+            (Message.DeliveryDeleted (deleting.DeliveryRequest, projectId, first.Id, Error "Não foi possível excluir o registro."))
+            deleting
     Assert.Equal(None, failed.DeletingDeliveryId)
     Assert.Equal(2, failed.Deliveries.Length)
     Assert.Equal(Some "Não foi possível excluir o registro.", failed.DeliveryError)
@@ -887,7 +977,8 @@ let ``delivery inline delete confirmation confirms once, deletes only the target
     // Success removes only the targeted entry.
     let retry, _ = update (Message.RequestDeleteDelivery first.Id) failed
     let deleting2, _ = update Message.ConfirmDeleteDelivery retry
-    let after, afterEff = update (Message.DeliveryDeleted (first.Id, Ok ())) deleting2
+    let after, afterEff =
+        update (Message.DeliveryDeleted (deleting2.DeliveryRequest, projectId, first.Id, Ok ())) deleting2
     Assert.Equal(None, afterEff)
     Assert.Equal<Guid list>([ second.Id ], after.Deliveries |> List.map _.Id)
     Assert.Equal(None, after.DeletingDeliveryId)
@@ -942,7 +1033,7 @@ let ``Portuguese disclosures cover scope separation revocation caveat skip-misse
     Assert.Equal(Texts.emailReadingRecipientBlank, FailureTexts.emailClientProblem ClientProblem.BlankRecipient)
     Assert.Contains("254", FailureTexts.emailClientProblem ClientProblem.RecipientTooLong)
     Assert.Equal(Texts.emailReadingRecipientInvalid, FailureTexts.emailClientProblem ClientProblem.InvalidRecipient)
-    Assert.Equal(Texts.providerRequestTooLarge, FailureTexts.emailClientProblem ClientProblem.RequestTooLarge)
+    Assert.Equal(Texts.emailReadingErrorPayloadTooLarge, FailureTexts.emailClientProblem ClientProblem.RequestTooLarge)
     Assert.Equal(Texts.genericFailure, FailureTexts.emailClientProblem ClientProblem.RequestFailed)
     Assert.Contains("HH:MM", FailureTexts.emailScheduleProblem ScheduleProblem.InvalidTimeOfDay)
     Assert.Contains("fuso horário", FailureTexts.emailScheduleProblem ScheduleProblem.BlankTimezone)

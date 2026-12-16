@@ -208,7 +208,7 @@ type Message =
     | RequestDeleteDelivery of Guid
     | CancelDeleteDelivery
     | ConfirmDeleteDelivery
-    | DeliveryDeleted of deliveryId: Guid * Result<unit, string>
+    | DeliveryDeleted of request: int * projectId: Guid * deliveryId: Guid * Result<unit, string>
 
 type Effect =
     | FetchConnection of request: int
@@ -221,7 +221,7 @@ type Effect =
     | DeleteSchedule of projectId: Guid * request: int
     | SendReading of projectId: Guid * request: int * confirmSend: bool
     | CancelSend of request: int
-    | DeleteDelivery of projectId: Guid * deliveryId: Guid
+    | DeleteDelivery of projectId: Guid * request: int * deliveryId: Guid
 
 let private emptyDraft : ClientDraft =
     { ClientId = ""; ClientSecret = ""; RecipientEmail = "" }
@@ -571,6 +571,10 @@ let update (message: Message) (model: Model) : Model * Effect option =
                 Send = SendState.Idle
                 Schedule = schedule
                 ScheduleDraft = { model.ScheduleDraft with Enabled = false }
+                // Bump + clear loading so a pre-disconnect schedule load cannot
+                // overwrite the locally disabled schedule when it lands late.
+                ScheduleRequest = model.ScheduleRequest + 1
+                LoadingSchedule = false
                 PendingRecurringConfirmation = None
                 SavingSchedule = false },
             None
@@ -618,7 +622,15 @@ let update (message: Message) (model: Model) : Model * Effect option =
             | None -> cleared, None
 
     | Message.Refresh ->
-        if model.ActiveProjectId.IsNone || model.LoadingSchedule || model.LoadingDeliveries then
+        // Guarded by every busy flag whose fenced result a reload would
+        // strand: loading, an in-flight schedule save/delete
+        // (`SavingSchedule`, whose responses require the pre-refresh
+        // `ScheduleRequest`) and an in-flight delivery delete.
+        if model.ActiveProjectId.IsNone
+           || model.LoadingSchedule
+           || model.LoadingDeliveries
+           || model.SavingSchedule
+           || model.DeletingDeliveryId.IsSome then
             model, None
         else
             startProjectLoad model
@@ -788,7 +800,11 @@ let update (message: Message) (model: Model) : Model * Effect option =
 
     | Message.CancelSendConfirmation ->
         match model.Send with
-        | SendState.AwaitingCloudConfirmation _ -> { model with Send = SendState.Idle }, None
+        | SendState.AwaitingCloudConfirmation _ ->
+            { model with
+                Send = SendState.Idle
+                SendRequest = model.SendRequest + 1 },
+            None
         | _ -> model, None
 
     | Message.CancelInFlightSend ->
@@ -804,12 +820,17 @@ let update (message: Message) (model: Model) : Model * Effect option =
     | Message.DismissSendOutcome ->
         match model.Send with
         | SendState.Accepted _ | SendState.Uncertain _ | SendState.Failed _ ->
-            { model with Send = SendState.Idle }, None
+            { model with
+                Send = SendState.Idle
+                SendRequest = model.SendRequest + 1 },
+            None
         | _ -> model, None
 
-    | Message.SendCompleted (request, outcome) when request <> model.SendRequest ->
-        model, None
-    | Message.SendCompleted (_, outcome) ->
+    // Only the in-flight send may complete: a duplicate/late completion for
+    // the same counter after the outcome was dismissed (or the preview
+    // cancelled, both of which bump the counter) must not change state.
+    | Message.SendCompleted (request, outcome)
+        when request = model.SendRequest && model.Send = SendState.Sending ->
         match outcome with
         | SendOutcome.Accepted delivery ->
             { model with
@@ -835,6 +856,7 @@ let update (message: Message) (model: Model) : Model * Effect option =
             None
         | SendOutcome.Cancelled ->
             { model with Send = SendState.Idle }, None
+    | Message.SendCompleted _ -> model, None
 
     | Message.ProviderConfigChanged ->
         // Provider change fences consent tied to the old provider: an in-flight
@@ -880,14 +902,23 @@ let update (message: Message) (model: Model) : Model * Effect option =
         match model.ConfirmingDeleteDeliveryId, model.DeletingDeliveryId, model.ActiveProjectId with
         | Some deliveryId, None, Some projectId
             when model.Deliveries |> List.exists (fun d -> d.Id = deliveryId) ->
+            let req = model.DeliveryRequest + 1
             { model with
+                DeliveryRequest = req
+                LoadingDeliveries = false
                 DeletingDeliveryId = Some deliveryId
                 ConfirmingDeleteDeliveryId = None
                 DeliveryError = None },
-            Some (Effect.DeleteDelivery (projectId, deliveryId))
+            Some (Effect.DeleteDelivery (projectId, req, deliveryId))
         | _ -> model, None
 
-    | Message.DeliveryDeleted (deliveryId, result) ->
+    // Fenced like `DeliveriesLoaded`: a late delete result after a project
+    // switch (or a reload) carries a stale request/project and is discarded
+    // instead of mutating `DeliveryError` on the now-active project.
+    | Message.DeliveryDeleted (req, projectId, deliveryId, result)
+        when req = model.DeliveryRequest
+             && model.ActiveProjectId = Some projectId
+             && model.DeletingDeliveryId = Some deliveryId ->
         match result with
         | Ok () ->
             { model with
@@ -905,3 +936,4 @@ let update (message: Message) (model: Model) : Model * Effect option =
                     if model.DeletingDeliveryId = Some deliveryId then None else model.DeletingDeliveryId
                 DeliveryError = Some (errorOrGeneric message) },
             None
+    | Message.DeliveryDeleted _ -> model, None
