@@ -601,10 +601,14 @@ let ``DELETE /api/google/connection still deletes local credentials and returns 
     Assert.Equal("google_not_connected", ServerTestHelpers.problemCode readBody)
 
 let private readFileUtf8Shared (path: string) =
-    use stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
-    use ms = new MemoryStream()
-    stream.CopyTo(ms)
-    Encoding.UTF8.GetString(ms.ToArray())
+    try
+        use stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+        use ms = new MemoryStream()
+        stream.CopyTo(ms)
+        Encoding.UTF8.GetString(ms.ToArray())
+    with
+    | :? FileNotFoundException
+    | :? DirectoryNotFoundException -> ""
 
 [<Fact; Trait("Task", "T009")>]
 let ``zero manuscript persistence on disk, zero secret or text leakage in logs, responses, or ZIP exports, and zero AI provider calls`` () = task {

@@ -59,7 +59,7 @@ repo="$(git remote get-url origin | sed -E 's#(\.git)?/*$##; s#^.*github\.com[:/
 
 # --- Acting as the reviewer app -------------------------------------------
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-json_field() { python3 -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
+json_field() { jq -er --arg k "$1" '.[$k]'; }
 # A short-lived JWT signed with the app's key, exchanged for an installation
 # token for this repository. Each call mints a fresh one (they last an hour).
 bot_token() {
@@ -189,15 +189,7 @@ if [ "$provider" = "gemini" ]; then
     tail -5 "$log" >&2
     exit 1
   fi
-  if ! python3 -c '
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as fh:
-    data = json.load(fh)
-if data.get("status") != "SUCCESS" or not (data.get("response") or "").strip():
-    sys.exit(1)
-with open(sys.argv[2], "w", encoding="utf-8") as out:
-    out.write(data["response"].rstrip() + "\n")
-' "$work/agy.json" "$work/review.md" 2>>"$log"; then
+  if ! jq -er 'select(.status == "SUCCESS") | (.response // "") | sub("[ \t\r\n]+$"; "") | select(length > 0)' "$work/agy.json" >"$work/review.md" 2>>"$log"; then
     echo "Antigravity CLI (agy) did not return a successful review; see $log" >&2
     cat "$work/agy.json" >>"$log" 2>/dev/null || true
     tail -5 "$log" >&2
@@ -259,38 +251,22 @@ EOF
   # Keep only the text of the last assistant message; the rest is session
   # bookkeeping and tool events. Text parts are grouped by message rather than
   # assumed consecutive, so interleaved tool events cannot split the answer.
-  if ! python3 - "$work/opencode.ndjson" "$work/review.md" <<'PY' 2>>"$log"; then
-import json, sys
-messages = {}
-order = []
-with open(sys.argv[1], encoding="utf-8") as events:
-    for line in events:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        part = event.get("part") or {}
-        if event.get("type") != "text" or not part.get("text"):
-            continue
-        message_id = part.get("messageID") or ""
-        if message_id not in messages:
-            messages[message_id] = []
-            order.append(message_id)
-        messages[message_id].append(part["text"])
-text = ""
-for message_id in reversed(order):
-    candidate = "".join(messages[message_id]).strip()
-    if candidate:
-        text = candidate
-        break
-if not text:
-    sys.exit(1)
-with open(sys.argv[2], "w", encoding="utf-8") as out:
-    out.write(text + "\n")
-PY
+  if ! jq -Rsr '
+    [ split("\n")[]
+      | select(length > 0)
+      | (try fromjson catch empty)
+      | select(.type == "text" and ((.part.text // "") | length > 0))
+      | { id: (.part.messageID // ""), text: .part.text }
+    ]
+    | reduce .[] as $item ({ order: [], byId: {} };
+        if (.byId | has($item.id)) then
+          .byId[$item.id] += $item.text
+        else
+          .order += [$item.id] | .byId[$item.id] = $item.text
+        end)
+    | [ .order[] as $id | (.byId[$id] | gsub("^[ \t\r\n]+|[ \t\r\n]+$"; "")) | select(length > 0) ]
+    | last // empty
+  ' "$work/opencode.ndjson" >"$work/review.md" 2>>"$log" || [ ! -s "$work/review.md" ]; then
     echo "OpenCode did not return a successful review; see $log" >&2
     tail -5 "$log" >&2
     exit 1

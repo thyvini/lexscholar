@@ -20,9 +20,9 @@ specification or approval of every design decision:
 | --- | --- | --- |
 | F007 | Read-only Google Docs | Complete in v0.6.0 (`T001`–`T010`). |
 | F008 | Large PDFs and local retrieval | Complete in v0.7.0 (`T001`–`T012`). |
-| F009 | Self-contained email readings taking 10–15 minutes | Implemented on `release/0.10.0` (`T001`–`T011`). |
+| F009 | Self-contained email readings taking 10–15 minutes | Complete in v0.10.0 (`T001`–`T011`). |
 | F010 | Notebook | Complete in v0.8.0 (`T001`–`T011`). |
-| F011 | Questions and answers | Complete on `release/0.9.0` (`T001`–`T010`, pending release). |
+| F011 | Questions and answers | v0.9.0 (`T001`–`T010`). |
 
 Mobile and cloud work are outside the current direction. This is not permission
 to add either to a feature. A future feature's approved specification decides

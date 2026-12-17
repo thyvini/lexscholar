@@ -327,13 +327,22 @@ let storeFor (directory: string) (coordination: LibraryCoordination) : ER.SendSt
                 if cut.Length > 0 && Char.IsHighSurrogate(cut[cut.Length - 1]) then cut.Substring(0, cut.Length - 1) else cut
 
         let loadBoundedPageText (documentId: Guid) (pageCount: int) (remaining: int) : string =
-            let rec loop page textsRev totalChars =
-                if page > pageCount || totalChars >= remaining then
+            let rec loop firstPage textsRev totalChars =
+                if firstPage > pageCount || totalChars >= remaining then
                     textsRev |> List.rev |> String.concat "\n"
                 else
-                    match RetrievalRepository.getPageTexts directory [ (documentId, page) ] with
-                    | [] -> loop (page + 1) textsRev totalChars
-                    | pageText :: _ -> loop (page + 1) (pageText.Text :: textsRev) (totalChars + pageText.Text.Length + 1)
+                    let lastPage = min pageCount (firstPage + 49)
+                    let indexed =
+                        [ firstPage .. lastPage ]
+                        |> List.map (fun page -> documentId, page)
+                        |> RetrievalRepository.getPageTexts directory
+                        |> List.sortBy _.PageNumber
+                    let nextTextsRev, nextTotalChars =
+                        ((textsRev, totalChars), indexed)
+                        ||> List.fold (fun (texts, count) pageText ->
+                            if count >= remaining then texts, count
+                            else pageText.Text :: texts, count + pageText.Text.Length + 1)
+                    loop (lastPage + 1) nextTextsRev nextTotalChars
             if remaining <= 0 || pageCount <= 0 then "" else loop 1 [] 0
 
         match LibraryRepository.listForProject directory projectId with

@@ -115,13 +115,19 @@ let ``schedule CRUD roundtrips LastSkipReason, claim is idempotent, disable-all 
     Assert.Equal(Some s, EmailReadingRepository.findSchedule dir.Path projectId)
 
     // Upsert edit: change time, keep CreatedUtc of existing row, set skip reason
-    let edited = { s with TimeOfDay = "08:15"; UpdatedUtc = now.AddMinutes(10.0); LastSkipReason = Some ScheduleSkipReason.NoSources }
+    let edited = { s with TimeOfDay = "08:15"; TimeZoneId = "  America/Sao_Paulo  "; CreatedUtc = now.AddHours(1.0); UpdatedUtc = now.AddMinutes(10.0); LastSkipReason = Some ScheduleSkipReason.NoSources }
     EmailReadingRepository.upsertSchedule coordination dir.Path edited
-    Assert.Equal(Some edited, EmailReadingRepository.findSchedule dir.Path projectId)
+    let persisted = EmailReadingRepository.findSchedule dir.Path projectId |> Option.get
+    Assert.Equal("America/Sao_Paulo", persisted.TimeZoneId)
+    Assert.Equal(s.CreatedUtc, persisted.CreatedUtc)
+    Assert.Equal(edited.TimeOfDay, persisted.TimeOfDay)
+    Assert.Equal(edited.LastSkipReason, persisted.LastSkipReason)
 
     // Claim date: first claim wins, second same-date claim does not
     Assert.True(EmailReadingRepository.tryClaimScheduleDate coordination dir.Path projectId "2026-12-15" (now.AddMinutes(20.0)))
     Assert.False(EmailReadingRepository.tryClaimScheduleDate coordination dir.Path projectId "2026-12-15" (now.AddMinutes(21.0)))
+    Assert.False(EmailReadingRepository.tryClaimScheduleDate coordination dir.Path projectId "not-a-date" (now.AddMinutes(21.0)))
+    Assert.False(EmailReadingRepository.tryClaimScheduleDate coordination dir.Path projectId "" (now.AddMinutes(21.0)))
     let claimed = EmailReadingRepository.findSchedule dir.Path projectId |> Option.get
     Assert.Equal(Some "2026-12-15", claimed.LastFiredLocalDate)
 
