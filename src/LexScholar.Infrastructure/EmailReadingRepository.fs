@@ -36,9 +36,17 @@ let private scheduleOf (row: EmailReadingScheduleRow) : EmailReadingSchedule =
     | Error _ -> invalidRow ()
     | Ok _ -> ()
 
-    match ReadingTimeZoneId.create row.TimeZoneId with
-    | Error _ -> invalidRow ()
-    | Ok _ -> ()
+    let normalizedTimeZoneId =
+        match ReadingTimeZoneId.create row.TimeZoneId with
+        | Error _ -> invalidRow ()
+        | Ok value -> value.Value
+
+    let lastFiredLocalDate = textOpt row.LastFiredLocalDate
+    match lastFiredLocalDate with
+    | Some value ->
+        let mutable parsed = DateOnly.MinValue
+        if not (DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, &parsed)) then invalidRow ()
+    | None -> ()
 
     let consent =
         match textOpt row.RecurringAiConsentUtc, textOpt row.RecurringAiProviderLabel, textOpt row.RecurringAiServiceHost, textOpt row.RecurringAiModel with
@@ -63,12 +71,12 @@ let private scheduleOf (row: EmailReadingScheduleRow) : EmailReadingSchedule =
     { ProjectId = row.ProjectId
       Enabled = row.Enabled
       TimeOfDay = row.TimeOfDay
-      TimeZoneId = row.TimeZoneId
+      TimeZoneId = normalizedTimeZoneId
       RecurringAiConsentUtc = consentUtc
       RecurringAiProviderLabel = providerLabel
       RecurringAiServiceHost = serviceHost
       RecurringAiModel = model
-      LastFiredLocalDate = textOpt row.LastFiredLocalDate
+      LastFiredLocalDate = lastFiredLocalDate
       LastSkipReason = skipReason
       CreatedUtc = row.CreatedUtc
       UpdatedUtc = row.UpdatedUtc }
@@ -76,7 +84,7 @@ let private scheduleOf (row: EmailReadingScheduleRow) : EmailReadingSchedule =
 let private applySchedule (row: EmailReadingScheduleRow) (schedule: EmailReadingSchedule) : unit =
     row.Enabled <- schedule.Enabled
     row.TimeOfDay <- schedule.TimeOfDay
-    row.TimeZoneId <- schedule.TimeZoneId
+    row.TimeZoneId <- (ReadingTimeZoneId.create schedule.TimeZoneId |> Result.map _.Value |> Result.defaultWith (fun _ -> invalidRow ()))
     row.RecurringAiConsentUtc <- schedule.RecurringAiConsentUtc |> Option.map utcText |> optText
     row.RecurringAiProviderLabel <- optText schedule.RecurringAiProviderLabel
     row.RecurringAiServiceHost <- optText schedule.RecurringAiServiceHost
@@ -209,7 +217,9 @@ let tryClaimScheduleDate
 
         let row = db.Set<EmailReadingScheduleRow>().Find(projectId)
 
-        if obj.ReferenceEquals(row, null) || textOpt row.LastFiredLocalDate = Some localDate then
+        let mutable parsedDate = DateOnly.MinValue
+        let validDate = DateOnly.TryParseExact(localDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, &parsedDate)
+        if not validDate || obj.ReferenceEquals(row, null) || textOpt row.LastFiredLocalDate = Some localDate then
             false
         else
             row.LastFiredLocalDate <- localDate

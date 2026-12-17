@@ -438,6 +438,31 @@ let ``send-now cloud preview then confirmed accepted and local loopback accepted
     Assert.Equal(2, email.SendRequests.Length)
 
 [<Fact; Trait("Task", "T006")>]
+let ``send-now returns gmail_unavailable when pre-send refresh fails without recording or delivering`` () =
+    let chat = new FakeChatService(ChatScript.Reply "Leitura substantiva para envio.")
+    use email = new FakeEmailService(onToken = fun _ _ -> EmailStatus 503)
+    use harness = TestHarness.Start(summaryHandler = chat, emailHandler = email)
+    let expired : EmailReadingAccess.EmailAuthRecord =
+        { Client = { ClientId = "email-client.apps.googleusercontent.com"; ClientSecret = clientSecret }
+          Recipient = { Value = fullRecipient }
+          Tokens =
+            Some
+                { AccessToken = accessToken
+                  RefreshToken = refreshToken
+                  ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(-10.0)
+                  Scope = GmailSendScope.value } }
+    EmailReadingAuthStore.save harness.Root expired
+    SummaryJobsAccess.seedLocalProvider harness.Root
+    let projectId, _ = setupProjectWithSource harness.Client harness.Root "Projeto Refresh" "refresh.pdf"
+    let status, body, _, _ =
+        sendRaw harness.Client HttpMethod.Post $"/api/projects/{projectId:D}/email-reading/send"
+            (Some "{}") (Some (csrfToken harness.Client)) (sameOrigin harness.Client)
+    Assert.Equal(HttpStatusCode.ServiceUnavailable, status)
+    Assert.Equal("gmail_unavailable", ServerTestHelpers.problemCode body)
+    Assert.Empty(email.SendRequests)
+    Assert.Empty(EmailReadingRepository.listDeliveries harness.Root projectId)
+
+[<Fact; Trait("Task", "T006")>]
 let ``send-now uncertain returns 202 with one Gmail call and certain rejection returns 502 gmail_rejected with failed delivery`` () =
     let chat = new FakeChatService(ChatScript.Reply "Leitura substantiva para envio.")
     let email =

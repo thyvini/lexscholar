@@ -441,8 +441,10 @@ let private nextFireText (schedule: EmailReadings.ScheduleState) : string option
                 let candidate =
                     if today > localNow && schedule.LastFiredLocalDate <> Some todayText then today
                     else today.AddDays(1.0)
-                let formatted = candidate.ToString("dd/MM/yyyy HH:mm", Globalization.CultureInfo.InvariantCulture)
-                Some $"{formatted} ({timezoneId})"
+                if zone.IsInvalidTime(candidate) then Some fallback
+                else
+                    let formatted = candidate.ToString("dd/MM/yyyy HH:mm", Globalization.CultureInfo.InvariantCulture)
+                    Some $"{formatted} ({timezoneId})"
             with _ -> Some fallback
     | _ -> None
 
