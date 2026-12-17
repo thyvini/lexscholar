@@ -510,6 +510,7 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
             "novalidate" => true
             on.submit (fun _ -> dispatch EmailReadings.Message.SubmitSchedule)
             "onsubmit:preventDefault" => true
+            let scheduleBusy = model.SavingSchedule || model.LoadingSchedule
             div {
                 attr.``class`` "email-readings-field"
                 label {
@@ -521,12 +522,12 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
                     attr.``type`` "checkbox"
                     "data-testid" => "email-schedule-enabled"
                     attr.``checked`` model.ScheduleDraft.Enabled
-                    attr.disabled model.SavingSchedule
+                    attr.disabled scheduleBusy
                     on.change (fun event -> dispatch (EmailReadings.Message.EditScheduleEnabled (event.Value :?> bool)))
                 }
             }
-            field "email-schedule-time" Texts.emailReadingScheduleTimeLabel "email-schedule-time" "text" Texts.emailReadingScheduleTimePlaceholder model.ScheduleDraft.TimeOfDay model.SavingSchedule (fun value -> dispatch (EmailReadings.Message.EditScheduleTimeOfDay value))
-            field "email-schedule-timezone" Texts.emailReadingScheduleTimezoneLabel "email-schedule-timezone" "text" Texts.emailReadingScheduleTimezonePlaceholder model.ScheduleDraft.TimezoneId model.SavingSchedule (fun value -> dispatch (EmailReadings.Message.EditScheduleTimezone value))
+            field "email-schedule-time" Texts.emailReadingScheduleTimeLabel "email-schedule-time" "text" Texts.emailReadingScheduleTimePlaceholder model.ScheduleDraft.TimeOfDay scheduleBusy (fun value -> dispatch (EmailReadings.Message.EditScheduleTimeOfDay value))
+            field "email-schedule-timezone" Texts.emailReadingScheduleTimezoneLabel "email-schedule-timezone" "text" Texts.emailReadingScheduleTimezonePlaceholder model.ScheduleDraft.TimezoneId scheduleBusy (fun value -> dispatch (EmailReadings.Message.EditScheduleTimezone value))
             cond model.ScheduleError <| function
                 | None -> empty ()
                 | Some problem ->
@@ -542,7 +543,7 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
                     attr.``type`` "submit"
                     attr.``class`` "email-readings-schedule-save"
                     "data-testid" => "email-schedule-save"
-                    attr.disabled model.SavingSchedule
+                    attr.disabled scheduleBusy
                     text (if model.SavingSchedule then Texts.emailReadingScheduleSaving else Texts.emailReadingScheduleSave)
                 }
                 cond model.Schedule <| function
