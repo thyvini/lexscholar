@@ -103,16 +103,16 @@ jobs:
           uname -a
           if [ "$actual_os" = Darwin ]; then sw_vers; else cat /etc/os-release; fi
 
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
       - name: OpenCode permission and package path regressions
         shell: bash
         run: |
           set -euo pipefail
-          python3 tests/test_opencode_permissions.py
+          dotnet fsi tests/test-opencode-permissions.fsx
           bash tests/scripts/package-workspace-tests.sh
-
-      - uses: actions/setup-dotnet@v5
-        with:
-          global-json-file: global.json
 
       - name: Cache NuGet packages
         id: nuget-cache

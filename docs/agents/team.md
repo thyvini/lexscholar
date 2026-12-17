@@ -165,7 +165,7 @@ do not exercise a real push, integration, scheduled action, or every command
 spelling. Automation permissions cannot restrict the payload: Conductor must use
 only the documented one-shot action, never an arbitrary or recurring action.
 
-For the narrowed defaults, `python3 tests/test_opencode_permissions.py` checks
+For the narrowed defaults, `dotnet fsi tests/test-opencode-permissions.fsx` checks
 representative project rule matches, not OpenCode's shell scanner. On v2.4.2,
 `opencode debug agents` showed the later role rules: Sentinel denies shell,
 edit and external access, Conductor denies an unrelated shell command and
