@@ -148,3 +148,40 @@ type WorkspaceDbModelSnapshot() =
         qa.HasIndex([| "ProjectId"; "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_ProjectId_CreatedUtc_Id") |> ignore
         qa.HasIndex([| "DocumentId"; "CreatedUtc"; "Id" |]).HasDatabaseName("IX_QaEntries_DocumentId_CreatedUtc_Id") |> ignore
         qa.HasOne("LexScholar.Infrastructure.ResearchProjectRow", null).WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let emailSchedule = model.Entity("LexScholar.Infrastructure.EmailReadingScheduleRow")
+        emailSchedule.ToTable("EmailReadingSchedules", fun (table: TableBuilder) ->
+            table.HasCheckConstraint("CK_EmailReadingSchedules_LastSkipReason", "LastSkipReason IS NULL OR LastSkipReason IN ('email_not_connected', 'ai_not_configured', 'consent_changed', 'no_sources')") |> ignore) |> ignore
+        emailSchedule.Property<System.Guid>("ProjectId").ValueGeneratedNever().HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<bool>("Enabled").HasColumnType("INTEGER") |> ignore
+        emailSchedule.Property<string>("TimeOfDay").IsRequired().HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<string>("TimeZoneId").IsRequired().HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<string>("RecurringAiConsentUtc").HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<string>("RecurringAiProviderLabel").HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<string>("RecurringAiServiceHost").HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<string>("RecurringAiModel").HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<string>("LastFiredLocalDate").HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<string>("LastSkipReason").HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<System.DateTimeOffset>("CreatedUtc").HasConversion<UtcDateTimeOffsetConverter>().HasColumnType("TEXT") |> ignore
+        emailSchedule.Property<System.DateTimeOffset>("UpdatedUtc").HasConversion<UtcDateTimeOffsetConverter>().HasColumnType("TEXT") |> ignore
+        emailSchedule.HasKey("ProjectId") |> ignore
+        emailSchedule.HasOne("LexScholar.Infrastructure.ResearchProjectRow", null).WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore
+        let emailDelivery = model.Entity("LexScholar.Infrastructure.EmailReadingDeliveryRow")
+        emailDelivery.ToTable("EmailReadingDeliveries", fun (table: TableBuilder) ->
+            table.HasCheckConstraint("CK_EmailReadingDeliveries_Status", "Status IN ('accepted', 'uncertain', 'failed')") |> ignore
+            table.HasCheckConstraint("CK_EmailReadingDeliveries_Trigger", "Trigger IN ('manual', 'scheduled')") |> ignore
+            table.HasCheckConstraint("CK_EmailReadingDeliveries_SourceDocumentCount", "SourceDocumentCount >= 0") |> ignore) |> ignore
+        emailDelivery.Property<System.Guid>("Id").ValueGeneratedNever().HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<System.Guid>("ProjectId").HasConversion<CanonicalGuidConverter>().HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<string>("Status").IsRequired().HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<string>("Trigger").IsRequired().HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<System.DateTimeOffset>("AttemptedUtc").HasConversion<UtcDateTimeOffsetConverter>().HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<string>("RecipientMasked").IsRequired().HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<int>("SourceDocumentCount").HasColumnType("INTEGER") |> ignore
+        emailDelivery.Property<string>("ProviderLabel").HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<string>("ServiceHost").HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<string>("Model").HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<string>("GmailMessageId").HasColumnType("TEXT") |> ignore
+        emailDelivery.Property<string>("ErrorCode").HasColumnType("TEXT") |> ignore
+        emailDelivery.HasKey("Id") |> ignore
+        emailDelivery.HasIndex([| "ProjectId"; "AttemptedUtc"; "Id" |]).HasDatabaseName("IX_EmailReadingDeliveries_ProjectId_AttemptedUtc_Id") |> ignore
+        emailDelivery.HasOne("LexScholar.Infrastructure.ResearchProjectRow", null).WithMany().HasForeignKey("ProjectId").OnDelete(DeleteBehavior.Cascade) |> ignore

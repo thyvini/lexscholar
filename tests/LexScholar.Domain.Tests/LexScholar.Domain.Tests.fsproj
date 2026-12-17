@@ -17,6 +17,7 @@
     <Compile Include="BackgroundSummaryTests.fs" />
     <Compile Include="NotebookDomainTests.fs" />
     <Compile Include="QuestionsDomainTests.fs" />
+    <Compile Include="EmailReadingDomainTests.fs" />
     <ProjectReference Include="../../src/LexScholar.Domain/LexScholar.Domain.fsproj" />
     <PackageReference Include="xunit.v3" />
   </ItemGroup>

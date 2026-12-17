@@ -157,3 +157,78 @@ let questionsCode (code: string) (reason: string option) : string =
 
 let questionsCitationStatusText (status: Questions.QaCitationStatus) : string =
     Questions.citationStatusText status
+
+let emailClientProblem = function
+    | EmailReadings.ClientProblem.MissingClientId -> Texts.emailReadingClientMissingId
+    | EmailReadings.ClientProblem.InvalidClientId -> Texts.emailReadingClientInvalidId
+    | EmailReadings.ClientProblem.MissingClientSecret -> Texts.emailReadingClientMissingSecret
+    | EmailReadings.ClientProblem.InvalidClientSecret -> Texts.emailReadingClientInvalidSecret
+    | EmailReadings.ClientProblem.BlankRecipient -> Texts.emailReadingRecipientBlank
+    | EmailReadings.ClientProblem.RecipientTooLong -> Texts.emailReadingRecipientTooLong
+    | EmailReadings.ClientProblem.InvalidRecipient -> Texts.emailReadingRecipientInvalid
+    | EmailReadings.ClientProblem.RequestTooLarge -> Texts.emailReadingErrorPayloadTooLarge
+    | EmailReadings.ClientProblem.RequestFailed -> Texts.genericFailure
+
+let emailConnectionNotice = function
+    | EmailReadings.ConnectionNotice.ClientSaved -> Texts.emailReadingClientSaved
+    | EmailReadings.ConnectionNotice.ReturnConnected -> Texts.emailReadingReturnConnected
+    | EmailReadings.ConnectionNotice.ReturnDenied -> Texts.emailReadingReturnDenied
+    | EmailReadings.ConnectionNotice.ReturnFailed -> Texts.emailReadingReturnFailed
+    | EmailReadings.ConnectionNotice.Disconnected(true, _) -> Texts.emailReadingDisconnectedRevoked
+    | EmailReadings.ConnectionNotice.Disconnected(false, _) -> Texts.emailReadingDisconnectedUnconfirmed
+    | EmailReadings.ConnectionNotice.ConnectFailed -> Texts.emailReadingConnectFailed
+    | EmailReadings.ConnectionNotice.DisconnectFailed -> Texts.emailReadingDisconnectFailed
+    | EmailReadings.ConnectionNotice.LoadFailed -> Texts.emailReadingLoadFailed
+    | EmailReadings.ConnectionNotice.ClientValidationFailed problem -> emailClientProblem problem
+
+let emailScheduleProblem = function
+    | EmailReadings.ScheduleProblem.InvalidTimeOfDay -> Texts.emailReadingErrorInvalidTimeOfDay
+    | EmailReadings.ScheduleProblem.BlankTimezone -> Texts.emailReadingErrorBlankTimezone
+    | EmailReadings.ScheduleProblem.TimezoneTooLong -> Texts.emailReadingErrorTimezoneTooLong
+    | EmailReadings.ScheduleProblem.InvalidTimezone -> Texts.emailReadingErrorInvalidTimezone
+    | EmailReadings.ScheduleProblem.RequestTooLarge -> Texts.emailReadingErrorPayloadTooLarge
+    | EmailReadings.ScheduleProblem.RequestFailed -> Texts.genericFailure
+
+/// Maps every F009 HTTP problem `code` in `contracts/http-api.yaml` to the
+/// Brazilian Portuguese message the App seam puts in `Model` errors /
+/// `SendState.Failed`. Unrecognized codes degrade to the transport text and
+/// never leak provider details. `confirmation_required` is normally handled
+/// as a state (preview), never shown as an error; its mapping is a fallback.
+let emailCode (code: string) : string =
+    match code with
+    | "confirmation_required" -> Texts.emailReadingErrorConfirmationRequired
+    | "email_not_connected" -> Texts.emailReadingErrorNotConnected
+    | "email_client_not_configured" -> Texts.emailReadingErrorClientNotConfigured
+    | "email_auth_expired" -> Texts.emailReadingErrorAuthExpired
+    | "provider_changed" -> Texts.emailReadingErrorProviderChanged
+    | "no_sources" -> Texts.emailReadingErrorNoSources
+    | "invalid_email_client" -> Texts.emailReadingErrorInvalidClient
+    | "invalid_email_reading_request" -> Texts.emailReadingErrorInvalidRequest
+    | "invalid_schedule" -> Texts.emailReadingErrorInvalidSchedule
+    | "gmail_rejected" -> Texts.emailReadingErrorGmailRejected
+    | "gmail_unavailable" -> Texts.emailReadingErrorGmailUnavailable
+    | "ai_unusable_response" -> Texts.emailReadingErrorAiUnusable
+    | "summary_not_configured" -> Texts.emailReadingErrorProviderNotConfigured
+    | "project_not_found" -> Texts.missingProject
+    | "payload_too_large" -> Texts.emailReadingErrorPayloadTooLarge
+    | "rate_limited" -> Texts.emailReadingErrorRateLimited
+    | "antiforgery_failed" -> Texts.emailReadingErrorAntiforgery
+    | _ -> Texts.emailReadingErrorTransport
+
+/// Maps a sanitized delivery `errorCode` recorded by the server to copy.
+let emailDeliveryErrorCode (code: string option) : string =
+    match code with
+    | Some "gmail_ambiguous" -> Texts.emailReadingUncertain
+    | Some "gmail_rejected" -> Texts.emailReadingErrorGmailRejected
+    | Some "gmail_auth_expired" -> Texts.emailReadingErrorAuthExpired
+    | Some _ -> Texts.genericFailure
+    | None -> ""
+
+let emailSkipReasonText (reason: LexScholar.Domain.ScheduleSkipReason option) : string =
+    EmailReadings.skipReasonText reason
+
+let emailDeliveryStatusText (status: LexScholar.Domain.DeliveryStatus) : string =
+    EmailReadings.deliveryStatusText status
+
+let emailDeliveryTriggerText (trigger: LexScholar.Domain.DeliveryTrigger) : string =
+    EmailReadings.deliveryTriggerText trigger

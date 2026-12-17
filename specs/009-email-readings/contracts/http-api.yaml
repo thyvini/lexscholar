@@ -1,0 +1,504 @@
+openapi: 3.1.0
+info:
+  title: LexScholar Self-Contained Email Readings API (F009)
+  version: 0.10.0
+  description: >
+    Local loopback-only HTTP contract for F009 Email Readings.
+    All responses include `Cache-Control: no-store` (including the OAuth callback redirect).
+    All unsafe methods (`POST`, `PUT`, `DELETE`) require same-origin `Host`/`Origin`
+    validation and a valid `X-CSRF-TOKEN` header from `GET /api/antiforgery`.
+    The full recipient address, OAuth client secret/tokens/codes, PDF text, reading
+    text, and email body are never returned and never logged. Nullable fields use
+    OpenAPI 3.1 `type: [string, "null"]` (or the array equivalent) — the OpenAPI 3.0
+    nullable keyword is never used. Gmail authorization is completely separate from F007 Google Docs;
+    AI composition uses only the F013-configured provider. Uncertain sends are never
+    auto-retried; an HTTP 200/202 acceptance does not guarantee inbox delivery.
+servers:
+  - url: http://127.0.0.1:5000
+    description: Local LexScholar host (loopback port is deployment-specific)
+
+paths:
+  /api/email/connection:
+    get:
+      summary: Get Gmail send-only connection status (no secrets, recipient masked)
+      responses:
+        '200':
+          description: Connection status
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailConnectionStatus'
+    delete:
+      summary: Disconnect Gmail sending — cancels in-flight sends, deletes local credentials, disables all schedules, best-effort Google revocation (CSRF + Origin protected)
+      description: >
+        The researcher must first be shown the Google project-wide revocation caveat:
+        programmatic revocation can remove all OAuth scopes granted to the same Google
+        Cloud project. Local credentials are deleted even if remote revocation cannot
+        be confirmed. Delivery-history metadata rows are retained (deletable per project);
+        schedules are disabled, not deleted. Mirrors F007 `DELETE /api/google/connection`:
+        when `revocationConfirmed` is `false`, the UI must show manual-revocation
+        guidance (check Google account permissions) even though local credentials are gone.
+      responses:
+        '200':
+          description: Disconnected (local credentials deleted)
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revocationConfirmed, disabledSchedules]
+                properties:
+                  revocationConfirmed:
+                    type: boolean
+                    description: True when remote revocation was acknowledged or no token existed to revoke; false when a token existed but Google did not acknowledge revocation (local credentials are still deleted — show manual-revocation guidance)
+                  disabledSchedules:
+                    type: integer
+                    minimum: 0
+                    description: Number of schedules disabled by this disconnect
+        '401':
+          description: Missing/invalid antiforgery token or Origin (`antiforgery_failed`)
+
+  /api/email/client:
+    put:
+      summary: Save Gmail Desktop OAuth client identity and explicit recipient address (CSRF + Origin protected, 16 KiB cap)
+      description: >
+        Same `clientId` (case-sensitive) with blank/absent `clientSecret` retains the
+        saved secret and existing tokens. A different `clientId` requires a non-empty
+        secret, cancels in-flight sends, and clears tokens. Changing only the recipient
+        never clears tokens. The secret is never echoed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientId, recipientEmail]
+              properties:
+                clientId:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Researcher's own Google Cloud Desktop OAuth Client ID
+                clientSecret:
+                  type: [string, "null"]
+                  maxLength: 512
+                  description: New client secret; null/blank retains the saved secret only when clientId is unchanged
+                recipientEmail:
+                  type: string
+                  minLength: 1
+                  maxLength: 254
+                  format: email
+                  description: Explicit recipient address configured by the researcher (stored owner-only; returned only masked)
+      responses:
+        '200':
+          description: Updated connection status (secret never echoed, recipient masked)
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailConnectionStatus'
+        '400':
+          description: Invalid client/recipient (`invalid_email_client`)
+        '413':
+          description: Request body exceeds 16 KiB (`payload_too_large`)
+
+  /api/email/connect:
+    post:
+      summary: Start Gmail send-only authorization (CSRF + Origin protected, 4 KiB cap)
+      description: >
+        Creates single-use PKCE `state` (10-minute in-memory pending authorization) and
+        redirects the browser to Google consent requesting only
+        `https://www.googleapis.com/auth/gmail.send`. `redirect_uri` is derived strictly
+        from the connection's local port at `/api/email/callback`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+      responses:
+        '302':
+          description: Redirect to Google authorization URL
+          headers:
+            Location:
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+        '409':
+          description: Gmail client not configured yet (`email_client_not_configured`)
+        '413':
+          description: Request body exceeds 4 KiB (`payload_too_large`)
+
+  /api/email/callback:
+    get:
+      summary: Gmail OAuth loopback callback (safe GET, single-use state + PKCE verifier)
+      description: >
+        Validates fresh single-use `state`, exchanges the code with the PKCE verifier,
+        verifies the `gmail.send` scope, saves tokens owner-only, then redirects to
+        `/?email=connected|denied|failed`. Query values are never logged.
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema: { type: string }
+        - name: state
+          in: query
+          required: false
+          schema: { type: string }
+        - name: error
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        '302':
+          description: Redirect to `/?email=connected`, `/?email=denied`, or `/?email=failed`
+          headers:
+            Location:
+              schema: { type: string, enum: ['/?email=connected', '/?email=denied', '/?email=failed'] }
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+
+  /api/projects/{projectId}/email-reading/send:
+    post:
+      summary: Compose (with required cloud confirmation) and send one reading now (CSRF + Origin protected, 16 KiB cap)
+      description: >
+        Exactly one Gmail submission per call; never auto-retried. Cloud AI requires
+        `confirmSend: true` after a `409 confirmation_required` preview (provider,
+        host, model, exact source filenames, masked recipient); loopback AI proceeds
+        without it. `accepted` → 201; `uncertain` → 202 (check inbox before any
+        explicit retry); certain Gmail rejection → 502 with a `failed` delivery recorded.
+      parameters:
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirmSend:
+                  type: boolean
+                  default: false
+                  description: Required for cloud AI after the confirmation preview; ignored for loopback AI
+      responses:
+        '201':
+          description: Reading composed and accepted by Gmail (acceptance is not inbox delivery)
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, delivery]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [accepted]
+                  delivery:
+                    $ref: '#/components/schemas/EmailReadingDelivery'
+        '202':
+          description: >
+            Uncertain outcome — the message may already have been accepted by Gmail.
+            No automatic retry occurs; check the inbox before explicitly retrying.
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, delivery]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [uncertain]
+                  delivery:
+                    $ref: '#/components/schemas/EmailReadingDelivery'
+        '400':
+          description: Invalid request body (`invalid_email_reading_request`)
+        '401':
+          description: Gmail authorization expired/rejected on refresh (`email_auth_expired`)
+        '404':
+          description: Project not found (`project_not_found`)
+        '409':
+          description: >
+            `confirmation_required` (cloud AI preview: providerLabel, serviceHost, model,
+            source documents, masked recipient — nothing sent yet),
+            `email_not_connected`, `provider_changed`, or `no_sources`
+            (no usable project sources; zero AI/Gmail calls)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/EmailProblem'
+        '413':
+          description: Request body exceeds 16 KiB (`payload_too_large`)
+        '429':
+          description: AI provider rate limit before any Gmail submission (`rate_limited`, no delivery recorded)
+        '502':
+          description: Certain Gmail rejection after submission (`gmail_rejected`, a `failed` delivery is recorded) or unusable AI response (`ai_unusable_response`, no delivery recorded)
+        '503':
+          description: >
+            AI provider not configured (`summary_not_configured`, no delivery recorded)
+            or Gmail authorization could not be refreshed before submission
+            (`gmail_unavailable`, nothing sent and no delivery recorded; never
+            `gmail_rejected`, which means Gmail definitely rejected after submission)
+
+  /api/projects/{projectId}/email-reading/schedule:
+    get:
+      summary: Get the project's daily email-reading schedule (default disabled when never configured)
+      parameters:
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Schedule state (nulls when unconfigured/disabled-without-values)
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailReadingSchedule'
+        '404':
+          description: Project not found (`project_not_found`)
+    put:
+      summary: Create/update the daily schedule (CSRF + Origin protected, 16 KiB cap)
+      description: >
+        Enabling with a cloud AI provider requires `confirmRecurringAi: true` after a
+        `409 confirmation_required` preview (recurring opt-in for the provider/host/model
+        snapshot); an edit that keeps `enabled: true` with an existing snapshot still
+        matching the current provider retains that consent without re-confirmation;
+        loopback AI skips it. `summary_not_configured` (503) applies only when enabling.
+        `409 email_not_connected` applies ONLY when `enabled: true` — disabling or
+        editing a schedule while Gmail is disconnected is allowed and never requires a
+        connection. Runs only while the host is running; missed
+        days are skipped with zero backlog. Editing never creates a backlog.
+      parameters:
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled, timeOfDay, timezoneId]
+              properties:
+                enabled: { type: boolean }
+                timeOfDay:
+                  type: string
+                  pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+                  description: Local wall-clock time of day, strict HH:MM
+                timezoneId:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  description: OS timezone ID used for local-date/time evaluation
+                confirmRecurringAi:
+                  type: boolean
+                  default: false
+                  description: Required to enable with a cloud AI provider
+      responses:
+        '200':
+          description: Updated schedule
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmailReadingSchedule'
+        '400':
+          description: Invalid time/timezone (`invalid_schedule`)
+        '404':
+          description: Project not found (`project_not_found`)
+        '409':
+          description: >
+            `confirmation_required` (cloud recurring-AI preview, only when enabling) or
+            `email_not_connected` (ONLY when `enabled: true`; disabling/editing while
+            disconnected is allowed); unknown timezone is `invalid_schedule` (400)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/EmailProblem'
+        '413':
+          description: Request body exceeds 16 KiB (`payload_too_large`)
+        '503':
+          description: AI provider not configured while enabling (`summary_not_configured`); disabling/editing-down never requires a provider
+    delete:
+      summary: Delete the project's schedule (idempotent; CSRF + Origin protected)
+      parameters:
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Schedule deleted (or already absent)
+        '404':
+          description: Project not found (`project_not_found`)
+
+  /api/projects/{projectId}/email-reading/deliveries:
+    get:
+      summary: List delivery history metadata newest-first (never bodies or full recipient)
+      parameters:
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Deliveries ordered by `attemptedUtc DESC, id ASC`
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliveries]
+                properties:
+                  deliveries:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EmailReadingDelivery'
+        '404':
+          description: Project not found (`project_not_found`)
+
+  /api/projects/{projectId}/email-reading/deliveries/{deliveryId}:
+    delete:
+      summary: Delete one delivery-history entry (CSRF + Origin protected)
+      parameters:
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: deliveryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Entry deleted (or already absent for this project)
+        '404':
+          description: Project not found (`project_not_found`)
+
+components:
+  schemas:
+    EmailConnectionStatus:
+      type: object
+      required: [clientConfigured, connected]
+      properties:
+        clientConfigured: { type: boolean }
+        clientId:
+          type: [string, "null"]
+          description: Configured Desktop OAuth Client ID (public identifier; secret is never returned)
+        connected: { type: boolean }
+        recipientMasked:
+          type: [string, "null"]
+          description: Masked recipient (e.g. `p***@exemplo.org`); null when unconfigured
+
+    EmailReadingSchedule:
+      type: object
+      required: [projectId, enabled]
+      properties:
+        projectId: { type: string, format: uuid }
+        enabled: { type: boolean }
+        timeOfDay:
+          type: [string, "null"]
+          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+        timezoneId:
+          type: [string, "null"]
+        recurringAiConsentUtc:
+          type: [string, "null"]
+          format: date-time
+          description: When recurring cloud-AI processing was opted in; null for loopback AI
+        recurringAiProviderLabel:
+          type: [string, "null"]
+        recurringAiServiceHost:
+          type: [string, "null"]
+        recurringAiModel:
+          type: [string, "null"]
+        lastFiredLocalDate:
+          type: [string, "null"]
+          format: date
+          description: Local date (in timezoneId) of the most recent claimed fire; past missed days are never backfilled
+        lastSkipReason:
+          type: [string, "null"]
+          enum: ["email_not_connected", "ai_not_configured", "consent_changed", "no_sources", null]
+          description: Sanitized reason for the most recent skipped scheduled fire; null when the last fire succeeded or no fire has been skipped
+
+    EmailReadingDelivery:
+      type: object
+      required: [id, projectId, status, trigger, attemptedUtc, recipientMasked, sourceDocumentCount]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [accepted, uncertain, failed]
+          description: "'accepted' = Gmail accepted (not inbox delivery); 'uncertain' = may have been accepted, never auto-retried; 'failed' = certain rejection"
+        trigger:
+          type: string
+          enum: [manual, scheduled]
+        attemptedUtc: { type: string, format: date-time }
+        recipientMasked: { type: string }
+        sourceDocumentCount: { type: integer, minimum: 0 }
+        providerLabel:
+          type: [string, "null"]
+        serviceHost:
+          type: [string, "null"]
+        model:
+          type: [string, "null"]
+        gmailMessageId:
+          type: [string, "null"]
+          description: Gmail message ID when returned (accepted only)
+        errorCode:
+          type: [string, "null"]
+          description: Sanitized error code only; never a provider error body
+
+    EmailSourcePreview:
+      type: object
+      required: [documentId, fileName]
+      properties:
+        documentId: { type: string, format: uuid }
+        fileName: { type: string }
+
+    EmailProblem:
+      type: object
+      required: [code, title, status]
+      properties:
+        code:
+          type: string
+          enum: [confirmation_required, email_not_connected, email_client_not_configured, email_auth_expired, provider_changed, no_sources, invalid_email_client, invalid_email_reading_request, invalid_schedule, gmail_rejected, gmail_unavailable, ai_unusable_response, summary_not_configured, project_not_found, payload_too_large, rate_limited, antiforgery_failed]
+        title: { type: string }
+        status: { type: integer }
+        providerLabel:
+          type: [string, "null"]
+        serviceHost:
+          type: [string, "null"]
+        model:
+          type: [string, "null"]
+        recipientMasked:
+          type: [string, "null"]
+        sources:
+          type: [array, "null"]
+          items:
+            $ref: '#/components/schemas/EmailSourcePreview'
+          description: Exact source filenames for cloud confirmation previews; null otherwise

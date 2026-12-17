@@ -1,9 +1,11 @@
 namespace LexScholar.Server
 
+open System
 open Microsoft.AspNetCore.Builder
 open Microsoft.Extensions.DependencyInjection
 open Microsoft.Extensions.Logging
 open LexScholar.Application
+open LexScholar.Domain
 open LexScholar.Infrastructure
 
 module Endpoints =
@@ -54,4 +56,59 @@ module Endpoints =
         GoogleDocsEndpoints.map app configuration
         NotebookEndpoints.map app directory coordination
         QuestionsEndpoints.map app directory coordination vault
+        // F009 email readings (T009): one vault/store/clock shared verbatim by
+        // the HTTP endpoints and the hosted daily scheduler, so disconnect
+        // cancellation reaches scheduled runs. The scheduler starts here —
+        // after WorkspaceDb.initialize/cleanup in Program.create — and drains
+        // on ApplicationStopping. Tests may inject an EmailClock (and options)
+        // via DI; production ticks every 30 seconds on the real clock.
+        let injectedEmailClock = app.Services.GetService<EmailReadingScheduler.EmailClock>()
+        let emailClock =
+            if isNull (box injectedEmailClock) then
+                EmailReadingScheduler.EmailClock(DateTimeOffset.UtcNow)
+            else
+                injectedEmailClock
+        let emailClockFn () = emailClock.Now()
+        let emailVault = EmailReadingEndpoints.vaultFor directory emailClockFn
+        let emailStore = EmailReadingEndpoints.storeFor directory coordination
+        EmailReadingEndpoints.mapWithServices app vault emailVault emailStore emailClockFn
+        let emailSchedulerLogger =
+            app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadingScheduler")
+        let injectedEmailOptions = app.Services.GetService<EmailReadingScheduler.EmailReadingSchedulerOptions>()
+
+        let emailInterval =
+            if not (isNull (box injectedEmailOptions)) then
+                injectedEmailOptions.Interval
+            elif not (isNull (box injectedEmailClock)) then
+                TimeSpan.FromDays(365.0)
+            else
+                TimeSpan.FromSeconds(30.0)
+
+        let emailScheduler =
+            new EmailReadingScheduler.EmailReadingScheduler(
+                tick = (fun now ct ->
+                    task {
+                        let ctx = EmailReadingEndpoints.sendContextFor app.Services emailVault vault emailClockFn
+                        let! outcomes = EmailReadings.evaluateDueSchedules emailStore ctx now ct
+
+                        for outcome in outcomes do
+                            match outcome.Result with
+                            | EmailReadings.TickResult.Skipped reason ->
+                                emailSchedulerLogger.LogWarning(
+                                    "Scheduled email reading skipped for project {ProjectId} ({SkipReason}).",
+                                    outcome.ProjectId,
+                                    ScheduleSkipReason.toWire reason)
+                            | EmailReadings.TickResult.FailedBeforeSend _ ->
+                                emailSchedulerLogger.LogWarning(
+                                    "Scheduled email reading did not send for project {ProjectId}.",
+                                    outcome.ProjectId)
+                            | _ -> ()
+                    }),
+                clock = emailClockFn,
+                options = EmailReadingScheduler.EmailReadingSchedulerOptions(emailInterval),
+                onFailure = (fun () ->
+                    emailSchedulerLogger.LogWarning("Scheduled email reading tick failed; it will run again on a later tick.")))
+        (app :> IApplicationBuilder).Properties["LexScholar.EmailReadingScheduler"] <- emailScheduler
+        emailScheduler.Start(app.Lifetime.ApplicationStopping)
+        app.Lifetime.ApplicationStopping.Register(fun () -> emailScheduler.StopAsync(System.Threading.CancellationToken.None).GetAwaiter().GetResult()) |> ignore
         LibraryDeletionEndpoints.mapProduction app directory
