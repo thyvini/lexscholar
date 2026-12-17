@@ -1851,7 +1851,33 @@ module private Ui =
                 | ProviderMsg (SummaryProvider.SavedResult (Ok _) | SummaryProvider.RemovedResult (Ok _)) ->
                     EmailReadings.update EmailReadings.Message.ProviderConfigChanged emailReadings
                 | _ -> emailReadings, None
-            emailReadings, [ projectEffect; providerEffect ]
+            // US2 (T011): a finished manual send and a successful disconnect
+            // refresh the active project's schedule + delivery history from
+            // the server, so server-side changes (a certain-rejection delivery
+            // recorded on a 502, schedules disabled by the disconnect, a
+            // scheduled fire claimed by a tick) surface without a manual
+            // reload. The pure state machine already prepends the returned
+            // delivery and disables the local schedule, so this reload is
+            // reconciliation only; it is skipped while a load is in flight
+            // (the `Refresh` guard) and for stale/needs-confirmation send
+            // responses, which leave `Send` non-terminal.
+            let emailReadings, refreshEffect =
+                let refresh =
+                    match msg with
+                    | EmailReadingsMsg (EmailReadings.Message.DisconnectedResult (Ok _)) ->
+                        match emailReadings.ConnectionNotice with
+                        | Some (EmailReadings.ConnectionNotice.Disconnected _) -> true
+                        | _ -> false
+                    | EmailReadingsMsg (EmailReadings.Message.SendCompleted (_, _)) ->
+                        match emailReadings.Send with
+                        | EmailReadings.SendState.Accepted _
+                        | EmailReadings.SendState.Uncertain _
+                        | EmailReadings.SendState.Failed _ -> true
+                        | _ -> false
+                    | _ -> false
+                if refresh then EmailReadings.update EmailReadings.Message.Refresh emailReadings
+                else emailReadings, None
+            emailReadings, [ projectEffect; providerEffect; refreshEffect ]
         let state = { state with EmailReadings = emailReadings }
         let active = SummaryProvider.activeOf state.Provider
         let available : Summary.Available =
