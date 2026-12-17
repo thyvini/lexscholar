@@ -1,5 +1,7 @@
 # Bridge integration ($16c)
 
+> **Historical record (retired in `v0.10.1`):** The Python 3 Bridge integration script (`scripts/integrate-pr.py` and `tests/tooling/test_integration.py`) was retired when Python was removed from the repository. This document is kept only as a historical record of the `v0.5.3` integration experiment.
+
 Owner-approved scope: tooling-only bounded slices into **release/0.5.3** in
 `thyvini/lexscholar`. Never main, never a release merge, never a bypass.
 `scripts/integration-authorizations.json` records the approved branch/card/files

@@ -1,7 +1,9 @@
 # Conductor operations ($16e)
 
-`scripts/watchdog.py` is a Python 3 standard-library, Linux, **one-shot**
-observer. `scripts/notify.py` owns its controlled ntfy adapter. No framework,
+> **Historical record (retired in `v0.10.1`):** The Python 3 watchdog/notification scripts (`scripts/watchdog.py`, `scripts/notify.py`, `scripts/quota_mail.py`, and `tests/tooling/test_watchdog.py`) were retired when Python was removed from the repository. This document is kept only as a historical record of the `v0.5.3` team-operations experiment.
+
+`scripts/watchdog.py` was a Python 3 standard-library, Linux, **one-shot**
+observer. `scripts/notify.py` owned its controlled ntfy adapter. No framework,
 daemon, shared OpenCode configuration or application behavior changes.
 
 ## Set up durable assignments
