@@ -191,6 +191,33 @@ let private setupSection (model: EmailReadings.Model) (dispatch: EmailReadings.M
                         on.submit (fun _ -> dispatch EmailReadings.Message.SubmitClient)
                         "onsubmit:preventDefault" => true
                         h4 { text Texts.emailReadingClientHeading }
+                        elt "details" {
+                            attr.``class`` "oauth-help"
+                            "data-testid" => "email-oauth-help"
+                            elt "summary" { text Texts.emailReadingClientHelpSummary }
+                            p { attr.``class`` "muted"; text Texts.emailReadingClientHelpIntro }
+                            ol {
+                                li { text Texts.emailReadingClientHelpStep1 }
+                                li { text Texts.emailReadingClientHelpStep2 }
+                                li { text Texts.emailReadingClientHelpStep3 }
+                                li { text Texts.emailReadingClientHelpStep4 }
+                            }
+                            p {
+                                a {
+                                    attr.href Texts.emailReadingClientHelpCredentialsUrl
+                                    attr.target "_blank"
+                                    attr.rel "noopener noreferrer"
+                                    text Texts.emailReadingClientHelpCredentialsLink
+                                }
+                                text " · "
+                                a {
+                                    attr.href Texts.emailReadingClientHelpGmailApiUrl
+                                    attr.target "_blank"
+                                    attr.rel "noopener noreferrer"
+                                    text Texts.emailReadingClientHelpGmailApiLink
+                                }
+                            }
+                        }
                         field "email-client-id" Texts.emailReadingClientIdLabel "email-client-id" "text" "" model.ClientDraft.ClientId model.ConnectionBusy (fun value -> dispatch (EmailReadings.Message.EditClientId value))
                         field "email-client-secret" secretLabel "email-client-secret" "password" "" model.ClientDraft.ClientSecret model.ConnectionBusy (fun value -> dispatch (EmailReadings.Message.EditClientSecret value))
                         cond (EmailReadings.retainsExistingClientSecret model) <| function

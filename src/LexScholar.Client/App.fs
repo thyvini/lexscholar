@@ -2467,6 +2467,33 @@ module private Ui =
                 | _ ->
                     concat {
                         h4 { text Texts.googleDocsClientHeading }
+                        elt "details" {
+                            attr.``class`` "oauth-help"
+                            "data-testid" => "google-docs-oauth-help"
+                            elt "summary" { text Texts.googleDocsClientHelpSummary }
+                            p { attr.``class`` "muted"; text Texts.googleDocsClientHelpIntro }
+                            ol {
+                                li { text Texts.googleDocsClientHelpStep1 }
+                                li { text Texts.googleDocsClientHelpStep2 }
+                                li { text Texts.googleDocsClientHelpStep3 }
+                                li { text Texts.googleDocsClientHelpStep4 }
+                            }
+                            p {
+                                a {
+                                    attr.href Texts.googleDocsClientHelpCredentialsUrl
+                                    attr.target "_blank"
+                                    attr.rel "noopener noreferrer"
+                                    text Texts.googleDocsClientHelpCredentialsLink
+                                }
+                                text " · "
+                                a {
+                                    attr.href Texts.googleDocsClientHelpDocsApiUrl
+                                    attr.target "_blank"
+                                    attr.rel "noopener noreferrer"
+                                    text Texts.googleDocsClientHelpDocsApiLink
+                                }
+                            }
+                        }
                         form {
                             "novalidate" => true
                             on.submit (fun _ -> dispatch GoogleDocs.SubmitClient)
