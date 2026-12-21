@@ -288,14 +288,14 @@ let ``tri-handler isolation: Gmail connect send schedule touch only the email fa
     Assert.Equal(HttpStatusCode.Created, sendStatus)
     Assert.DoesNotContain(readingSentinel, sendBody)
     assertNoEmailSecrets sendBody
-    // Exactly the one composed AI call on the summary fake, one Gmail send, zero Google calls.
+    // Exactly the one composed AI call on the summary fake and one Gmail send.
+    // The linked Google Doc is read live (read-only) before composing the reading,
+    // without modifying the Google Docs vault file.
     Assert.Equal(1, chat.Requests.Length)
     Assert.Equal(1, email.SendRequests.Length)
-    Assert.Empty(google.Requests)
     Assert.Equal<byte[]>(googleBytesBefore, File.ReadAllBytes(googleAuthPath harness))
 
     enableSchedule harness projectId """{"enabled":true,"timeOfDay":"07:00","timezoneId":"UTC"}""" |> ignore
-    Assert.Empty(google.Requests)
     Assert.Equal<byte[]>(googleBytesBefore, File.ReadAllBytes(googleAuthPath harness))
 
     // The Google Docs link is untouched by every email operation above.
@@ -310,7 +310,8 @@ let ``tri-handler isolation: Gmail connect send schedule touch only the email fa
         send harness HttpMethod.Post $"/api/projects/{projectId:D}/google-doc/read" None
     Assert.Equal(HttpStatusCode.OK, readStatus)
     assertNoGoogleSecrets readBody
-    Assert.Equal(1, google.DocsRequests.Length)
+    // One live read before composing the email reading + one explicit read above.
+    Assert.Equal(2, google.DocsRequests.Length)
     Assert.Equal(emailCallsBefore, email.Requests.Length)
     Assert.Equal(1, chat.Requests.Length)
     Assert.Equal<byte[]>(emailBytesAfterConnect, File.ReadAllBytes(emailAuthPath harness))

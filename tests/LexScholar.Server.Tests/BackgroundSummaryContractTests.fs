@@ -409,14 +409,23 @@ type private ArrivalCounter(inner: Net.Http.HttpMessageHandler, expected: int) =
 [<Fact; Trait("Task", "T007")>]
 let ``three documents summarize at once and all finish`` () =
     let fake = new FakeChatService(ChatScript.Hold """{"points":[{"text":"Main idea","pages":[1]}]}""")
-    let counter = new ArrivalCounter(fake, 3)
+    let counter = new ArrivalCounter(fake, 1)
     use harness = startSignedIn counter None
     let project = seedProject harness.Root
     let documents = [ "article-en.pdf"; "article-pt.pdf"; "partial.pdf" ] |> List.map (addDocument harness.Client project)
     for document in documents do
         Assert.Equal(HttpStatusCode.Accepted, fst (ask harness.Client project document))
-    // All three requests are held in flight before any is released: the jobs ran side by side.
+    // The first request runs while the remaining two wait cleanly in the FIFO queue.
     waitFor counter.Arrived
+    let queuedCount =
+        documents
+        |> List.filter (fun doc ->
+            let state = getJson harness project doc
+            match state.TryGetProperty "queued" with
+            | true, v -> v.ValueKind = JsonValueKind.True
+            | _ -> false)
+        |> List.length
+    Assert.Equal(2, queuedCount)
     fake.Release()
     for document in documents do
         settleJob harness project document

@@ -11,8 +11,8 @@ open UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor
 open LexScholar.Application
 open LexScholar.Domain
 
-/// Longest document that is summarized in a single whole-document pass (F003 FR-011).
-let maximumPages = 100
+/// Longest document that is summarized in a single whole-document pass (matches ImportLimits.MaxPages).
+let maximumPages = 2_000
 
 /// Control characters removed, whitespace runs collapsed to one space.
 let private normalise (text: string) =

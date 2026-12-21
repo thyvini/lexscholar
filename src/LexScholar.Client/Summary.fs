@@ -19,6 +19,7 @@ type Generated =
 
 /// What a running request has reported so far.
 type Progress =
+    | Queued
     | PagesProcessed of processed: int * total: int
     | Combining
 

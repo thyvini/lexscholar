@@ -24,6 +24,7 @@
     <Compile Include="StorageCleanup.fs" />
     <Compile Include="VerifiedDocumentContent.fs" />
     <Compile Include="PdfText.fs" />
+    <Compile Include="ReadingPdf.fs" />
     <Compile Include="ChatCompletions.fs" />
     <Compile Include="SummaryRepository.fs" />
     <Compile Include="ProjectGoogleDocRepository.fs" />

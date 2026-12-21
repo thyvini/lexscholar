@@ -404,17 +404,58 @@ module Mime =
         @ [ ""; aiNotice ]
         |> String.concat "\n"
 
+    let private encodeInlineBold (escaped: string) : string =
+        let parts = escaped.Split([| "**" |], StringSplitOptions.None)
+        if parts.Length < 3 then escaped
+        else
+            let builder = StringBuilder()
+            for i in 0 .. parts.Length - 1 do
+                if i % 2 = 1 && i < parts.Length - 1 then
+                    builder.Append("<strong>").Append(parts[i]).Append("</strong>") |> ignore
+                else
+                    builder.Append(parts[i]) |> ignore
+            builder.ToString()
+
     let private htmlParagraphs (readingBodyText: string) : string list =
-        let paragraphs =
+        let blocks =
             (normalizeNewlines readingBodyText).Split([| "\n\n" |], StringSplitOptions.RemoveEmptyEntries)
-        paragraphs
-        |> Array.choose (fun paragraph ->
-            let trimmed = paragraph.Trim()
+        blocks
+        |> Array.choose (fun block ->
+            let trimmed = block.Trim()
             if trimmed.Length = 0 then None
+            elif trimmed.StartsWith("### ") then
+                let content = encodeInlineBold (WebUtility.HtmlEncode(trimmed.Substring(4).Trim()))
+                Some $"<h3>{content}</h3>"
+            elif trimmed.StartsWith("## ") then
+                let content = encodeInlineBold (WebUtility.HtmlEncode(trimmed.Substring(3).Trim()))
+                Some $"<h2>{content}</h2>"
+            elif trimmed.StartsWith("# ") then
+                let content = encodeInlineBold (WebUtility.HtmlEncode(trimmed.Substring(2).Trim()))
+                Some $"<h2>{content}</h2>"
+            elif trimmed.StartsWith("> ") then
+                let quote =
+                    trimmed.Split('\n')
+                    |> Array.map (fun line ->
+                        let l = line.Trim()
+                        let body = if l.StartsWith("> ") then l.Substring(2) elif l.StartsWith(">") then l.Substring(1) else l
+                        encodeInlineBold (WebUtility.HtmlEncode(body.Trim())))
+                    |> String.concat "<br/>"
+                Some $"<blockquote style=\"border-left: 3px solid #cbd5e1; padding-left: 12px; color: #334155; margin: 12px 0;\">{quote}</blockquote>"
             else
-                let encoded =
-                    (WebUtility.HtmlEncode trimmed).Replace("\n", "<br/>")
-                Some $"<p>{encoded}</p>")
+                let lines = trimmed.Split('\n') |> Array.map _.Trim() |> Array.filter (String.IsNullOrEmpty >> not)
+                let allBullets = lines.Length > 0 && lines |> Array.forall (fun l -> l.StartsWith("- ") || l.StartsWith("* "))
+                if allBullets then
+                    let items =
+                        lines
+                        |> Array.map (fun l -> $"<li>{encodeInlineBold (WebUtility.HtmlEncode(l.Substring(2).Trim()))}</li>")
+                        |> String.concat ""
+                    Some $"<ul>{items}</ul>"
+                else
+                    let encoded =
+                        lines
+                        |> Array.map (fun l -> encodeInlineBold (WebUtility.HtmlEncode l))
+                        |> String.concat "<br/>"
+                    Some $"<p>{encoded}</p>")
         |> Array.toList
 
     let private htmlFileName (source: ReadingSource) : string =
@@ -495,21 +536,180 @@ module Mime =
           "" ]
         |> String.concat "\r\n"
 
+    let private coverPlainBody
+        (projectDisplay: string)
+        (pdfFileName: string)
+        (sources: ReadingSource list)
+        : string =
+        let projectLine =
+            if String.IsNullOrEmpty projectDisplay then "do seu projeto"
+            else $"do projeto \"{projectDisplay}\""
+        let sourceLines =
+            if sources.IsEmpty then []
+            else
+                "" :: "Fontes consideradas:" :: (sources |> List.map (fun s -> $"- {plainFileName s}"))
+        [ "Olá!"
+          ""
+          $"Aqui está a sua leitura diária {projectLine}."
+          ""
+          $"O texto completo (estimado em 10 a 15 minutos de leitura) segue anexado neste e-mail no arquivo {pdfFileName}, formatado em PDF para facilitar a leitura e o arquivamento." ]
+        @ sourceLines
+        @ [ ""; "Boa leitura!"; "LexScholar"; ""; aiNotice ]
+        |> String.concat "\n"
+
+    let private coverHtmlBody
+        (projectDisplay: string)
+        (pdfFileName: string)
+        (sources: ReadingSource list)
+        : string =
+        let projectHtml =
+            if String.IsNullOrEmpty projectDisplay then "do seu projeto"
+            else $"do projeto <strong>{WebUtility.HtmlEncode projectDisplay}</strong>"
+        let sourceSection =
+            if sources.IsEmpty then []
+            else
+                let items = sources |> List.map (fun s -> $"<li>{htmlFileName s}</li>")
+                [ "<h2 style=\"font-size: 15px; margin: 20px 0 8px; color: #0e6e80;\">Fontes consideradas</h2>"; "<ul style=\"margin: 0; padding-left: 20px;\">" ]
+                @ items
+                @ [ "</ul>" ]
+        [ "<!DOCTYPE html>"
+          "<html lang=\"pt-BR\">"
+          "<head>"
+          "<meta charset=\"utf-8\">"
+          "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+          "<title>Leitura LexScholar</title>"
+          "</head>"
+          "<body style=\"font-family: Arial, sans-serif; line-height: 1.6; margin: 0; padding: 24px; color: #1f2328; background: #f6f6f3;\">"
+          "<div style=\"max-width: 560px; margin: 0 auto; background: #ffffff; border: 1px solid #e3e3de; border-radius: 10px; padding: 24px;\">"
+          "<h1 style=\"font-size: 18px; margin: 0 0 12px; color: #0e6e80;\">Leitura diária LexScholar</h1>"
+          "<p style=\"margin: 0 0 12px;\">Olá!</p>"
+          $"<p style=\"margin: 0 0 12px;\">Aqui está a sua leitura diária {projectHtml}.</p>"
+          $"<p style=\"margin: 0 0 16px;\">O texto completo (estimado em 10 a 15 minutos de leitura) segue anexado neste e-mail no arquivo <strong>{WebUtility.HtmlEncode pdfFileName}</strong>, formatado em PDF para facilitar a leitura e o arquivamento.</p>" ]
+        @ sourceSection
+        @ [ "<p style=\"margin: 20px 0 4px;\">Boa leitura,<br/><strong>LexScholar</strong></p>"
+            $"<p style=\"margin: 16px 0 0; font-size: 12px; color: #5b6470;\"><em>{aiNotice}</em></p>"
+            "</div>"
+            "</body>"
+            "</html>" ]
+        |> String.concat "\n"
+
+    /// Builds a `multipart/mixed` message with a short cover note in plain/HTML
+    /// plus the full Markdown-converted PDF reading attached as base64.
+    /// Falls back to `buildMessage` (inline reading) only when `pdfBytes` is empty.
+    let buildMessageWithPdf
+        (boundary: string)
+        (recipient: RecipientEmail)
+        (projectName: string)
+        (bodyText: string)
+        (sources: ReadingSource list)
+        (pdfBytes: byte array option)
+        (pdfFileName: string)
+        : string =
+        match pdfBytes with
+        | Some bytes when bytes.Length > 0 ->
+            let safeBoundary = sanitizeBoundary boundary
+            let altBoundary = sanitizeBoundary (boundary + "-alt")
+            let projectDisplay = projectNameForDisplay projectName
+            let subject =
+                if String.IsNullOrEmpty projectDisplay then "Leitura diária LexScholar"
+                else $"Leitura diária LexScholar — {projectDisplay}"
+            let safeSources = if isNull (box sources) then [] else sources
+            let safePdfName =
+                let cleaned =
+                    (withoutControls (orEmpty pdfFileName)).Trim()
+                    |> Seq.filter (fun c -> isAsciiLetterOrDigit c || c = '-' || c = '_' || c = '.')
+                    |> Seq.toArray
+                    |> String
+                if String.IsNullOrEmpty cleaned then "leitura-lexscholar.pdf" else cleaned
+            let plain = coverPlainBody projectDisplay safePdfName safeSources
+            let html = coverHtmlBody projectDisplay safePdfName safeSources
+            let wrappedPdf =
+                let encoded = Convert.ToBase64String bytes
+                [ for start in 0..76..(encoded.Length - 1) ->
+                      encoded.Substring(start, min 76 (encoded.Length - start)) ]
+                |> String.concat "\r\n"
+            [ $"To: {recipientForHeader recipient}"
+              $"Subject: {encodeSubject subject}"
+              "MIME-Version: 1.0"
+              $"Content-Type: multipart/mixed; boundary=\"{safeBoundary}\""
+              ""
+              $"--{safeBoundary}"
+              $"Content-Type: multipart/alternative; boundary=\"{altBoundary}\""
+              ""
+              $"--{altBoundary}"
+              "Content-Type: text/plain; charset=utf-8"
+              "Content-Transfer-Encoding: base64"
+              ""
+              wrapBase64 plain
+              $"--{altBoundary}"
+              "Content-Type: text/html; charset=utf-8"
+              "Content-Transfer-Encoding: base64"
+              ""
+              wrapBase64 html
+              $"--{altBoundary}--"
+              $"--{safeBoundary}"
+              $"Content-Type: application/pdf; name=\"{safePdfName}\""
+              "Content-Transfer-Encoding: base64"
+              $"Content-Disposition: attachment; filename=\"{safePdfName}\""
+              ""
+              wrappedPdf
+              $"--{safeBoundary}--"
+              "" ]
+            |> String.concat "\r\n"
+        | _ -> buildMessage boundary recipient projectName bodyText sources
+
 /// PT-BR grounding prompt for the composed reading, in the `(role, content)`
 /// shape of F011 `QaPrompt.buildMessages`. The 1,500–2,250-word target is
 /// prompt guidance for an about 10–15 minute reading, not a hard reject.
 module ReadingPrompt =
+    [<Literal>]
+    let maximumManuscriptCharacters = 12_000
+
     let private provenanceLabel (provenance: ReadingSourceProvenance) : string =
         match provenance with
         | ReadingSourceProvenance.SavedSummary -> "resumo salvo"
         | ReadingSourceProvenance.PageText -> "texto das páginas do PDF"
 
-    let buildMessages (sources: ReadingSource list) : (string * string) list =
+    let rec private flattenTab (sb: StringBuilder) (tab: GoogleDocTab) =
+        if not (String.IsNullOrWhiteSpace tab.Title) then
+            sb.AppendLine($"## {tab.Title.Trim()}") |> ignore
+        for block in tab.Blocks do
+            match block with
+            | GoogleDocBlock.Heading (level, text) ->
+                let hashes = String('#', min 4 (max 1 level))
+                sb.AppendLine($"{hashes} {text.Trim()}") |> ignore
+            | GoogleDocBlock.Paragraph text ->
+                if not (String.IsNullOrWhiteSpace text) then sb.AppendLine(text.Trim()) |> ignore
+            | GoogleDocBlock.ListItem (_, text) ->
+                if not (String.IsNullOrWhiteSpace text) then sb.AppendLine($"- {text.Trim()}") |> ignore
+            | GoogleDocBlock.Table rows ->
+                for row in rows do
+                    sb.AppendLine(String.concat " | " row) |> ignore
+        for child in tab.ChildTabs do
+            flattenTab sb child
+
+    /// Flattens a live Google Doc in memory into a bounded plain-text outline/draft.
+    /// Never persists anything to disk.
+    let flattenManuscript (doc: GoogleDocContent) : string option =
+        let sb = StringBuilder()
+        if not (String.IsNullOrWhiteSpace doc.Title) then
+            sb.AppendLine($"# {doc.Title.Trim()}") |> ignore
+        for tab in doc.Tabs do
+            flattenTab sb tab
+        let raw = sb.ToString().Trim()
+        if String.IsNullOrWhiteSpace raw then None
+        elif raw.Length <= maximumManuscriptCharacters then Some raw
+        else Some (raw.Substring(0, maximumManuscriptCharacters))
+
+    let buildMessagesWithManuscript (manuscript: string option) (sources: ReadingSource list) : (string * string) list =
         let system =
             String.concat
                 "\n"
                 [ "Você é um assistente de pesquisa. Escreva SOMENTE em português brasileiro (Brasil), qualquer que seja o idioma das fontes fornecidas."
-                  "Escreva uma leitura contínua e autossuficiente de aproximadamente 10 a 15 minutos de leitura (cerca de 1.500–2.250 palavras), em texto simples, sem HTML e sem markdown."
+                  "NÃO faça um resumo geral de toda a lista de referências. Escolha UM subtema coerente (ou no máximo 2 a 3 temas muito próximos) e aprofunde apenas as fontes relevantes para ele."
+                  "Quando o texto atual do pesquisador for fornecido, leia-o com atenção e escolha o foco mais útil agora: por exemplo, uma seção incompleta ou superficial que merece aprofundamento, um ângulo ou lacuna ausente, ou contrapontos e evidências que dialoguem diretamente com o rascunho."
+                  "Escreva uma leitura focada, contínua e autossuficiente de aproximadamente 10 a 15 minutos (cerca de 1.500–2.250 palavras)."
+                  "Formate a saída em Markdown limpo (sem HTML): um título com `#`, subtema e seções com `##` ou `###`, parágrafos curtos, listas com `- ` quando útil, `**negrito**` para destaques e `> ` para citações ou sínteses."
                   "Baseie-se SOMENTE nas fontes numeradas fornecidas nesta mensagem; nunca invente fatos, documentos, citações ou números de página."
                   "Cite as fontes no texto como [nome do arquivo, p. N] quando a página estiver identificada na fonte; quando a página não estiver identificada, cite apenas [nome do arquivo]."
                   "Se a evidência estiver ausente, ambígua ou conflitante, declare isso explicitamente na leitura em vez de preencher a lacuna."
@@ -526,8 +726,17 @@ module ReadingPrompt =
                 $"[{index + 1}] ({fileName}) — {provenanceLabel source.Provenance}\n{text}")
             |> String.concat "\n\n"
 
+        let manuscriptSection =
+            match manuscript with
+            | Some text when not (String.IsNullOrWhiteSpace text) ->
+                $"Texto atual do pesquisador (rascunho vivo, para orientar o foco — não trate como fonte externa):\n{text.Trim()}\n\n"
+            | _ -> ""
+
         let user =
-            if String.IsNullOrEmpty sourceBlock then "Fontes:\n(nenhuma fonte fornecida)"
-            else $"Fontes:\n{sourceBlock}"
+            if String.IsNullOrEmpty sourceBlock then $"{manuscriptSection}Fontes:\n(nenhuma fonte fornecida)"
+            else $"{manuscriptSection}Fontes:\n{sourceBlock}"
 
         [ "system", system; "user", user ]
+
+    let buildMessages (sources: ReadingSource list) : (string * string) list =
+        buildMessagesWithManuscript None sources

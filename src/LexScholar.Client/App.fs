@@ -478,8 +478,9 @@ module GoogleDocsApi =
             return Error (GoogleDocs.clientProblemOfReason (tryJsonString body "reason"))
         | _ -> return Error GoogleDocs.ClientProblem.RequestFailed }
 
-    let requestAuthorizationUrl (http: HttpClient) : Async<Result<string, unit>> = async {
-        match! sendUnsafe http HttpMethod.Post "api/google/connect" None with
+    let requestAuthorizationUrl (http: HttpClient) (includeEmail: bool) : Async<Result<string, unit>> = async {
+        let path = if includeEmail then "api/google/connect?includeEmail=true" else "api/google/connect"
+        match! sendUnsafe http HttpMethod.Post path None with
         | Some (200, body) ->
             match tryJsonString body "authorizationUrl" with
             | Some url when not (String.IsNullOrWhiteSpace url) -> return Ok url
@@ -1535,7 +1536,7 @@ module private Ui =
             Cmd.OfAsync.perform ProviderApi.remove http (SummaryProvider.RemovedResult >> toMessage)
         | None -> Cmd.none
 
-    let googleDocsCommand http (navigation: NavigationManager) (effect: GoogleDocs.Effect option) : Cmd<Msg> =
+    let googleDocsCommand http (navigation: NavigationManager) (includeEmail: bool) (effect: GoogleDocs.Effect option) : Cmd<Msg> =
         let toMessage message = GoogleDocsMsg message
         match effect with
         | Some (GoogleDocs.FetchConnection request) ->
@@ -1543,7 +1544,7 @@ module private Ui =
         | Some (GoogleDocs.SaveClient request) ->
             Cmd.OfAsync.perform (GoogleDocsApi.saveClient http) request (GoogleDocs.ClientSavedResult >> toMessage)
         | Some GoogleDocs.RequestAuthorizationUrl ->
-            Cmd.OfAsync.perform GoogleDocsApi.requestAuthorizationUrl http (GoogleDocs.ConnectStarted >> toMessage)
+            Cmd.OfAsync.perform (GoogleDocsApi.requestAuthorizationUrl http) includeEmail (GoogleDocs.ConnectStarted >> toMessage)
         | Some (GoogleDocs.NavigateToAuthorization url) ->
             Cmd.ofEffect (fun _ -> navigation.NavigateTo(url, forceLoad = true))
         | Some GoogleDocs.DisconnectGoogle ->
@@ -1631,8 +1632,12 @@ module private Ui =
                 if googleDocs.Project.ViewerOpen then false else state.ShowQuestions
             let showEmailReadings =
                 if googleDocs.Project.ViewerOpen then false else state.ShowEmailReadings
+            let includeEmail =
+                match EmailReadings.statusOf state.EmailReadings with
+                | Some s -> s.ClientConfigured && not s.Connected
+                | None -> false
             { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings },
-            googleDocsCommand http navigation effect
+            googleDocsCommand http navigation includeEmail effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
             { state with Statuses = statuses }, statusCommand http effect
@@ -1703,7 +1708,7 @@ module private Ui =
                 GoogleDocs.update (GoogleDocs.ActiveProjectChanged state.Projects.Snapshot.Active) state.GoogleDocs
             else state.GoogleDocs, None
         let state = { state with GoogleDocs = googleDocs }
-        let command = Cmd.batch [ command; googleDocsCommand http navigation googleSyncEffect ]
+        let command = Cmd.batch [ command; googleDocsCommand http navigation false googleSyncEffect ]
         // The retrieval scope follows the active project, and any import or confirmed
         // deletion can change what is indexed, so coverage is reloaded while searching.
         let retrieval, retrievalEffects =
@@ -2178,6 +2183,7 @@ module private Ui =
 
     let private progressText progress =
         match progress with
+        | Some Summary.Queued -> span { attr.``class`` "summary-progress summary-queued"; text Texts.summaryQueued }
         | Some (Summary.PagesProcessed (processed, total)) ->
             span { attr.``class`` "summary-progress"; text (Texts.processedPages processed total) }
         | Some Summary.Combining -> span { attr.``class`` "summary-progress"; text Texts.combining }
@@ -2467,6 +2473,33 @@ module private Ui =
                 | _ ->
                     concat {
                         h4 { text Texts.googleDocsClientHeading }
+                        elt "details" {
+                            attr.``class`` "oauth-help"
+                            "data-testid" => "google-docs-oauth-help"
+                            elt "summary" { text Texts.googleDocsClientHelpSummary }
+                            p { attr.``class`` "muted"; text Texts.googleDocsClientHelpIntro }
+                            ol {
+                                li { text Texts.googleDocsClientHelpStep1 }
+                                li { text Texts.googleDocsClientHelpStep2 }
+                                li { text Texts.googleDocsClientHelpStep3 }
+                                li { text Texts.googleDocsClientHelpStep4 }
+                            }
+                            p {
+                                a {
+                                    attr.href Texts.googleDocsClientHelpCredentialsUrl
+                                    attr.target "_blank"
+                                    attr.rel "noopener noreferrer"
+                                    text Texts.googleDocsClientHelpCredentialsLink
+                                }
+                                text " · "
+                                a {
+                                    attr.href Texts.googleDocsClientHelpDocsApiUrl
+                                    attr.target "_blank"
+                                    attr.rel "noopener noreferrer"
+                                    text Texts.googleDocsClientHelpDocsApiLink
+                                }
+                            }
+                        }
                         form {
                             "novalidate" => true
                             on.submit (fun _ -> dispatch GoogleDocs.SubmitClient)
@@ -2798,22 +2831,27 @@ module private Ui =
 
     let summaryView (document: Library.Document) (summary: Summary.Model) (provider: SummaryProvider.Model) (retrieval: Retrieval.Model) dispatchRetrieval dispatch dispatchProvider =
         let activeProvider = SummaryProvider.activeOf provider
+        let isLarge = document.PageCount > PageSelection.maximumPages
+        let selectedCount = retrieval.SelectedPages.Count
+        let requestButtonLabel =
+            if selectedCount > 0 then Texts.summarizeSelectedPages selectedCount
+            elif isLarge then Texts.summarizeWholeDocument
+            else Texts.summarize
         concat {
-            cond (document.PageCount > PageSelection.maximumPages) <| function
-                | true -> RetrievalView.largeDocumentSelector document.Id document.PageCount retrieval retrieval.DocumentIndex dispatchRetrieval
-                | false -> empty ()
             cond summary.State <| function
                 | Summary.Generating _ ->
-                    span {
+                    div {
+                        attr.``class`` "summary-status-bar"
                         "role" => "status"
-                        text Texts.summarizing
+                        strong { text Texts.summarizing }
                         progressText summary.Progress
                         plainButton Texts.close None (fun _ -> dispatch Summary.Dismiss)
                     }
                 | Summary.Running ->
-                    span {
+                    div {
+                        attr.``class`` "summary-status-bar"
                         "role" => "status"
-                        text Texts.summarizing
+                        strong { text Texts.summarizing }
                         progressText summary.Progress
                         plainButton Texts.stop None (fun _ -> dispatch Summary.Stop)
                     }
@@ -2835,6 +2873,9 @@ module private Ui =
                         attr.``class`` "summary-request card"
                         h3 { text Texts.requestSummary }
                         p { text Texts.requestDescription }
+                        cond isLarge <| function
+                            | true -> p { attr.``class`` "muted large-doc-note"; text (Texts.largeDocumentSummaryNote document.PageCount) }
+                            | false -> empty ()
                         label { attr.``for`` "summary-instruction"; text Texts.instructionLabel }
                         textarea {
                             attr.id "summary-instruction"
@@ -2856,7 +2897,7 @@ module private Ui =
                                         attr.id "summary-request"
                                         attr.``class`` "summary-primary"
                                         on.click (fun _ -> dispatch Summary.Summarize)
-                                        text Texts.summarize
+                                        text requestButtonLabel
                                     }
                                 }
                             | false ->
@@ -2865,13 +2906,22 @@ module private Ui =
                                     p { attr.``class`` "muted"; text Texts.summaryProviderNotConfigured }
                                     plainButton Texts.configureSummaryProvider (Some "summary-primary") (fun _ -> dispatchProvider SummaryProvider.OpenPanel)
                                 }
+                        cond isLarge <| function
+                            | true ->
+                                details {
+                                    attr.``class`` "large-doc-disclosure"
+                                    "data-testid" => "large-doc-disclosure"
+                                    elt "summary" { text Texts.chooseSpecificPages }
+                                    RetrievalView.largeDocumentSelector document.Id document.PageCount retrieval retrieval.DocumentIndex dispatchRetrieval
+                                }
+                            | false -> empty ()
                     }
                 | Summary.Failed failure ->
-                    span {
+                    div {
+                        attr.``class`` "summary-failed-actions"
                         cond (Summary.offersSetup failure) <| function
                             | true -> plainButton Texts.configureSummaryProvider None (fun _ -> dispatchProvider SummaryProvider.OpenPanel)
                             | false -> empty ()
-                        text Texts.space
                         button {
                             attr.``type`` "button"
                             attr.``class`` "summary-retry"
@@ -2892,6 +2942,15 @@ module private Ui =
                     concat {
                         summaryPanel document generated (match summary.Replacement with None | Some (Summary.ReplacementFailed _) -> false | _ -> true) dispatch
                         RetrievalView.partialCoverageBanner generated.PagesCovered.Length document.PageCount
+                        cond isLarge <| function
+                            | true ->
+                                details {
+                                    attr.``class`` "large-doc-disclosure"
+                                    "data-testid" => "large-doc-disclosure"
+                                    elt "summary" { text Texts.chooseSpecificPages }
+                                    RetrievalView.largeDocumentSelector document.Id document.PageCount retrieval retrieval.DocumentIndex dispatchRetrieval
+                                }
+                            | false -> empty ()
                     }
                 | Summary.ConfirmingDelete generated -> summaryPanel document generated false dispatch
                 | _ -> empty ()
@@ -3390,7 +3449,7 @@ type App() =
                 Cmd.batch [ stripQueryCmd
                             Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect
-                            Ui.googleDocsCommand http this.Navigation googleEffect
+                            Ui.googleDocsCommand http this.Navigation false googleEffect
                             Ui.emailReadingsCommand http this.Navigation emailEffect
                             Ui.statusCommand http statusEffect
                             libraryEffect |> Option.map (Ui.libraryCommand http this.JavaScript) |> Option.defaultValue Cmd.none ]

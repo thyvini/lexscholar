@@ -39,9 +39,16 @@ let private createHost (builder: WebApplicationBuilder) (serveClient: bool) port
                 // after a normal stop; SafeFileHandle disposal is idempotent.
                 builder.Services.AddSingleton<DataDirectoryLease>(fun _ -> lease) |> ignore
                 builder.Services.AddSingleton<LibraryCoordination>() |> ignore
-                // Suppress routine request-start lines so query strings are never written
-                // to host logs. Warnings and errors still log.
-                builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning) |> ignore
+                // Clean single-line console logs: silence noisy ASP.NET/EF result-object
+                // chatter while keeping LexScholar diagnostic events at Information level.
+                // Skip custom console formatting in Testing so ProcessHarness keeps clean JSON stdout.
+                if builder.Environment.EnvironmentName <> "Testing" then
+                    builder.Logging.AddSimpleConsole(fun options ->
+                        options.SingleLine <- true
+                        options.TimestampFormat <- "HH:mm:ss ") |> ignore
+                builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning) |> ignore
+                builder.Logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning) |> ignore
+                builder.Logging.AddFilter("LexScholar", LogLevel.Information) |> ignore
                 let app = builder.Build()
                 try
                     app.Services.GetRequiredService<DataDirectoryLease>() |> ignore

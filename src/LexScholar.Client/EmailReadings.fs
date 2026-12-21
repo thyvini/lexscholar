@@ -226,8 +226,18 @@ type Effect =
 let private emptyDraft : ClientDraft =
     { ClientId = ""; ClientSecret = ""; RecipientEmail = "" }
 
+let private defaultTimezoneId () : string =
+    try
+        let offset = DateTimeOffset.Now.Offset
+        let hours = int (Math.Round(offset.TotalHours))
+        if hours = 0 then "Etc/GMT"
+        elif hours > 0 && hours <= 14 then $"Etc/GMT-{hours}"
+        elif hours < 0 && hours >= -12 then $"Etc/GMT+{-hours}"
+        else "Etc/GMT"
+    with _ -> "Etc/GMT"
+
 let private emptyScheduleDraft : ScheduleDraft =
-    { Enabled = false; TimeOfDay = ""; TimezoneId = "" }
+    { Enabled = false; TimeOfDay = ""; TimezoneId = defaultTimezoneId () }
 
 let initial : Model =
     { ActiveProjectId = None

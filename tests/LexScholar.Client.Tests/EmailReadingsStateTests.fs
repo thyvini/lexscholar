@@ -78,7 +78,7 @@ let ``initial defaults are idle, unconfigured and empty`` () =
     Assert.Equal("", initial.ClientDraft.RecipientEmail)
     Assert.False(initial.ScheduleDraft.Enabled)
     Assert.Equal("", initial.ScheduleDraft.TimeOfDay)
-    Assert.Equal("", initial.ScheduleDraft.TimezoneId)
+    Assert.False(String.IsNullOrWhiteSpace initial.ScheduleDraft.TimezoneId)
     Assert.True(initial.Deliveries.IsEmpty)
     Assert.Equal(None, initial.Schedule)
     Assert.False(isBusy initial)

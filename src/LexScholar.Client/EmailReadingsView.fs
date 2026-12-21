@@ -191,6 +191,33 @@ let private setupSection (model: EmailReadings.Model) (dispatch: EmailReadings.M
                         on.submit (fun _ -> dispatch EmailReadings.Message.SubmitClient)
                         "onsubmit:preventDefault" => true
                         h4 { text Texts.emailReadingClientHeading }
+                        elt "details" {
+                            attr.``class`` "oauth-help"
+                            "data-testid" => "email-oauth-help"
+                            elt "summary" { text Texts.emailReadingClientHelpSummary }
+                            p { attr.``class`` "muted"; text Texts.emailReadingClientHelpIntro }
+                            ol {
+                                li { text Texts.emailReadingClientHelpStep1 }
+                                li { text Texts.emailReadingClientHelpStep2 }
+                                li { text Texts.emailReadingClientHelpStep3 }
+                                li { text Texts.emailReadingClientHelpStep4 }
+                            }
+                            p {
+                                a {
+                                    attr.href Texts.emailReadingClientHelpCredentialsUrl
+                                    attr.target "_blank"
+                                    attr.rel "noopener noreferrer"
+                                    text Texts.emailReadingClientHelpCredentialsLink
+                                }
+                                text " · "
+                                a {
+                                    attr.href Texts.emailReadingClientHelpGmailApiUrl
+                                    attr.target "_blank"
+                                    attr.rel "noopener noreferrer"
+                                    text Texts.emailReadingClientHelpGmailApiLink
+                                }
+                            }
+                        }
                         field "email-client-id" Texts.emailReadingClientIdLabel "email-client-id" "text" "" model.ClientDraft.ClientId model.ConnectionBusy (fun value -> dispatch (EmailReadings.Message.EditClientId value))
                         field "email-client-secret" secretLabel "email-client-secret" "password" "" model.ClientDraft.ClientSecret model.ConnectionBusy (fun value -> dispatch (EmailReadings.Message.EditClientSecret value))
                         cond (EmailReadings.retainsExistingClientSecret model) <| function
@@ -529,7 +556,59 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
                 }
             }
             field "email-schedule-time" Texts.emailReadingScheduleTimeLabel "email-schedule-time" "text" Texts.emailReadingScheduleTimePlaceholder model.ScheduleDraft.TimeOfDay scheduleBusy (fun value -> dispatch (EmailReadings.Message.EditScheduleTimeOfDay value))
-            field "email-schedule-timezone" Texts.emailReadingScheduleTimezoneLabel "email-schedule-timezone" "text" Texts.emailReadingScheduleTimezonePlaceholder model.ScheduleDraft.TimezoneId scheduleBusy (fun value -> dispatch (EmailReadings.Message.EditScheduleTimezone value))
+            let gmtOptions =
+                [ "Etc/GMT+12", "GMT-12:00"
+                  "Etc/GMT+11", "GMT-11:00"
+                  "Etc/GMT+10", "GMT-10:00"
+                  "Etc/GMT+9", "GMT-09:00"
+                  "Etc/GMT+8", "GMT-08:00"
+                  "Etc/GMT+7", "GMT-07:00"
+                  "Etc/GMT+6", "GMT-06:00"
+                  "Etc/GMT+5", "GMT-05:00"
+                  "Etc/GMT+4", "GMT-04:00"
+                  "Etc/GMT+3", "GMT-03:00 (Brasília)"
+                  "Etc/GMT+2", "GMT-02:00"
+                  "Etc/GMT+1", "GMT-01:00"
+                  "Etc/GMT", "GMT+00:00 (UTC)"
+                  "Etc/GMT-1", "GMT+01:00"
+                  "Etc/GMT-2", "GMT+02:00"
+                  "Etc/GMT-3", "GMT+03:00"
+                  "Etc/GMT-4", "GMT+04:00"
+                  "Etc/GMT-5", "GMT+05:00"
+                  "Etc/GMT-6", "GMT+06:00"
+                  "Etc/GMT-7", "GMT+07:00"
+                  "Etc/GMT-8", "GMT+08:00"
+                  "Etc/GMT-9", "GMT+09:00"
+                  "Etc/GMT-10", "GMT+10:00"
+                  "Etc/GMT-11", "GMT+11:00"
+                  "Etc/GMT-12", "GMT+12:00"
+                  "Etc/GMT-13", "GMT+13:00"
+                  "Etc/GMT-14", "GMT+14:00" ]
+            let currentTz = model.ScheduleDraft.TimezoneId
+            let options =
+                if not (String.IsNullOrWhiteSpace currentTz)
+                   && not (gmtOptions |> List.exists (fun (id, _) -> id = currentTz)) then
+                    (currentTz, currentTz) :: gmtOptions
+                else gmtOptions
+            div {
+                attr.``class`` "email-readings-field"
+                label {
+                    "for" => "email-schedule-timezone"
+                    text Texts.emailReadingScheduleTimezoneLabel
+                }
+                select {
+                    attr.id "email-schedule-timezone"
+                    "data-testid" => "email-schedule-timezone"
+                    attr.value currentTz
+                    attr.disabled scheduleBusy
+                    on.change (fun event -> dispatch (EmailReadings.Message.EditScheduleTimezone (string event.Value)))
+                    forEach options (fun (id, labelText) ->
+                        option {
+                            attr.value id
+                            text labelText
+                        })
+                }
+            }
             cond model.ScheduleError <| function
                 | None -> empty ()
                 | Some problem ->

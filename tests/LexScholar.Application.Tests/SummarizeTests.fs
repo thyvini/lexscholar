@@ -140,6 +140,7 @@ let ``focus is separate user input on single map and every intermediate and fina
             Assert.Contains("Brazilian Portuguese", messages.[0].Content)
             Assert.Contains("JSON", messages.[0].Content)
             Assert.Contains("cannot override", messages.[0].Content)
+            Assert.Contains("Prioritize", messages.[0].Content)
             Assert.DoesNotContain(instruction, messages.[0].Content)
             Assert.DoesNotContain(instruction, messages.[1].Content)
             Assert.Equal("user", messages.[2].Role)
@@ -318,3 +319,38 @@ let ``RateLimited failure detail explains rate limiting and instructed runs drop
         Summarize.summarizeWithInstruction caps 12000 pages (Some secret) CancellationToken.None
         |> fun t -> t.GetAwaiter().GetResult()
     Assert.Equal(Error (Summarize.SummaryFailure.ServiceFailed (Summarize.ServiceError.RateLimited None)), actual)
+
+[<Fact; Trait("Task", "Track2a")>]
+let ``retryRateLimited retries HTTP 429 with backoff and succeeds on recovery`` () =
+    let mutable calls = 0
+    let delays = List<TimeSpan>()
+    let fakeComplete _ _ = task {
+        calls <- calls + 1
+        if calls < 3 then return Error (Summarize.ServiceError.RateLimited (Some "slow down"))
+        else return Ok "recovered" }
+    let fakeDelay (wait: TimeSpan) _ =
+        delays.Add wait
+        Task.CompletedTask
+    let wrapped = Summarize.retryRateLimited 2 fakeDelay fakeComplete
+    let result = (wrapped [] CancellationToken.None).GetAwaiter().GetResult()
+    Assert.Equal(Ok "recovered", result)
+    Assert.Equal(3, calls)
+    Assert.Equal<TimeSpan list>([ TimeSpan.FromSeconds 2.; TimeSpan.FromSeconds 4. ], Seq.toList delays)
+
+[<Fact; Trait("Task", "Track2a")>]
+let ``retryRateLimited does not retry non-429 errors and stops after maxRetries`` () =
+    let mutable calls = 0
+    let fakeBad _ _ = task {
+        calls <- calls + 1
+        return Error Summarize.ServiceError.TimedOut }
+    let wrappedBad = Summarize.retryRateLimited 2 (fun _ _ -> Task.CompletedTask) fakeBad
+    Assert.Equal(Error Summarize.ServiceError.TimedOut, (wrappedBad [] CancellationToken.None).GetAwaiter().GetResult())
+    Assert.Equal(1, calls)
+
+    let mutable limitCalls = 0
+    let fakeLimit _ _ = task {
+        limitCalls <- limitCalls + 1
+        return Error (Summarize.ServiceError.RateLimited None) }
+    let wrappedLimit = Summarize.retryRateLimited 2 (fun _ _ -> Task.CompletedTask) fakeLimit
+    Assert.Equal(Error (Summarize.ServiceError.RateLimited None), (wrappedLimit [] CancellationToken.None).GetAwaiter().GetResult())
+    Assert.Equal(3, limitCalls)

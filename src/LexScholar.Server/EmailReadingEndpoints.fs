@@ -77,7 +77,31 @@ let private confirmationProblem (recurringSchedule: bool) (preview: ER.Confirmat
         detail = detail,
         extensions = extensions)
 
+let private emailLogger (context: HttpContext) =
+    context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadings")
+
+let private errorCodeOf (err: ER.EmailReadingError) : int * string =
+    match err with
+    | ER.EmailReadingError.ProjectNotFound -> 404, "project_not_found"
+    | ER.EmailReadingError.NoSources -> 409, "no_sources"
+    | ER.EmailReadingError.EmailNotConnected
+    | ER.EmailReadingError.EmailDisconnected -> 409, "email_not_connected"
+    | ER.EmailReadingError.EmailAuthExpired -> 401, "email_auth_expired"
+    | ER.EmailReadingError.EmailServiceUnavailable -> 503, "gmail_unavailable"
+    | ER.EmailReadingError.AiNotConfigured -> 503, "summary_not_configured"
+    | ER.EmailReadingError.ConfirmationRequired _ -> 409, "confirmation_required"
+    | ER.EmailReadingError.ProviderChanged -> 409, "provider_changed"
+    | ER.EmailReadingError.AiServiceFailure (Summarize.ServiceError.RateLimited _) -> 429, "rate_limited"
+    | ER.EmailReadingError.AiServiceFailure _ -> 502, "ai_service_failed"
+    | ER.EmailReadingError.AiUnusableResponse -> 502, "ai_unusable_response"
+    | ER.EmailReadingError.Cancelled -> 409, "cancelled"
+    | ER.EmailReadingError.InvalidSchedule -> 400, "invalid_schedule"
+
 let private mapEmailError (context: HttpContext) (recurringSchedule: bool) (err: ER.EmailReadingError) : IResult =
+    let logger = emailLogger context
+    let statusCode, code = errorCodeOf err
+    let action = if recurringSchedule then "schedule_upsert" else "email_reading"
+    logger.LogWarning("Email reading {Action} returned HTTP {Status} ({Code})", action, statusCode, code)
     match err with
     | ER.EmailReadingError.ProjectNotFound ->
         problem 404 "project_not_found" "Project not found" "The project was not found."
@@ -275,9 +299,30 @@ let sendContextFor
     (emailVault: EA.Vault)
     (summaryVault: SummaryProviderAccess.Vault)
     (clock: unit -> DateTimeOffset)
+    (dataDirectory: string option)
+    (googleVault: GoogleDocsAccess.Vault option)
     : ER.SendContext =
     let logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadings")
     let summaryInjected = services.GetService<HttpMessageHandler>()
+    let readManuscript (projectId: Guid) (ct: System.Threading.CancellationToken) : Task<string option> = task {
+        match dataDirectory, googleVault with
+        | Some dir, Some gv ->
+            try
+                let injectedGoogle = services.GetService<GoogleDocsEndpoints.GoogleHttpHandler>()
+                use oauthHttp =
+                    if isNull (box injectedGoogle) then new HttpClient(GoogleOAuthClient.createHandler (), true)
+                    else new HttpClient(injectedGoogle.Handler, false)
+                use docsHttp =
+                    if isNull (box injectedGoogle) then new HttpClient(GoogleDocsClient.createHandler (), true)
+                    else new HttpClient(injectedGoogle.Handler, false)
+                let oauth = GoogleOAuthClient.clientFor oauthHttp clock
+                let docsApi = GoogleDocsClient.clientFor logger docsHttp clock
+                let links = ProjectGoogleDocRepository.storeFor dir
+                match! GoogleDocsAccess.readDocument gv oauth docsApi links projectId ct with
+                | Ok doc -> return ReadingPrompt.flattenManuscript doc
+                | Error _ -> return None
+            with _ -> return None
+        | _ -> return None }
 
     { EmailVault = emailVault
       EmailOAuth = emailOAuthForServices services clock
@@ -302,7 +347,16 @@ let sendContextFor
               | GmailSendClient.GmailSendOutcome.CancelledBeforeSend -> ER.GmailSubmitOutcome.CancelledBeforeSend }
       NewId = fun () -> Guid.NewGuid()
       Now = clock
-      NewBoundary = fun () -> "LexScholar-" + Guid.NewGuid().ToString("N") }
+      NewBoundary = fun () -> "LexScholar-" + Guid.NewGuid().ToString("N")
+      ReadManuscript = readManuscript
+      RenderPdf = fun projectName body sources ->
+          try
+              let bytes = ReadingPdf.render projectName body sources
+              logger.LogInformation("Rendered daily reading PDF ({Bytes} bytes, sources={Sources}).", bytes.Length, sources.Length)
+              Some bytes
+          with ex ->
+              logger.LogWarning("Failed to render daily reading PDF ({Error}); falling back to inline email body.", ex.GetType().Name)
+              None }
 
 /// The `SendStore` bound directly to the repositories at `directory` —
 /// shared verbatim by the HTTP endpoints and the hosted scheduler (T009).
@@ -427,12 +481,14 @@ let mapWithServices
     (emailVault: EA.Vault)
     (store: ER.SendStore)
     (clock: unit -> DateTimeOffset)
+    (dataDirectory: string option)
+    (sharedGoogleVault: GoogleDocsAccess.Vault option)
     =
     let callbackRedirectUri (context: HttpContext) =
         $"http://127.0.0.1:{context.Connection.LocalPort}/api/email/callback"
 
     let makeSendContext (context: HttpContext) : ER.SendContext =
-        sendContextFor context.RequestServices emailVault summaryVault clock
+        sendContextFor context.RequestServices emailVault summaryVault clock dataDirectory sharedGoogleVault
 
     // GET /api/email/connection
     app.MapGet("/api/email/connection", Func<HttpContext, Task<IResult>>(fun context -> task {
@@ -456,7 +512,18 @@ let mapWithServices
             | Error () ->
                 return problem 400 "invalid_email_client" "Invalid email client" "The email client request is not valid."
             | Ok input ->
-                match! EA.saveClient emailVault input with
+                let! effectiveInput = task {
+                    if String.IsNullOrWhiteSpace input.ClientId then
+                        match sharedGoogleVault with
+                        | Some gv ->
+                            let! docsClient = GoogleDocsAccess.getClientConfig gv
+                            match docsClient with
+                            | Some cfg ->
+                                return { input with ClientId = cfg.ClientId; ClientSecret = Some cfg.ClientSecret }
+                            | None -> return input
+                        | None -> return input
+                    else return input }
+                match! EA.saveClient emailVault effectiveInput with
                 | Ok status -> return json (statusDto status :> obj)
                 | Error _ ->
                     return problem 400 "invalid_email_client" "Invalid email client" "The email client or recipient address is invalid." }
@@ -486,6 +553,7 @@ let mapWithServices
         let error = tryQuery context "error"
         let oauth = emailOAuthFor context clock
         let! outcome = EA.completeAuthorization emailVault oauth state code error context.RequestAborted
+        emailLogger context |> fun log -> log.LogInformation("Email OAuth callback completed: {Outcome}", outcome)
         let target =
             match outcome with
             | EA.CompleteAuthorizationOutcome.Connected -> "/?email=connected"
@@ -507,10 +575,13 @@ let mapWithServices
                 return
                     match result with
                     | Ok (ER.SendNowResult.Accepted delivery) ->
+                        (emailLogger context).LogInformation("Email reading sent for project {ProjectId}: accepted (sources={Sources}, delivery={DeliveryId})", projectId, delivery.SourceDocumentCount, delivery.Id)
                         jsonStatus 201 {| outcome = "accepted"; delivery = deliveryDto delivery |}
                     | Ok (ER.SendNowResult.Uncertain delivery) ->
+                        (emailLogger context).LogWarning("Email reading sent for project {ProjectId}: uncertain (sources={Sources}, delivery={DeliveryId}, code={ErrorCode})", projectId, delivery.SourceDocumentCount, delivery.Id, delivery.ErrorCode)
                         jsonStatus 202 {| outcome = "uncertain"; delivery = deliveryDto delivery |}
-                    | Ok (ER.SendNowResult.Failed _) ->
+                    | Ok (ER.SendNowResult.Failed delivery) ->
+                        (emailLogger context).LogWarning("Email reading rejected by Gmail for project {ProjectId} (delivery={DeliveryId}, code={ErrorCode})", projectId, delivery.Id, delivery.ErrorCode)
                         problem 502 "gmail_rejected" "Gmail rejected the message" "Gmail rejected the message; a failed delivery was recorded. Nothing needs to be retried automatically."
                     | Error err -> mapEmailError context false err }
     app.MapPost("/api/projects/{projectId:guid}/email-reading/send", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> postSend projectId context)) |> ignore
@@ -534,7 +605,9 @@ let mapWithServices
                 let! result = ER.upsertSchedule store emailVault summaryVault projectId input (clock ())
                 return
                     match result with
-                    | Ok schedule -> json (scheduleDto (Some schedule) projectId)
+                    | Ok schedule ->
+                        (emailLogger context).LogInformation("Email reading schedule saved for project {ProjectId}: enabled={Enabled}, time={TimeOfDay}, tz={TimeZoneId}", projectId, schedule.Enabled, schedule.TimeOfDay, schedule.TimeZoneId)
+                        json (scheduleDto (Some schedule) projectId)
                     | Error err -> mapEmailError context true err }
     app.MapPut("/api/projects/{projectId:guid}/email-reading/schedule", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> putSchedule projectId context)) |> ignore
 
@@ -567,3 +640,5 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
         (vaultFor directory clock)
         (storeFor directory coordination)
         clock
+        (Some directory)
+        None
