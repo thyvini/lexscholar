@@ -275,9 +275,30 @@ let sendContextFor
     (emailVault: EA.Vault)
     (summaryVault: SummaryProviderAccess.Vault)
     (clock: unit -> DateTimeOffset)
+    (dataDirectory: string option)
+    (googleVault: GoogleDocsAccess.Vault option)
     : ER.SendContext =
     let logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadings")
     let summaryInjected = services.GetService<HttpMessageHandler>()
+    let readManuscript (projectId: Guid) (ct: System.Threading.CancellationToken) : Task<string option> = task {
+        match dataDirectory, googleVault with
+        | Some dir, Some gv ->
+            try
+                let injectedGoogle = services.GetService<GoogleDocsEndpoints.GoogleHttpHandler>()
+                use oauthHttp =
+                    if isNull (box injectedGoogle) then new HttpClient(GoogleOAuthClient.createHandler (), true)
+                    else new HttpClient(injectedGoogle.Handler, false)
+                use docsHttp =
+                    if isNull (box injectedGoogle) then new HttpClient(GoogleDocsClient.createHandler (), true)
+                    else new HttpClient(injectedGoogle.Handler, false)
+                let oauth = GoogleOAuthClient.clientFor oauthHttp clock
+                let docsApi = GoogleDocsClient.clientFor logger docsHttp clock
+                let links = ProjectGoogleDocRepository.storeFor dir
+                match! GoogleDocsAccess.readDocument gv oauth docsApi links projectId ct with
+                | Ok doc -> return ReadingPrompt.flattenManuscript doc
+                | Error _ -> return None
+            with _ -> return None
+        | _ -> return None }
 
     { EmailVault = emailVault
       EmailOAuth = emailOAuthForServices services clock
@@ -302,7 +323,11 @@ let sendContextFor
               | GmailSendClient.GmailSendOutcome.CancelledBeforeSend -> ER.GmailSubmitOutcome.CancelledBeforeSend }
       NewId = fun () -> Guid.NewGuid()
       Now = clock
-      NewBoundary = fun () -> "LexScholar-" + Guid.NewGuid().ToString("N") }
+      NewBoundary = fun () -> "LexScholar-" + Guid.NewGuid().ToString("N")
+      ReadManuscript = readManuscript
+      RenderPdf = fun projectName body sources ->
+          try Some (ReadingPdf.render projectName body sources)
+          with _ -> None }
 
 /// The `SendStore` bound directly to the repositories at `directory` —
 /// shared verbatim by the HTTP endpoints and the hosted scheduler (T009).
@@ -427,13 +452,14 @@ let mapWithServices
     (emailVault: EA.Vault)
     (store: ER.SendStore)
     (clock: unit -> DateTimeOffset)
+    (dataDirectory: string option)
     (sharedGoogleVault: GoogleDocsAccess.Vault option)
     =
     let callbackRedirectUri (context: HttpContext) =
         $"http://127.0.0.1:{context.Connection.LocalPort}/api/email/callback"
 
     let makeSendContext (context: HttpContext) : ER.SendContext =
-        sendContextFor context.RequestServices emailVault summaryVault clock
+        sendContextFor context.RequestServices emailVault summaryVault clock dataDirectory sharedGoogleVault
 
     // GET /api/email/connection
     app.MapGet("/api/email/connection", Func<HttpContext, Task<IResult>>(fun context -> task {
@@ -579,4 +605,5 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
         (vaultFor directory clock)
         (storeFor directory coordination)
         clock
+        (Some directory)
         None

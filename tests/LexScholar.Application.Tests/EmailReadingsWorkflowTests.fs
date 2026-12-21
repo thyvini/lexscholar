@@ -199,7 +199,9 @@ let private ctxOf (h: Harness) (oauth: EAccess.EmailOAuthClient) : ER.SendContex
                 return h.GmailOutcome }
       NewId = fun () -> newDeliveryId
       Now = fun () -> t0
-      NewBoundary = fun () -> "boundary123" }
+      NewBoundary = fun () -> "boundary123"
+      ReadManuscript = fun _ _ -> Task.FromResult None
+      RenderPdf = fun _ _ _ -> None }
 
 let private noopOAuth : EAccess.EmailOAuthClient =
     { Exchange = fun _ _ _ _ _ -> Task.FromResult (Error EAccess.EmailOAuthError.Unreachable)

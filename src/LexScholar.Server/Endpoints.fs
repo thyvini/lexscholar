@@ -71,7 +71,7 @@ module Endpoints =
         // on ApplicationStopping. Tests may inject an EmailClock (and options)
         // via DI; production ticks every 30 seconds on the real clock.
         let emailStore = EmailReadingEndpoints.storeFor directory coordination
-        EmailReadingEndpoints.mapWithServices app vault emailVault emailStore emailClockFn (Some googleVault)
+        EmailReadingEndpoints.mapWithServices app vault emailVault emailStore emailClockFn (Some directory) (Some googleVault)
         let emailSchedulerLogger =
             app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadingScheduler")
         let injectedEmailOptions = app.Services.GetService<EmailReadingScheduler.EmailReadingSchedulerOptions>()
@@ -88,7 +88,7 @@ module Endpoints =
             new EmailReadingScheduler.EmailReadingScheduler(
                 tick = (fun now ct ->
                     task {
-                        let ctx = EmailReadingEndpoints.sendContextFor app.Services emailVault vault emailClockFn
+                        let ctx = EmailReadingEndpoints.sendContextFor app.Services emailVault vault emailClockFn (Some directory) (Some googleVault)
                         let! outcomes = EmailReadings.evaluateDueSchedules emailStore ctx now ct
 
                         for outcome in outcomes do
