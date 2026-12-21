@@ -478,8 +478,9 @@ module GoogleDocsApi =
             return Error (GoogleDocs.clientProblemOfReason (tryJsonString body "reason"))
         | _ -> return Error GoogleDocs.ClientProblem.RequestFailed }
 
-    let requestAuthorizationUrl (http: HttpClient) : Async<Result<string, unit>> = async {
-        match! sendUnsafe http HttpMethod.Post "api/google/connect" None with
+    let requestAuthorizationUrl (http: HttpClient) (includeEmail: bool) : Async<Result<string, unit>> = async {
+        let path = if includeEmail then "api/google/connect?includeEmail=true" else "api/google/connect"
+        match! sendUnsafe http HttpMethod.Post path None with
         | Some (200, body) ->
             match tryJsonString body "authorizationUrl" with
             | Some url when not (String.IsNullOrWhiteSpace url) -> return Ok url
@@ -1535,7 +1536,7 @@ module private Ui =
             Cmd.OfAsync.perform ProviderApi.remove http (SummaryProvider.RemovedResult >> toMessage)
         | None -> Cmd.none
 
-    let googleDocsCommand http (navigation: NavigationManager) (effect: GoogleDocs.Effect option) : Cmd<Msg> =
+    let googleDocsCommand http (navigation: NavigationManager) (includeEmail: bool) (effect: GoogleDocs.Effect option) : Cmd<Msg> =
         let toMessage message = GoogleDocsMsg message
         match effect with
         | Some (GoogleDocs.FetchConnection request) ->
@@ -1543,7 +1544,7 @@ module private Ui =
         | Some (GoogleDocs.SaveClient request) ->
             Cmd.OfAsync.perform (GoogleDocsApi.saveClient http) request (GoogleDocs.ClientSavedResult >> toMessage)
         | Some GoogleDocs.RequestAuthorizationUrl ->
-            Cmd.OfAsync.perform GoogleDocsApi.requestAuthorizationUrl http (GoogleDocs.ConnectStarted >> toMessage)
+            Cmd.OfAsync.perform (GoogleDocsApi.requestAuthorizationUrl http) includeEmail (GoogleDocs.ConnectStarted >> toMessage)
         | Some (GoogleDocs.NavigateToAuthorization url) ->
             Cmd.ofEffect (fun _ -> navigation.NavigateTo(url, forceLoad = true))
         | Some GoogleDocs.DisconnectGoogle ->
@@ -1631,8 +1632,12 @@ module private Ui =
                 if googleDocs.Project.ViewerOpen then false else state.ShowQuestions
             let showEmailReadings =
                 if googleDocs.Project.ViewerOpen then false else state.ShowEmailReadings
+            let includeEmail =
+                match EmailReadings.statusOf state.EmailReadings with
+                | Some s -> s.ClientConfigured && not s.Connected
+                | None -> false
             { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings },
-            googleDocsCommand http navigation effect
+            googleDocsCommand http navigation includeEmail effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
             { state with Statuses = statuses }, statusCommand http effect
@@ -1703,7 +1708,7 @@ module private Ui =
                 GoogleDocs.update (GoogleDocs.ActiveProjectChanged state.Projects.Snapshot.Active) state.GoogleDocs
             else state.GoogleDocs, None
         let state = { state with GoogleDocs = googleDocs }
-        let command = Cmd.batch [ command; googleDocsCommand http navigation googleSyncEffect ]
+        let command = Cmd.batch [ command; googleDocsCommand http navigation false googleSyncEffect ]
         // The retrieval scope follows the active project, and any import or confirmed
         // deletion can change what is indexed, so coverage is reloaded while searching.
         let retrieval, retrievalEffects =
@@ -3406,7 +3411,7 @@ type App() =
                 Cmd.batch [ stripQueryCmd
                             Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect
-                            Ui.googleDocsCommand http this.Navigation googleEffect
+                            Ui.googleDocsCommand http this.Navigation false googleEffect
                             Ui.emailReadingsCommand http this.Navigation emailEffect
                             Ui.statusCommand http statusEffect
                             libraryEffect |> Option.map (Ui.libraryCommand http this.JavaScript) |> Option.defaultValue Cmd.none ]

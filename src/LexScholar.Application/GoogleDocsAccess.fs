@@ -139,6 +139,9 @@ let private constantTimeEquals (a: string) (b: string) =
 let getStatus (vault: Vault) : Task<GoogleDocsConnectionStatus> =
     vault.Locked(fun store -> Task.FromResult(GoogleDocsAuth.statusOf (store.Read())))
 
+let getClientConfig (vault: Vault) : Task<GoogleOAuthClientConfig option> =
+    vault.Locked(fun store -> Task.FromResult(store.Read() |> Option.map _.Client))
+
 let saveClientConfig (vault: Vault) (input: GoogleClientSaveInput) : Task<Result<GoogleDocsConnectionStatus, GoogleClientValidationError>> =
     vault.Locked(fun store -> task {
         let existing = store.Read()
@@ -155,7 +158,7 @@ let saveClientConfig (vault: Vault) (input: GoogleClientSaveInput) : Task<Result
             store.Save updated
             return Ok (GoogleDocsAuth.statusOf (Some updated)) })
 
-let startAuthorization (vault: Vault) (redirectUri: string) : Task<Result<string, StartAuthorizationError>> =
+let startAuthorizationWithScopes (vault: Vault) (redirectUri: string) (extraScopes: string list) : Task<Result<string, StartAuthorizationError>> =
     vault.Locked(fun store -> task {
         match store.Read() with
         | None -> return Error StartAuthorizationError.ClientNotConfigured
@@ -167,16 +170,20 @@ let startAuthorization (vault: Vault) (redirectUri: string) : Task<Result<string
                   CodeVerifier = verifier
                   RedirectUri = redirectUri
                   CreatedUtc = vault.Now() }
-            return Ok (GoogleOAuth.authorizationUrl auth.Client.ClientId redirectUri state challenge) })
+            let scopes = GoogleOAuth.readOnlyScope :: extraScopes
+            return Ok (GoogleOAuth.authorizationUrlForScopes scopes auth.Client.ClientId redirectUri state challenge) })
 
-let completeAuthorization
+let startAuthorization (vault: Vault) (redirectUri: string) : Task<Result<string, StartAuthorizationError>> =
+    startAuthorizationWithScopes vault redirectUri []
+
+let completeAuthorizationWithTokens
     (vault: Vault)
     (oauth: GoogleOAuthClient)
     (state: string option)
     (code: string option)
     (error: string option)
     (cancellation: CancellationToken)
-    : Task<CompleteAuthorizationOutcome> = task {
+    : Task<CompleteAuthorizationOutcome * (GoogleOAuthClientConfig * GoogleTokens) option> = task {
     let! validated =
         vault.Locked(fun store -> task {
             match state, vault.TakePending() with
@@ -202,28 +209,39 @@ let completeAuthorization
             | _ ->
                 return Choice3Of3 CompleteAuthorizationOutcome.Failed })
     match validated with
-    | Choice3Of3 outcome -> return outcome
-    | Choice2Of3 () -> return CompleteAuthorizationOutcome.Failed
+    | Choice3Of3 outcome -> return outcome, None
+    | Choice2Of3 () -> return CompleteAuthorizationOutcome.Failed, None
     | Choice1Of3 (client, authCode, pending, run) ->
         use run = run
         let! exchangeResult =
             try oauth.Exchange client authCode pending.CodeVerifier pending.RedirectUri run.Token
             with _ -> Task.FromResult (Error GoogleOAuthError.Unreachable)
         match exchangeResult with
-        | Error _ -> return CompleteAuthorizationOutcome.Failed
+        | Error _ -> return CompleteAuthorizationOutcome.Failed, None
         | Ok tokens when not (GoogleOAuth.validateTokens tokens) ->
-            return CompleteAuthorizationOutcome.Failed
+            return CompleteAuthorizationOutcome.Failed, None
         | Ok tokens ->
             return! vault.Locked(fun store -> task {
                 if run.EndedByVault then
-                    return CompleteAuthorizationOutcome.Failed
+                    return CompleteAuthorizationOutcome.Failed, None
                 else
                     match store.Read() with
                     | Some current when String.Equals(current.Client.ClientId, client.ClientId, StringComparison.Ordinal) ->
                         store.Save { current with Tokens = Some tokens }
-                        return CompleteAuthorizationOutcome.Connected
+                        return CompleteAuthorizationOutcome.Connected, Some (client, tokens)
                     | _ ->
-                        return CompleteAuthorizationOutcome.Failed }) }
+                        return CompleteAuthorizationOutcome.Failed, None }) }
+
+let completeAuthorization
+    (vault: Vault)
+    (oauth: GoogleOAuthClient)
+    (state: string option)
+    (code: string option)
+    (error: string option)
+    (cancellation: CancellationToken)
+    : Task<CompleteAuthorizationOutcome> = task {
+    let! outcome, _ = completeAuthorizationWithTokens vault oauth state code error cancellation
+    return outcome }
 
 let private clearTokensIfMatching (vault: Vault) (clientId: string) (refreshToken: string) =
     vault.Locked(fun store -> task {

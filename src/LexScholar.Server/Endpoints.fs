@@ -53,15 +53,6 @@ module Endpoints =
         RetrievalEndpoints.map app directory coordination indexer
         let vault = SummaryProviderEndpoints.map app configuration
         SummaryEndpoints.map app configuration vault jobs
-        GoogleDocsEndpoints.map app configuration
-        NotebookEndpoints.map app directory coordination
-        QuestionsEndpoints.map app directory coordination vault
-        // F009 email readings (T009): one vault/store/clock shared verbatim by
-        // the HTTP endpoints and the hosted daily scheduler, so disconnect
-        // cancellation reaches scheduled runs. The scheduler starts here —
-        // after WorkspaceDb.initialize/cleanup in Program.create — and drains
-        // on ApplicationStopping. Tests may inject an EmailClock (and options)
-        // via DI; production ticks every 30 seconds on the real clock.
         let injectedEmailClock = app.Services.GetService<EmailReadingScheduler.EmailClock>()
         let emailClock =
             if isNull (box injectedEmailClock) then
@@ -70,8 +61,17 @@ module Endpoints =
                 injectedEmailClock
         let emailClockFn () = emailClock.Now()
         let emailVault = EmailReadingEndpoints.vaultFor directory emailClockFn
+        let googleVault = GoogleDocsEndpoints.mapWithEmailVault app configuration (Some emailVault)
+        NotebookEndpoints.map app directory coordination
+        QuestionsEndpoints.map app directory coordination vault
+        // F009 email readings (T009): one vault/store/clock shared verbatim by
+        // the HTTP endpoints and the hosted daily scheduler, so disconnect
+        // cancellation reaches scheduled runs. The scheduler starts here —
+        // after WorkspaceDb.initialize/cleanup in Program.create — and drains
+        // on ApplicationStopping. Tests may inject an EmailClock (and options)
+        // via DI; production ticks every 30 seconds on the real clock.
         let emailStore = EmailReadingEndpoints.storeFor directory coordination
-        EmailReadingEndpoints.mapWithServices app vault emailVault emailStore emailClockFn
+        EmailReadingEndpoints.mapWithServices app vault emailVault emailStore emailClockFn (Some googleVault)
         let emailSchedulerLogger =
             app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadingScheduler")
         let injectedEmailOptions = app.Services.GetService<EmailReadingScheduler.EmailReadingSchedulerOptions>()

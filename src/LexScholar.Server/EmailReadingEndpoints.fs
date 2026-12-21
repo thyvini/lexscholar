@@ -427,6 +427,7 @@ let mapWithServices
     (emailVault: EA.Vault)
     (store: ER.SendStore)
     (clock: unit -> DateTimeOffset)
+    (sharedGoogleVault: GoogleDocsAccess.Vault option)
     =
     let callbackRedirectUri (context: HttpContext) =
         $"http://127.0.0.1:{context.Connection.LocalPort}/api/email/callback"
@@ -456,7 +457,18 @@ let mapWithServices
             | Error () ->
                 return problem 400 "invalid_email_client" "Invalid email client" "The email client request is not valid."
             | Ok input ->
-                match! EA.saveClient emailVault input with
+                let! effectiveInput = task {
+                    if String.IsNullOrWhiteSpace input.ClientId then
+                        match sharedGoogleVault with
+                        | Some gv ->
+                            let! docsClient = GoogleDocsAccess.getClientConfig gv
+                            match docsClient with
+                            | Some cfg ->
+                                return { input with ClientId = cfg.ClientId; ClientSecret = Some cfg.ClientSecret }
+                            | None -> return input
+                        | None -> return input
+                    else return input }
+                match! EA.saveClient emailVault effectiveInput with
                 | Ok status -> return json (statusDto status :> obj)
                 | Error _ ->
                     return problem 400 "invalid_email_client" "Invalid email client" "The email client or recipient address is invalid." }
@@ -567,3 +579,4 @@ let map (app: WebApplication) (directory: string) (coordination: LibraryCoordina
         (vaultFor directory clock)
         (storeFor directory coordination)
         clock
+        None

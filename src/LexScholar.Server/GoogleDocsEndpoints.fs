@@ -195,7 +195,7 @@ let private tryQuery (context: HttpContext) (name: string) =
     | true, values when values.Count > 0 -> Some (string values.[0])
     | _ -> None
 
-let map (app: WebApplication) (configuration: WorkspaceConfiguration) =
+let mapWithEmailVault (app: WebApplication) (configuration: WorkspaceConfiguration) (emailVault: EmailReadingAccess.Vault option) : GoogleDocsAccess.Vault =
     let clock () = DateTimeOffset.UtcNow
     let vault = GoogleDocsAccess.Vault(GoogleDocsAuthStore.storeFor configuration.DataDirectory, clock)
     let links = ProjectGoogleDocRepository.storeFor configuration.DataDirectory
@@ -222,7 +222,13 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) =
 
     app.MapPost("/api/google/connect", Func<HttpContext, Task<IResult>>(fun context -> task {
         noStore context
-        match! GoogleDocsAccess.startAuthorization vault (callbackRedirectUri context) with
+        let includeEmail =
+            match tryQuery context "includeEmail" with
+            | Some "true" | Some "1" -> true
+            | _ -> false
+        let extraScopes =
+            if includeEmail then [ GmailSendScope.value ] else []
+        match! GoogleDocsAccess.startAuthorizationWithScopes vault (callbackRedirectUri context) extraScopes with
         | Ok url -> return json {| authorizationUrl = url |}
         | Error GoogleDocsAccess.StartAuthorizationError.ClientNotConfigured ->
             return problem 409 "google_client_not_configured" "Google OAuth client not configured" "Configure your Google Cloud Desktop OAuth Client ID and Client Secret before connecting." })) |> ignore
@@ -234,7 +240,17 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) =
         let error = tryQuery context "error"
         use http = createGoogleHttpClient context GoogleOAuthClient.createHandler
         let oauth = GoogleOAuthClient.clientFor http clock
-        let! outcome = GoogleDocsAccess.completeAuthorization vault oauth state code error context.RequestAborted
+        let! outcome, granted = GoogleDocsAccess.completeAuthorizationWithTokens vault oauth state code error context.RequestAborted
+        match granted, emailVault with
+        | Some (client, tokens), Some ev when GmailSendScope.hasSendScope tokens.Scope ->
+            let emailTokens : EmailReadingAccess.EmailTokens =
+                { AccessToken = tokens.AccessToken
+                  RefreshToken = tokens.RefreshToken
+                  ExpiresAtUtc = tokens.ExpiresAtUtc
+                  Scope = tokens.Scope }
+            let! _ = EmailReadingAccess.applySharedTokens ev client emailTokens
+            ()
+        | _ -> ()
         let target =
             match outcome with
             | GoogleDocsAccess.CompleteAuthorizationOutcome.Connected -> "/?google=connected"
@@ -288,3 +304,7 @@ let map (app: WebApplication) (configuration: WorkspaceConfiguration) =
         match GoogleDocsAccess.unlinkDocument links projectId with
         | Ok () -> Results.NoContent()
         | Error () -> problem 404 "project_not_found" "Project not found" null)) |> ignore
+    vault
+
+let map (app: WebApplication) (configuration: WorkspaceConfiguration) =
+    mapWithEmailVault app configuration None |> ignore
