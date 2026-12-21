@@ -77,7 +77,31 @@ let private confirmationProblem (recurringSchedule: bool) (preview: ER.Confirmat
         detail = detail,
         extensions = extensions)
 
+let private emailLogger (context: HttpContext) =
+    context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadings")
+
+let private errorCodeOf (err: ER.EmailReadingError) : int * string =
+    match err with
+    | ER.EmailReadingError.ProjectNotFound -> 404, "project_not_found"
+    | ER.EmailReadingError.NoSources -> 409, "no_sources"
+    | ER.EmailReadingError.EmailNotConnected
+    | ER.EmailReadingError.EmailDisconnected -> 409, "email_not_connected"
+    | ER.EmailReadingError.EmailAuthExpired -> 401, "email_auth_expired"
+    | ER.EmailReadingError.EmailServiceUnavailable -> 503, "gmail_unavailable"
+    | ER.EmailReadingError.AiNotConfigured -> 503, "summary_not_configured"
+    | ER.EmailReadingError.ConfirmationRequired _ -> 409, "confirmation_required"
+    | ER.EmailReadingError.ProviderChanged -> 409, "provider_changed"
+    | ER.EmailReadingError.AiServiceFailure (Summarize.ServiceError.RateLimited _) -> 429, "rate_limited"
+    | ER.EmailReadingError.AiServiceFailure _ -> 502, "ai_service_failed"
+    | ER.EmailReadingError.AiUnusableResponse -> 502, "ai_unusable_response"
+    | ER.EmailReadingError.Cancelled -> 409, "cancelled"
+    | ER.EmailReadingError.InvalidSchedule -> 400, "invalid_schedule"
+
 let private mapEmailError (context: HttpContext) (recurringSchedule: bool) (err: ER.EmailReadingError) : IResult =
+    let logger = emailLogger context
+    let statusCode, code = errorCodeOf err
+    let action = if recurringSchedule then "schedule_upsert" else "email_reading"
+    logger.LogWarning("Email reading {Action} returned HTTP {Status} ({Code})", action, statusCode, code)
     match err with
     | ER.EmailReadingError.ProjectNotFound ->
         problem 404 "project_not_found" "Project not found" "The project was not found."
@@ -524,6 +548,7 @@ let mapWithServices
         let error = tryQuery context "error"
         let oauth = emailOAuthFor context clock
         let! outcome = EA.completeAuthorization emailVault oauth state code error context.RequestAborted
+        emailLogger context |> fun log -> log.LogInformation("Email OAuth callback completed: {Outcome}", outcome)
         let target =
             match outcome with
             | EA.CompleteAuthorizationOutcome.Connected -> "/?email=connected"
@@ -545,10 +570,13 @@ let mapWithServices
                 return
                     match result with
                     | Ok (ER.SendNowResult.Accepted delivery) ->
+                        (emailLogger context).LogInformation("Email reading sent for project {ProjectId}: accepted (sources={Sources}, delivery={DeliveryId})", projectId, delivery.SourceDocumentCount, delivery.Id)
                         jsonStatus 201 {| outcome = "accepted"; delivery = deliveryDto delivery |}
                     | Ok (ER.SendNowResult.Uncertain delivery) ->
+                        (emailLogger context).LogWarning("Email reading sent for project {ProjectId}: uncertain (sources={Sources}, delivery={DeliveryId}, code={ErrorCode})", projectId, delivery.SourceDocumentCount, delivery.Id, delivery.ErrorCode)
                         jsonStatus 202 {| outcome = "uncertain"; delivery = deliveryDto delivery |}
-                    | Ok (ER.SendNowResult.Failed _) ->
+                    | Ok (ER.SendNowResult.Failed delivery) ->
+                        (emailLogger context).LogWarning("Email reading rejected by Gmail for project {ProjectId} (delivery={DeliveryId}, code={ErrorCode})", projectId, delivery.Id, delivery.ErrorCode)
                         problem 502 "gmail_rejected" "Gmail rejected the message" "Gmail rejected the message; a failed delivery was recorded. Nothing needs to be retried automatically."
                     | Error err -> mapEmailError context false err }
     app.MapPost("/api/projects/{projectId:guid}/email-reading/send", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> postSend projectId context)) |> ignore
@@ -572,7 +600,9 @@ let mapWithServices
                 let! result = ER.upsertSchedule store emailVault summaryVault projectId input (clock ())
                 return
                     match result with
-                    | Ok schedule -> json (scheduleDto (Some schedule) projectId)
+                    | Ok schedule ->
+                        (emailLogger context).LogInformation("Email reading schedule saved for project {ProjectId}: enabled={Enabled}, time={TimeOfDay}, tz={TimeZoneId}", projectId, schedule.Enabled, schedule.TimeOfDay, schedule.TimeZoneId)
+                        json (scheduleDto (Some schedule) projectId)
                     | Error err -> mapEmailError context true err }
     app.MapPut("/api/projects/{projectId:guid}/email-reading/schedule", Func<Guid, HttpContext, Task<IResult>>(fun projectId context -> putSchedule projectId context)) |> ignore
 

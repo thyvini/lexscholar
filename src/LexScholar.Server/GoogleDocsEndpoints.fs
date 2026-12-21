@@ -241,6 +241,8 @@ let mapWithEmailVault (app: WebApplication) (configuration: WorkspaceConfigurati
         use http = createGoogleHttpClient context GoogleOAuthClient.createHandler
         let oauth = GoogleOAuthClient.clientFor http clock
         let! outcome, granted = GoogleDocsAccess.completeAuthorizationWithTokens vault oauth state code error context.RequestAborted
+        let logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger "LexScholar.GoogleDocs"
+        let mutable emailSynced = false
         match granted, emailVault with
         | Some (client, tokens), Some ev when GmailSendScope.hasSendScope tokens.Scope ->
             let emailTokens : EmailReadingAccess.EmailTokens =
@@ -248,9 +250,10 @@ let mapWithEmailVault (app: WebApplication) (configuration: WorkspaceConfigurati
                   RefreshToken = tokens.RefreshToken
                   ExpiresAtUtc = tokens.ExpiresAtUtc
                   Scope = tokens.Scope }
-            let! _ = EmailReadingAccess.applySharedTokens ev client emailTokens
-            ()
+            let! synced = EmailReadingAccess.applySharedTokens ev client emailTokens
+            emailSynced <- synced
         | _ -> ()
+        logger.LogInformation("Google OAuth callback completed: {Outcome} (emailSynced={EmailSynced})", outcome, emailSynced)
         let target =
             match outcome with
             | GoogleDocsAccess.CompleteAuthorizationOutcome.Connected -> "/?google=connected"
@@ -297,7 +300,9 @@ let mapWithEmailVault (app: WebApplication) (configuration: WorkspaceConfigurati
         let docsApi = GoogleDocsClient.clientFor logger docsHttp clock
         match! GoogleDocsAccess.readDocument vault oauth docsApi links projectId context.RequestAborted with
         | Ok content -> return json (contentDto content)
-        | Error err -> return readErrorProblem err })) |> ignore
+        | Error err ->
+            logger.LogWarning("Google Doc read failed for project {ProjectId}: {Error}", projectId, err)
+            return readErrorProblem err })) |> ignore
 
     app.MapDelete("/api/projects/{projectId:guid}/google-doc", Func<Guid, HttpContext, IResult>(fun projectId context ->
         noStore context

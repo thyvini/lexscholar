@@ -98,10 +98,27 @@ module Endpoints =
                                     "Scheduled email reading skipped for project {ProjectId} ({SkipReason}).",
                                     outcome.ProjectId,
                                     ScheduleSkipReason.toWire reason)
-                            | EmailReadings.TickResult.FailedBeforeSend _ ->
+                            | EmailReadings.TickResult.FailedBeforeSend err ->
+                                let errorKind =
+                                    match err with
+                                    | EmailReadings.EmailReadingError.ProjectNotFound -> "project_not_found"
+                                    | EmailReadings.EmailReadingError.NoSources -> "no_sources"
+                                    | EmailReadings.EmailReadingError.EmailNotConnected -> "email_not_connected"
+                                    | EmailReadings.EmailReadingError.EmailDisconnected -> "email_disconnected"
+                                    | EmailReadings.EmailReadingError.EmailAuthExpired -> "email_auth_expired"
+                                    | EmailReadings.EmailReadingError.EmailServiceUnavailable -> "gmail_unavailable"
+                                    | EmailReadings.EmailReadingError.AiNotConfigured -> "summary_not_configured"
+                                    | EmailReadings.EmailReadingError.ConfirmationRequired _ -> "confirmation_required"
+                                    | EmailReadings.EmailReadingError.ProviderChanged -> "provider_changed"
+                                    | EmailReadings.EmailReadingError.AiServiceFailure (Summarize.ServiceError.RateLimited _) -> "rate_limited"
+                                    | EmailReadings.EmailReadingError.AiServiceFailure _ -> "ai_service_failed"
+                                    | EmailReadings.EmailReadingError.AiUnusableResponse -> "ai_unusable_response"
+                                    | EmailReadings.EmailReadingError.Cancelled -> "cancelled"
+                                    | EmailReadings.EmailReadingError.InvalidSchedule -> "invalid_schedule"
                                 emailSchedulerLogger.LogWarning(
-                                    "Scheduled email reading did not send for project {ProjectId}.",
-                                    outcome.ProjectId)
+                                    "Scheduled email reading did not send for project {ProjectId} ({ErrorCode}).",
+                                    outcome.ProjectId,
+                                    errorKind)
                             | _ -> ()
                     }),
                 clock = emailClockFn,
