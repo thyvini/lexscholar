@@ -362,7 +362,7 @@ small { color: #596778; }
 .email-readings-disclosure li + li { margin-top: .25rem; }
 .email-readings-field { display: grid; gap: .4rem; max-width: 32rem; }
 .email-readings-field label { margin: 0; font-weight: 600; }
-.email-readings-field input { width: 100%; font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; }
+.email-readings-field input, .email-readings-field select { width: 100%; font: inherit; padding: .55rem .8rem; border: 1px solid var(--control-border); border-radius: .5rem; background: var(--surface); color: var(--text); box-sizing: border-box; }
 .email-readings-field input[type="checkbox"] { width: auto; }
 .email-readings-hint { margin: 0; color: var(--text-muted); font-size: .85rem; line-height: 1.5; }
 .email-readings-status { margin: 0; color: var(--success); font-weight: 600; }
