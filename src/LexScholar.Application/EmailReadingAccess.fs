@@ -223,6 +223,18 @@ let saveClient (vault: Vault) (input: EmailClientSaveInput) : Task<Result<EmailC
                 store.Save updated
                 return Ok (statusOf (Some updated)) })
 
+/// Stores tokens obtained from a unified Google OAuth flow when `gmail.send`
+/// was granted and the email vault already has a matching client and recipient.
+let applySharedTokens (vault: Vault) (client: GoogleOAuthClientConfig) (tokens: EmailTokens) : Task<bool> =
+    if not (validateTokens tokens) then Task.FromResult false
+    else
+        vault.Locked(fun store -> task {
+            match store.Read() with
+            | Some current when String.Equals(current.Client.ClientId, client.ClientId, StringComparison.Ordinal) ->
+                store.Save { current with Tokens = Some tokens }
+                return true
+            | _ -> return false })
+
 let startAuthorization (vault: Vault) (redirectUri: string) : Task<Result<string, StartAuthorizationError>> =
     vault.Locked(fun store -> task {
         match store.Read() with

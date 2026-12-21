@@ -64,11 +64,16 @@ let ``partial.pdf keeps its positions and its pages 2 and 5 are unreadable`` () 
             | Error reason -> failwithf "Expected readable pages, got %A." reason
         | Error error -> failwithf "Expected pages, got %A." error)
 
-[<Fact; Trait("Task", "T002")>]
-let ``more than 100 pages is refused as TooManyPages`` () =
+[<Fact; Trait("Task", "Track2b")>]
+let ``more than 100 pages extracts every physical page for whole-document summarization`` () =
     withWorkspace (fun workspace ->
         let document = import workspace "too-long.pdf"
-        Assert.Equal(Error Summarize.ExtractionError.TooManyPages, extract workspace document.Id))
+        Assert.True(document.PageCount > 100, $"Expected >100 pages, got {document.PageCount}")
+        match extract workspace document.Id with
+        | Error err -> Assert.Fail $"Expected Ok, got Error {err}"
+        | Ok pages ->
+            Assert.Equal(document.PageCount, pages.Length)
+            Assert.Equal<int list>([ 1 .. document.PageCount ], pages |> List.map _.Number))
 
 [<Fact; Trait("Task", "T002")>]
 let ``unknown, missing or resized originals are not found or unavailable`` () =
@@ -95,7 +100,7 @@ let ``an original that cannot be parsed is reported unavailable, not thrown`` ()
 let ``extractAllPages extracts every physical page of a >100-page PDF without hitting the summary cap`` () =
     withWorkspace (fun workspace ->
         let document = import workspace "too-long.pdf"
-        Assert.True(document.PageCount > PdfText.maximumPages, $"Expected >100 pages, got {document.PageCount}")
+        Assert.True(document.PageCount > 100, $"Expected >100 pages, got {document.PageCount}")
         match (PdfText.extractAllPages workspace document.Id CancellationToken.None).GetAwaiter().GetResult() with
         | Error err -> Assert.Fail $"Expected Ok, got Error {err}"
         | Ok pages ->

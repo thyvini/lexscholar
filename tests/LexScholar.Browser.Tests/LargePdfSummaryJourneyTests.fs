@@ -100,7 +100,10 @@ let ``search select summarize and regenerate a >100-page PDF with partial covera
                 do! click (button documentRow Texts.openDocument)
                 do! Assertions.Expect(page.GetByTestId("main").GetByRole(AriaRole.Heading, LocatorGetByRoleOptions(Name = fileName))).ToBeVisibleAsync()
 
-                // 2. In-document search, hit-page selection and range selection.
+                // 2. Expand optional page picker, then in-document search, hit-page selection and range selection.
+                let disclosure = page.GetByTestId("large-doc-disclosure").Locator("summary")
+                do! Assertions.Expect(disclosure).ToBeVisibleAsync()
+                do! click disclosure
                 let selector = page.GetByTestId("large-document-selector")
                 do! Assertions.Expect(selector).ToBeVisibleAsync()
                 do! selector.GetByTestId("retrieval-large-query").FillAsync("jurisprudencia")
@@ -114,7 +117,7 @@ let ``search select summarize and regenerate a >100-page PDF with partial covera
                 do! Assertions.Expect(selector.GetByTestId("retrieval-selected-counter")).ToContainTextAsync(Texts.selectedPagesCounter 3)
 
                 // 3. Summarize: the off-machine dialog discloses the 3 selected pages.
-                do! click (page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = Texts.summarize, Exact = true)))
+                do! click (page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = Texts.summarizeSelectedPages 3, Exact = true)))
                 let dialog = page.GetByRole(AriaRole.Alertdialog)
                 do! Assertions.Expect(dialog).ToBeVisibleAsync()
                 do! Assertions.Expect(dialog).ToContainTextAsync(Texts.selectedPageCountNotice 3)
@@ -133,8 +136,12 @@ let ``search select summarize and regenerate a >100-page PDF with partial covera
                 do! Assertions.Expect(banner).ToBeVisibleAsync()
                 do! Assertions.Expect(banner).ToContainTextAsync(Texts.partialCoverageNotice 3 120)
 
-                // 5. Narrow the selection by range and regenerate with feedback;
+                // 5. Narrow the selection (105, 118) and regenerate with feedback:
                 // the saved summary is replaced cleanly with updated citations.
+                let regenDisclosure = page.GetByTestId("large-doc-disclosure").Locator("summary")
+                do! Assertions.Expect(regenDisclosure).ToBeVisibleAsync()
+                do! click regenDisclosure
+                let selector = page.GetByTestId("large-document-selector")
                 do! selector.GetByTestId("retrieval-range-expression").FillAsync("105, 118")
                 do! click (selector.GetByTestId("retrieval-apply-range"))
                 do! Assertions.Expect(selector.GetByTestId("retrieval-selected-counter")).ToContainTextAsync(Texts.selectedPagesCounter 2)

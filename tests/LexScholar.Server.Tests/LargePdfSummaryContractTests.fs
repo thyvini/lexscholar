@@ -62,7 +62,7 @@ let private associate (harness: TestHarness) (projectId: Guid) (documentId: Guid
     Assert.Equal(HttpStatusCode.Created, status)
 
 [<Fact; Trait("Task", "T008")>]
-let ``>100-page summary enforces selectedPages validation, keeps bare POST at 422 too_many_pages, discloses selectedPageCount on cloud consent, verifies physical citations, and exports cleanly`` () =
+let ``>100-page summary allows whole-document cloud consent, enforces selectedPages validation, discloses selectedPageCount on subset consent, verifies physical citations, and exports cleanly`` () =
     task {
         let answerV1 =
             """{"points":[{"text":"Análise constitucional das páginas selecionadas.","pages":[105,110]},{"text":"Citação alucinada fora da seleção.","pages":[1]},{"text":"Discussão probatória final.","pages":[118]}]}"""
@@ -79,11 +79,11 @@ let ``>100-page summary enforces selectedPages validation, keeps bare POST at 42
         let summaryPath = $"/api/projects/{projectId:D}/documents/{docId:D}/summary"
         let regenPath = $"{summaryPath}/regenerate"
 
-        // 1. Bare POST without selectedPages preserves 422 too_many_pages
+        // 1. Bare POST without selectedPages now reaches cloud consent (whole-document >100-page summaries supported)
         let bareStatus, bareBody = sendJson harness summaryPath "{}"
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, bareStatus)
+        Assert.Equal(HttpStatusCode.Conflict, bareStatus)
         use bareDoc = JsonDocument.Parse(bareBody)
-        Assert.Equal("too_many_pages", bareDoc.RootElement.GetProperty("code").GetString())
+        Assert.Equal("confirmation_required", bareDoc.RootElement.GetProperty("code").GetString())
         Assert.Empty(fake.Requests)
 
         // 2. Validation errors return 400 invalid_page_selection with exact reasons

@@ -160,12 +160,13 @@ module GoogleOAuth =
     let createState () : string =
         base64UrlEncode (RandomNumberGenerator.GetBytes 32)
 
-    let authorizationUrl (clientId: string) (redirectUri: string) (state: string) (challenge: string) : string =
+    let authorizationUrlForScopes (scopes: string list) (clientId: string) (redirectUri: string) (state: string) (challenge: string) : string =
+        let scopeValue = scopes |> List.filter (String.IsNullOrWhiteSpace >> not) |> List.distinct |> String.concat " "
         let parameters =
             [ "client_id", clientId
               "redirect_uri", redirectUri
               "response_type", "code"
-              "scope", readOnlyScope
+              "scope", scopeValue
               "access_type", "offline"
               "prompt", "consent"
               "code_challenge", challenge
@@ -174,6 +175,9 @@ module GoogleOAuth =
             |> List.map (fun (k, v) -> $"{Uri.EscapeDataString k}={Uri.EscapeDataString v}")
             |> String.concat "&"
         $"{authorizationEndpoint}?{parameters}"
+
+    let authorizationUrl (clientId: string) (redirectUri: string) (state: string) (challenge: string) : string =
+        authorizationUrlForScopes [ readOnlyScope ] clientId redirectUri state challenge
 
     let hasReadOnlyScope (scope: string) : bool =
         if String.IsNullOrWhiteSpace scope then false

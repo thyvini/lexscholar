@@ -109,7 +109,9 @@ type SendContext =
       SendGmail: string -> string -> CancellationToken -> Task<GmailSubmitOutcome>
       NewId: unit -> Guid
       Now: unit -> DateTimeOffset
-      NewBoundary: unit -> string }
+      NewBoundary: unit -> string
+      ReadManuscript: Guid -> CancellationToken -> Task<string option>
+      RenderPdf: string -> string -> ReadingSource list -> byte array option }
 
 type ScheduleUpsertInput =
     { Enabled: bool
@@ -303,8 +305,13 @@ let private sendCore
                                     match snapshotProblem with
                                     | Some err -> return Error err
                                     | None ->
+                                        let! manuscript =
+                                            task {
+                                                try return! ctx.ReadManuscript projectId combined.Token
+                                                with _ -> return None }
+
                                         let messages =
-                                            ReadingPrompt.buildMessages sources
+                                            ReadingPrompt.buildMessagesWithManuscript manuscript sources
                                             |> List.map (fun (role, content) -> { Role = role; Content = content } : Summarize.ChatMessage)
 
                                         let! completion =
@@ -355,9 +362,15 @@ let private sendCore
                                                         return Error(cancelledHere ())
                                                     else
                                                         let projectName = store.ProjectName projectId |> Option.defaultValue ""
+                                                        let pdfBytes =
+                                                            try ctx.RenderPdf projectName body sources
+                                                            with _ -> None
+                                                        let pdfFileName =
+                                                            let datePart = ctx.Now().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                                                            $"leitura-lexscholar-{datePart}.pdf"
                                                         let raw =
                                                             Mime.base64UrlEncodeUtf8 (
-                                                                Mime.buildMessage (ctx.NewBoundary()) prepared.Recipient projectName body sources)
+                                                                Mime.buildMessageWithPdf (ctx.NewBoundary()) prepared.Recipient projectName body sources pdfBytes pdfFileName)
 
                                                         let! outcome =
                                                             task {

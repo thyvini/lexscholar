@@ -149,12 +149,15 @@ let parseRemote (body: string) : Summary.Remote option =
                 match root.TryGetProperty (name: string) with
                 | true, value when value.ValueKind = System.Text.Json.JsonValueKind.Number -> Some (value.GetInt32())
                 | _ -> None
-            let combining =
-                match root.TryGetProperty "combining" with
+            let flag name =
+                match root.TryGetProperty (name: string) with
                 | true, value -> value.ValueKind = System.Text.Json.JsonValueKind.True
                 | _ -> false
+            let queued = flag "queued"
+            let combining = flag "combining"
             match number "pagesProcessed", number "totalPages" with
             | Some processed, Some total -> Some (Summary.RemoteRunning (Some (Summary.PagesProcessed (processed, total))))
+            | _ when queued -> Some (Summary.RemoteRunning (Some Summary.Queued))
             | _ when combining -> Some (Summary.RemoteRunning (Some Summary.Combining))
             | _ -> Some (Summary.RemoteRunning None)
         | "finished" -> Some (Summary.RemoteFinished (generated (root.GetProperty "summary")))

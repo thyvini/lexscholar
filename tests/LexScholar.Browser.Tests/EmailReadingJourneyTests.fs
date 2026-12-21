@@ -202,7 +202,7 @@ let private enableDailyScheduleWithCloudConsent (page: IPage) = task {
     do! enabled.CheckAsync()
     do! Assertions.Expect(enabled).ToBeCheckedAsync()
     do! page.GetByTestId("email-schedule-time").FillAsync("07:00")
-    do! page.GetByTestId("email-schedule-timezone").FillAsync("UTC")
+    let! _ = page.GetByTestId("email-schedule-timezone").SelectOptionAsync("Etc/GMT")
 
     // First save: the cloud recurring-AI confirmation names provider/host/model
     // and, on refusal, nothing is scheduled and nothing is sent.
@@ -227,7 +227,7 @@ let private enableDailyScheduleWithCloudConsent (page: IPage) = task {
     do! Assertions.Expect(enabled).ToBeCheckedAsync()
     do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToBeVisibleAsync()
     do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToContainTextAsync("07:00")
-    do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToContainTextAsync("UTC") }
+    do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToContainTextAsync("Etc/GMT") }
 
 /// Starts a harness whose scheduler only ticks when the test triggers it:
 /// the injected clock starts before the 07:00 UTC due time and the background

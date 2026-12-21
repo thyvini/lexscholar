@@ -53,7 +53,14 @@ module Endpoints =
         RetrievalEndpoints.map app directory coordination indexer
         let vault = SummaryProviderEndpoints.map app configuration
         SummaryEndpoints.map app configuration vault jobs
-        GoogleDocsEndpoints.map app configuration
+        let injectedEmailClock = app.Services.GetService<EmailReadingScheduler.EmailClock>()
+        let emailClockFn () =
+            if isNull (box injectedEmailClock) then
+                DateTimeOffset.UtcNow
+            else
+                injectedEmailClock.Now()
+        let emailVault = EmailReadingEndpoints.vaultFor directory emailClockFn
+        let googleVault = GoogleDocsEndpoints.mapWithEmailVault app configuration (Some emailVault)
         NotebookEndpoints.map app directory coordination
         QuestionsEndpoints.map app directory coordination vault
         // F009 email readings (T009): one vault/store/clock shared verbatim by
@@ -62,16 +69,8 @@ module Endpoints =
         // after WorkspaceDb.initialize/cleanup in Program.create — and drains
         // on ApplicationStopping. Tests may inject an EmailClock (and options)
         // via DI; production ticks every 30 seconds on the real clock.
-        let injectedEmailClock = app.Services.GetService<EmailReadingScheduler.EmailClock>()
-        let emailClock =
-            if isNull (box injectedEmailClock) then
-                EmailReadingScheduler.EmailClock(DateTimeOffset.UtcNow)
-            else
-                injectedEmailClock
-        let emailClockFn () = emailClock.Now()
-        let emailVault = EmailReadingEndpoints.vaultFor directory emailClockFn
         let emailStore = EmailReadingEndpoints.storeFor directory coordination
-        EmailReadingEndpoints.mapWithServices app vault emailVault emailStore emailClockFn
+        EmailReadingEndpoints.mapWithServices app vault emailVault emailStore emailClockFn (Some directory) (Some googleVault)
         let emailSchedulerLogger =
             app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("LexScholar.EmailReadingScheduler")
         let injectedEmailOptions = app.Services.GetService<EmailReadingScheduler.EmailReadingSchedulerOptions>()
@@ -88,7 +87,7 @@ module Endpoints =
             new EmailReadingScheduler.EmailReadingScheduler(
                 tick = (fun now ct ->
                     task {
-                        let ctx = EmailReadingEndpoints.sendContextFor app.Services emailVault vault emailClockFn
+                        let ctx = EmailReadingEndpoints.sendContextFor app.Services emailVault vault emailClockFn (Some directory) (Some googleVault)
                         let! outcomes = EmailReadings.evaluateDueSchedules emailStore ctx now ct
 
                         for outcome in outcomes do
@@ -98,11 +97,42 @@ module Endpoints =
                                     "Scheduled email reading skipped for project {ProjectId} ({SkipReason}).",
                                     outcome.ProjectId,
                                     ScheduleSkipReason.toWire reason)
-                            | EmailReadings.TickResult.FailedBeforeSend _ ->
+                            | EmailReadings.TickResult.FailedBeforeSend err ->
+                                let errorKind =
+                                    match err with
+                                    | EmailReadings.EmailReadingError.ProjectNotFound -> "project_not_found"
+                                    | EmailReadings.EmailReadingError.NoSources -> "no_sources"
+                                    | EmailReadings.EmailReadingError.EmailNotConnected -> "email_not_connected"
+                                    | EmailReadings.EmailReadingError.EmailDisconnected -> "email_disconnected"
+                                    | EmailReadings.EmailReadingError.EmailAuthExpired -> "email_auth_expired"
+                                    | EmailReadings.EmailReadingError.EmailServiceUnavailable -> "gmail_unavailable"
+                                    | EmailReadings.EmailReadingError.AiNotConfigured -> "summary_not_configured"
+                                    | EmailReadings.EmailReadingError.ConfirmationRequired _ -> "confirmation_required"
+                                    | EmailReadings.EmailReadingError.ProviderChanged -> "provider_changed"
+                                    | EmailReadings.EmailReadingError.AiServiceFailure (Summarize.ServiceError.RateLimited _) -> "rate_limited"
+                                    | EmailReadings.EmailReadingError.AiServiceFailure _ -> "ai_service_failed"
+                                    | EmailReadings.EmailReadingError.AiUnusableResponse -> "ai_unusable_response"
+                                    | EmailReadings.EmailReadingError.Cancelled -> "cancelled"
+                                    | EmailReadings.EmailReadingError.InvalidSchedule -> "invalid_schedule"
                                 emailSchedulerLogger.LogWarning(
-                                    "Scheduled email reading did not send for project {ProjectId}.",
+                                    "Scheduled email reading did not send for project {ProjectId} ({ErrorCode}).",
+                                    outcome.ProjectId,
+                                    errorKind)
+                            | EmailReadings.TickResult.Delivered sendResult ->
+                                let deliveryStatus, deliveryId =
+                                    match sendResult with
+                                    | EmailReadings.SendNowResult.Accepted d -> "accepted", d.Id
+                                    | EmailReadings.SendNowResult.Uncertain d -> "uncertain", d.Id
+                                    | EmailReadings.SendNowResult.Failed d -> "failed", d.Id
+                                emailSchedulerLogger.LogInformation(
+                                    "Scheduled email reading delivered for project {ProjectId}: {Status} (delivery={DeliveryId}).",
+                                    outcome.ProjectId,
+                                    deliveryStatus,
+                                    deliveryId)
+                            | EmailReadings.TickResult.AlreadyClaimed ->
+                                emailSchedulerLogger.LogInformation(
+                                    "Scheduled email reading already claimed today for project {ProjectId}.",
                                     outcome.ProjectId)
-                            | _ -> ()
                     }),
                 clock = emailClockFn,
                 options = EmailReadingScheduler.EmailReadingSchedulerOptions(emailInterval),
@@ -110,5 +140,6 @@ module Endpoints =
                     emailSchedulerLogger.LogWarning("Scheduled email reading tick failed; it will run again on a later tick.")))
         (app :> IApplicationBuilder).Properties["LexScholar.EmailReadingScheduler"] <- emailScheduler
         emailScheduler.Start(app.Lifetime.ApplicationStopping)
+        emailSchedulerLogger.LogInformation("EmailReadingScheduler started (interval={Interval}).", emailInterval)
         app.Lifetime.ApplicationStopping.Register(fun () -> emailScheduler.StopAsync(System.Threading.CancellationToken.None).GetAwaiter().GetResult()) |> ignore
         LibraryDeletionEndpoints.mapProduction app directory

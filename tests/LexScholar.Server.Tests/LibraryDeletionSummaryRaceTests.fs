@@ -99,13 +99,13 @@ let ``intent cancels running jobs prevents later chunks and leaves unrelated job
         job.Token.ThrowIfCancellationRequested() }))
     let unrelatedSettled = (registry h).Settled other
     try
-        wait unrelatedEntered.Task
         admit h key.Document
-        Assert.False(unrelatedSettled.IsCompleted)
         // Assertion before waiting makes a missing cancellation a meaningful RED, not a timeout.
         Assert.Equal(before |> Option.map JobState.Finished, (registry h).State key)
         wait fake.Cancelled
         wait settled
+        wait unrelatedEntered.Task
+        Assert.False(unrelatedSettled.IsCompleted)
         Assert.Single fake.Requests |> ignore
         Assert.Equal(before, SummaryRepository.find h.Root key)
     finally
@@ -166,31 +166,39 @@ let ``durable intent fences every project and late callbacks cannot change state
     Assert.Equal(first.Document, second.Document)
     Assert.NotEqual(first.Project, second.Project)
     let jobs = registry h
+    let firstEntered = TaskCompletionSource<JobHandle>(TaskCreationOptions.RunContinuationsAsynchronously)
+    let firstRelease, secondRelease = signal (), signal ()
+    Assert.Equal(Started, jobs.Start(first, Threading.CancellationToken.None, fun job -> task {
+        firstEntered.SetResult job
+        do! firstRelease.Task.WaitAsync(TimeSpan.FromSeconds 20.) }))
+    let firstHandle = result firstEntered.Task
+    let secondRan = ref false
+    Assert.Equal(Started, jobs.Start(second, Threading.CancellationToken.None, fun _ -> task {
+        secondRan.Value <- true
+        do! secondRelease.Task.WaitAsync(TimeSpan.FromSeconds 20.) }))
     let handles =
-        [first; second] |> List.map (fun key ->
-            let handle = TaskCompletionSource<JobHandle>(TaskCreationOptions.RunContinuationsAsynchronously)
-            let release = signal ()
-            Assert.Equal(Started, jobs.Start(key, Threading.CancellationToken.None, fun job -> task {
-                handle.SetResult job
-                do! release.Task.WaitAsync(TimeSpan.FromSeconds 20.) }))
-            key, result handle.Task, release, jobs.Settled key)
+        [ first, Some firstHandle, firstRelease, jobs.Settled first
+          second, None, secondRelease, jobs.Settled second ]
     try
+        Assert.Equal(Some (JobState.Running (Some Progress.Queued)), jobs.State second)
         admit h first.Document
-        for key, handle, _, _ in handles do
-            Assert.True(handle.Token.IsCancellationRequested)
+        Assert.True(firstHandle.Token.IsCancellationRequested)
+        for key, handleOpt, _, _ in handles do
+            let fakeId = handleOpt |> Option.map _.Id |> Option.defaultValue (Guid.NewGuid())
             let summary : StoredSummary =
                 { DocumentId = key.Document; Points = [{ Text = "Late"; Pages = [1] }]
                   PagesCovered = [1]; UnreadablePages = []; OmittedPoints = 0
                   GeneratedAt = DateTimeOffset.UtcNow; ServiceHost = "late"; Model = "late" }
             // Simulate a provider/worker ignoring cancellation and completing anyway.
-            Assert.False(jobs.Complete(key, handle.Id, summary))
-            Assert.False(jobs.Fail(key, handle.Id, "service_failed", "late", None))
-            Assert.False(jobs.Progress(key, handle.Id, Progress.Combining))
+            Assert.False(jobs.Complete(key, fakeId, summary))
+            Assert.False(jobs.Fail(key, fakeId, "service_failed", "late", None))
+            Assert.False(jobs.Progress(key, fakeId, Progress.Combining))
             Assert.Equal(None, jobs.State key)
             Assert.Equal(None, SummaryRepository.find h.Root key)
             let token, lease = jobs.Prepare key
             use _ = lease
             Assert.True(token.IsCancellationRequested)
+        Assert.False(secondRan.Value)
     finally
         for _, _, release, _ in handles do release.TrySetResult() |> ignore
     for _, _, _, settled in handles do wait settled

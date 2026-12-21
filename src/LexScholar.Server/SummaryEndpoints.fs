@@ -46,6 +46,7 @@ let private summaryLogger (context: HttpContext) =
 let private stateJson (state: JobState) : obj =
     match state with
     | JobState.Running None -> box {| status = "running" |}
+    | JobState.Running (Some Progress.Queued) -> box {| status = "running"; queued = true |}
     | JobState.Running (Some (Progress.Pages (processed, total))) -> box {| status = "running"; pagesProcessed = processed; totalPages = total |}
     | JobState.Running (Some Progress.Combining) -> box {| status = "running"; combining = true |}
     | JobState.Finished summary ->
@@ -69,7 +70,7 @@ let private stateResult (status: int) (state: JobState) : IResult = Results.Json
 let private runJob (logger: ILogger) (jobs: SummaryJobs) (key: SummaryKey) (job: JobHandle) (maxChunkCharacters: int) (complete: Summarize.ChatMessage list -> System.Threading.CancellationToken -> Task<Result<string, Summarize.ServiceError>>) (serviceHost: string) (model: string) (pages: ReadablePages) (instruction: string option) : Task<unit> = task {
     let capabilities : Summarize.Capabilities =
         { ExtractPages = fun _ -> failwith "pages are extracted by the endpoint"
-          Complete = complete
+          Complete = Summarize.retryRateLimited 2 (fun wait token -> Task.Delay(wait, token)) complete
           Report = fun progress ->
               let progress =
                   match progress with
