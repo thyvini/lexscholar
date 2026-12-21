@@ -536,8 +536,66 @@ module Mime =
           "" ]
         |> String.concat "\r\n"
 
-    /// Builds a `multipart/mixed` message with the plain/HTML reading plus a
-    /// base64-encoded PDF attachment. Falls back to `buildMessage` when `pdfBytes` is empty.
+    let private coverPlainBody
+        (projectDisplay: string)
+        (pdfFileName: string)
+        (sources: ReadingSource list)
+        : string =
+        let projectLine =
+            if String.IsNullOrEmpty projectDisplay then "do seu projeto"
+            else $"do projeto \"{projectDisplay}\""
+        let sourceLines =
+            if sources.IsEmpty then []
+            else
+                "" :: "Fontes consideradas:" :: (sources |> List.map (fun s -> $"- {plainFileName s}"))
+        [ "Olá!"
+          ""
+          $"Aqui está a sua leitura diária {projectLine}."
+          ""
+          $"O texto completo (estimado em 10 a 15 minutos de leitura) segue anexado neste e-mail no arquivo {pdfFileName}, formatado em PDF para facilitar a leitura e o arquivamento." ]
+        @ sourceLines
+        @ [ ""; "Boa leitura!"; "LexScholar"; ""; aiNotice ]
+        |> String.concat "\n"
+
+    let private coverHtmlBody
+        (projectDisplay: string)
+        (pdfFileName: string)
+        (sources: ReadingSource list)
+        : string =
+        let projectHtml =
+            if String.IsNullOrEmpty projectDisplay then "do seu projeto"
+            else $"do projeto <strong>{WebUtility.HtmlEncode projectDisplay}</strong>"
+        let sourceSection =
+            if sources.IsEmpty then []
+            else
+                let items = sources |> List.map (fun s -> $"<li>{htmlFileName s}</li>")
+                [ "<h2 style=\"font-size: 15px; margin: 20px 0 8px; color: #0e6e80;\">Fontes consideradas</h2>"; "<ul style=\"margin: 0; padding-left: 20px;\">" ]
+                @ items
+                @ [ "</ul>" ]
+        [ "<!DOCTYPE html>"
+          "<html lang=\"pt-BR\">"
+          "<head>"
+          "<meta charset=\"utf-8\">"
+          "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+          "<title>Leitura LexScholar</title>"
+          "</head>"
+          "<body style=\"font-family: Arial, sans-serif; line-height: 1.6; margin: 0; padding: 24px; color: #1f2328; background: #f6f6f3;\">"
+          "<div style=\"max-width: 560px; margin: 0 auto; background: #ffffff; border: 1px solid #e3e3de; border-radius: 10px; padding: 24px;\">"
+          "<h1 style=\"font-size: 18px; margin: 0 0 12px; color: #0e6e80;\">Leitura diária LexScholar</h1>"
+          "<p style=\"margin: 0 0 12px;\">Olá!</p>"
+          $"<p style=\"margin: 0 0 12px;\">Aqui está a sua leitura diária {projectHtml}.</p>"
+          $"<p style=\"margin: 0 0 16px;\">O texto completo (estimado em 10 a 15 minutos de leitura) segue anexado neste e-mail no arquivo <strong>{WebUtility.HtmlEncode pdfFileName}</strong>, formatado em PDF para facilitar a leitura e o arquivamento.</p>" ]
+        @ sourceSection
+        @ [ "<p style=\"margin: 20px 0 4px;\">Boa leitura,<br/><strong>LexScholar</strong></p>"
+            $"<p style=\"margin: 16px 0 0; font-size: 12px; color: #5b6470;\"><em>{aiNotice}</em></p>"
+            "</div>"
+            "</body>"
+            "</html>" ]
+        |> String.concat "\n"
+
+    /// Builds a `multipart/mixed` message with a short cover note in plain/HTML
+    /// plus the full Markdown-converted PDF reading attached as base64.
+    /// Falls back to `buildMessage` (inline reading) only when `pdfBytes` is empty.
     let buildMessageWithPdf
         (boundary: string)
         (recipient: RecipientEmail)
@@ -553,11 +611,9 @@ module Mime =
             let altBoundary = sanitizeBoundary (boundary + "-alt")
             let projectDisplay = projectNameForDisplay projectName
             let subject =
-                if String.IsNullOrEmpty projectDisplay then "Leitura LexScholar"
-                else $"Leitura LexScholar: {projectDisplay}"
+                if String.IsNullOrEmpty projectDisplay then "Leitura diária LexScholar"
+                else $"Leitura diária LexScholar — {projectDisplay}"
             let safeSources = if isNull (box sources) then [] else sources
-            let plain = plainBody projectDisplay bodyText safeSources
-            let html = htmlBody projectDisplay bodyText safeSources
             let safePdfName =
                 let cleaned =
                     (withoutControls (orEmpty pdfFileName)).Trim()
@@ -565,6 +621,8 @@ module Mime =
                     |> Seq.toArray
                     |> String
                 if String.IsNullOrEmpty cleaned then "leitura-lexscholar.pdf" else cleaned
+            let plain = coverPlainBody projectDisplay safePdfName safeSources
+            let html = coverHtmlBody projectDisplay safePdfName safeSources
             let wrappedPdf =
                 let encoded = Convert.ToBase64String bytes
                 [ for start in 0..76..(encoded.Length - 1) ->

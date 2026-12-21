@@ -350,8 +350,13 @@ let sendContextFor
       NewBoundary = fun () -> "LexScholar-" + Guid.NewGuid().ToString("N")
       ReadManuscript = readManuscript
       RenderPdf = fun projectName body sources ->
-          try Some (ReadingPdf.render projectName body sources)
-          with _ -> None }
+          try
+              let bytes = ReadingPdf.render projectName body sources
+              logger.LogInformation("Rendered daily reading PDF ({Bytes} bytes, sources={Sources}).", bytes.Length, sources.Length)
+              Some bytes
+          with ex ->
+              logger.LogWarning("Failed to render daily reading PDF ({Error}); falling back to inline email body.", ex.GetType().Name)
+              None }
 
 /// The `SendStore` bound directly to the repositories at `directory` —
 /// shared verbatim by the HTTP endpoints and the hosted scheduler (T009).
