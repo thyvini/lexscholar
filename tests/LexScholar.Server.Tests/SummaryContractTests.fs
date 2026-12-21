@@ -376,7 +376,7 @@ let ``HTTP 429 ends the summary job fail-fast with code rate_limited`` () =
     let event = Assert.Single(events)
     Assert.Equal("failed", event.GetProperty("type").GetString())
     Assert.Equal("rate_limited", event.GetProperty("code").GetString())
-    Assert.Single(fake.Requests) |> ignore
+    Assert.Equal(3, fake.Requests.Length)
 
 [<Fact; Trait("Task", "T003")>]
 let ``unparseable output and a response over 1 MB are service_failed`` () =

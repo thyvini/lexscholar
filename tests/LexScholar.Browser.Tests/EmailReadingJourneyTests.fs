@@ -202,7 +202,7 @@ let private enableDailyScheduleWithCloudConsent (page: IPage) = task {
     do! enabled.CheckAsync()
     do! Assertions.Expect(enabled).ToBeCheckedAsync()
     do! page.GetByTestId("email-schedule-time").FillAsync("07:00")
-    do! page.GetByTestId("email-schedule-timezone").FillAsync("UTC")
+    let! _ = page.GetByTestId("email-schedule-timezone").SelectOptionAsync("Etc/GMT")
 
     // First save: the cloud recurring-AI confirmation names provider/host/model
     // and, on refusal, nothing is scheduled and nothing is sent.

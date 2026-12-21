@@ -100,7 +100,10 @@ let ``search select summarize and regenerate a >100-page PDF with partial covera
                 do! click (button documentRow Texts.openDocument)
                 do! Assertions.Expect(page.GetByTestId("main").GetByRole(AriaRole.Heading, LocatorGetByRoleOptions(Name = fileName))).ToBeVisibleAsync()
 
-                // 2. In-document search, hit-page selection and range selection.
+                // 2. Expand optional page picker, then in-document search, hit-page selection and range selection.
+                let disclosure = page.GetByTestId("large-doc-disclosure").Locator("summary")
+                do! Assertions.Expect(disclosure).ToBeVisibleAsync()
+                do! click disclosure
                 let selector = page.GetByTestId("large-document-selector")
                 do! Assertions.Expect(selector).ToBeVisibleAsync()
                 do! selector.GetByTestId("retrieval-large-query").FillAsync("jurisprudencia")
