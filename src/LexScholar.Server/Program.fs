@@ -41,11 +41,11 @@ let private createHost (builder: WebApplicationBuilder) (serveClient: bool) port
                 builder.Services.AddSingleton<LibraryCoordination>() |> ignore
                 // Clean single-line console logs: silence noisy ASP.NET/EF result-object
                 // chatter while keeping LexScholar diagnostic events at Information level.
-                builder.Logging.AddConsole(fun options ->
-                    options.LogToStandardErrorThreshold <- LogLevel.Trace) |> ignore
-                builder.Logging.AddSimpleConsole(fun options ->
-                    options.SingleLine <- true
-                    options.TimestampFormat <- "HH:mm:ss ") |> ignore
+                // Skip custom console formatting in Testing so ProcessHarness keeps clean JSON stdout.
+                if builder.Environment.EnvironmentName <> "Testing" then
+                    builder.Logging.AddSimpleConsole(fun options ->
+                        options.SingleLine <- true
+                        options.TimestampFormat <- "HH:mm:ss ") |> ignore
                 builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning) |> ignore
                 builder.Logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning) |> ignore
                 builder.Logging.AddFilter("LexScholar", LogLevel.Information) |> ignore
