@@ -2178,6 +2178,7 @@ module private Ui =
 
     let private progressText progress =
         match progress with
+        | Some Summary.Queued -> span { attr.``class`` "summary-progress summary-queued"; text Texts.summaryQueued }
         | Some (Summary.PagesProcessed (processed, total)) ->
             span { attr.``class`` "summary-progress"; text (Texts.processedPages processed total) }
         | Some Summary.Combining -> span { attr.``class`` "summary-progress"; text Texts.combining }
@@ -2798,10 +2799,13 @@ module private Ui =
 
     let summaryView (document: Library.Document) (summary: Summary.Model) (provider: SummaryProvider.Model) (retrieval: Retrieval.Model) dispatchRetrieval dispatch dispatchProvider =
         let activeProvider = SummaryProvider.activeOf provider
+        let isLarge = document.PageCount > PageSelection.maximumPages
+        let selectedCount = retrieval.SelectedPages.Count
+        let requestButtonLabel =
+            if selectedCount > 0 then Texts.summarizeSelectedPages selectedCount
+            elif isLarge then Texts.summarizeWholeDocument
+            else Texts.summarize
         concat {
-            cond (document.PageCount > PageSelection.maximumPages) <| function
-                | true -> RetrievalView.largeDocumentSelector document.Id document.PageCount retrieval retrieval.DocumentIndex dispatchRetrieval
-                | false -> empty ()
             cond summary.State <| function
                 | Summary.Generating _ ->
                     span {
@@ -2835,6 +2839,9 @@ module private Ui =
                         attr.``class`` "summary-request card"
                         h3 { text Texts.requestSummary }
                         p { text Texts.requestDescription }
+                        cond isLarge <| function
+                            | true -> p { attr.``class`` "muted large-doc-note"; text (Texts.largeDocumentSummaryNote document.PageCount) }
+                            | false -> empty ()
                         label { attr.``for`` "summary-instruction"; text Texts.instructionLabel }
                         textarea {
                             attr.id "summary-instruction"
@@ -2856,7 +2863,7 @@ module private Ui =
                                         attr.id "summary-request"
                                         attr.``class`` "summary-primary"
                                         on.click (fun _ -> dispatch Summary.Summarize)
-                                        text Texts.summarize
+                                        text requestButtonLabel
                                     }
                                 }
                             | false ->
@@ -2865,6 +2872,15 @@ module private Ui =
                                     p { attr.``class`` "muted"; text Texts.summaryProviderNotConfigured }
                                     plainButton Texts.configureSummaryProvider (Some "summary-primary") (fun _ -> dispatchProvider SummaryProvider.OpenPanel)
                                 }
+                        cond isLarge <| function
+                            | true ->
+                                details {
+                                    attr.``class`` "large-doc-disclosure"
+                                    "data-testid" => "large-doc-disclosure"
+                                    elt "summary" { text Texts.chooseSpecificPages }
+                                    RetrievalView.largeDocumentSelector document.Id document.PageCount retrieval retrieval.DocumentIndex dispatchRetrieval
+                                }
+                            | false -> empty ()
                     }
                 | Summary.Failed failure ->
                     span {

@@ -224,7 +224,6 @@ let ``a missing original is 503 document_unavailable`` () =
         expectProblem fake harness.Root HttpStatusCode.ServiceUnavailable "document_unavailable" (summarize harness.Client project document))
 
 [<Theory; Trait("Task", "T002")>]
-[<InlineData("too-long.pdf", "too_many_pages")>]
 [<InlineData("scanned.pdf", "no_text")>]
 [<InlineData("little-text.pdf", "not_enough_text")>]
 let ``documents that cannot be summarized are 422 and nothing is sent`` (fixtureName: string, code: string) =

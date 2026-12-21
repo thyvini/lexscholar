@@ -34,12 +34,15 @@ type private Job =
       /// The token the job's service calls receive and `Complete` checks: the source's own, or a provider run's (cancelled on provider change/removal).
       Effective: CancellationToken
       mutable State: JobState
-      mutable Run: Task }
+      mutable Run: Task
+      mutable SlotHeld: int }
 
-type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoordination, ?isPending: Guid -> bool) =
+type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoordination, ?isPending: Guid -> bool, ?maxConcurrent: int) =
     let gate = obj ()
     let coordination = defaultArg coordination (LibraryCoordination())
     let isPending = defaultArg isPending (fun _ -> false)
+    let concurrencyLimit = max 1 (defaultArg maxConcurrent 1)
+    let slots = new SemaphoreSlim(concurrencyLimit, concurrencyLimit)
     let locked work = coordination.Mutation(fun () -> lock gate work)
     let jobs = System.Collections.Generic.Dictionary<SummaryKey, Job>()
     // Only in-flight HTTP preparations live here. Cancellation fences them before they can register a job.
@@ -57,9 +60,14 @@ type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoo
         | true, job when job.Id = id -> Some job
         | _ -> None
 
+    let releaseSlot (job: Job) =
+        if Interlocked.Exchange(&job.SlotHeld, 0) = 1 then
+            slots.Release() |> ignore
+
     /// Ends a job: its token source is no longer needed. Call inside the lock.
     let end' (job: Job) state =
         job.State <- state
+        releaseSlot job
         job.Source.Dispose()
 
     /// Removes the job for `key` and cancels a running one. Call inside the lock. The job is removed first, so a late
@@ -68,6 +76,7 @@ type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoo
         match jobs.TryGetValue key with
         | true, job ->
             jobs.Remove key |> ignore
+            releaseSlot job
             match job.State with
             | JobState.Running _ ->
                 job.Source.Cancel()
@@ -135,11 +144,40 @@ type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoo
                 // A failed job is replaced; a stored summary is as good as a finished job.
                 | _ when not (defaultArg regenerate false) && (capabilities.Find key).IsSome -> AlreadyFinished
                 | _ ->
-                    let job = { Id = Guid.NewGuid(); Regeneration = defaultArg regenerate false; Source = source; Effective = effective; State = JobState.Running None; Run = Task.CompletedTask }
+                    let immediateSlot = slots.Wait(0)
+                    let initialState = if immediateSlot then JobState.Running None else JobState.Running (Some Progress.Queued)
+                    let job = { Id = Guid.NewGuid(); Regeneration = defaultArg regenerate false; Source = source; Effective = effective; State = initialState; Run = Task.CompletedTask; SlotHeld = (if immediateSlot then 1 else 0) }
                     jobs[key] <- job
                     let handle = { Id = job.Id; Token = effective }
+                    let execute () : Task = task {
+                        try
+                            try
+                                if not immediateSlot then
+                                    do! slots.WaitAsync(effective)
+                                    let stillActive =
+                                        locked (fun () ->
+                                            match current key job.Id with
+                                            | Some active when (match active.State with JobState.Running _ -> true | _ -> false) ->
+                                                active.SlotHeld <- 1
+                                                if active.State = JobState.Running (Some Progress.Queued) then
+                                                    active.State <- JobState.Running None
+                                                true
+                                            | _ -> false)
+                                    if not stillActive then
+                                        slots.Release() |> ignore
+                                        return ()
+                                do! run handle
+                            with
+                            | :? OperationCanceledException ->
+                                locked (fun () ->
+                                    match current key job.Id with
+                                    | Some active when (match active.State with JobState.Running _ -> true | _ -> false) ->
+                                        end' active (JobState.Failed ("provider_changed", "The summary stopped because the summary provider configuration changed or was removed.", None))
+                                    | _ -> ())
+                        finally
+                            releaseSlot job }
                     // The task runs on the pool; whatever it needs from the registry waits for this lock.
-                    job.Run <- Task.Run(fun () -> run handle :> Task)
+                    job.Run <- Task.Run(execute)
                     Started)
 
     /// `StartWith` for a job with its own token, linked to `stopping`, never to a request.
@@ -167,7 +205,7 @@ type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoo
                     let source = new CancellationTokenSource()
                     source.Dispose()
                     jobs[key] <- { Id = Guid.NewGuid(); Regeneration = defaultArg regenerate false; Source = source; Effective = CancellationToken.None
-                                   State = JobState.Failed (code, detail, None); Run = Task.CompletedTask }
+                                   State = JobState.Failed (code, detail, None); Run = Task.CompletedTask; SlotHeld = 0 }
                     Started)
 
     /// Finishes the job `id` of `key` with its summary; false when the registry no longer holds that job, or when its

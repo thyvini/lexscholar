@@ -376,3 +376,54 @@ let ``DELETE and association removal invalidate preparation even if a new saved 
     stored.Value <- Some { summary with Model = "newer" }
     Assert.Equal(StartOutcome.Cancelled, jobs.Start(key, CancellationToken.None, noJob, regenerate = true, admission = admission))
     Assert.Equal("newer", stored.Value.Value.Model)
+
+[<Fact; Trait("Task", "Track2a")>]
+let ``simultaneous summary jobs queue when maxConcurrent is 1 and run sequentially`` () =
+    let associated = ref true
+    let stored = System.Collections.Concurrent.ConcurrentDictionary<SummaryKey, StoredSummary>()
+    let jobs =
+        SummaryJobs(
+            { Find = fun k -> match stored.TryGetValue k with true, v -> Some v | _ -> None
+              Save = fun k v -> stored[k] <- v
+              Delete = fun k -> stored.TryRemove k |> ignore
+              AssociationExists = fun _ -> associated.Value },
+            maxConcurrent = 1)
+    let key1 = { Project = key.Project; Document = Guid.NewGuid() }
+    let key2 = { Project = key.Project; Document = Guid.NewGuid() }
+    let run1, handle1, finish1 = held ()
+    let run2Started = new ManualResetEventSlim(false)
+    let run2 (given: JobHandle) : Task<unit> = task {
+        run2Started.Set()
+        let s2 = { summary with DocumentId = key2.Document }
+        jobs.Complete(key2, given.Id, s2) |> ignore }
+    Assert.Equal(Started, jobs.Start(key1, CancellationToken.None, run1))
+    handle1.Wait()
+    Assert.Equal(Started, jobs.Start(key2, CancellationToken.None, run2))
+    Assert.False(run2Started.Wait(TimeSpan.FromMilliseconds 150.))
+    Assert.Equal(Some (JobState.Running (Some Progress.Queued)), jobs.State key2)
+    jobs.Complete(key1, handle1.Result.Id, { summary with DocumentId = key1.Document }) |> ignore
+    finish1.SetResult()
+    jobs.Settled(key1).Wait()
+    jobs.Settled(key2).Wait()
+    Assert.True(run2Started.IsSet)
+    Assert.True(stored.ContainsKey key1)
+    Assert.True(stored.ContainsKey key2)
+
+[<Fact; Trait("Task", "Track2a")>]
+let ``cancelling a queued job ends it cleanly without running it`` () =
+    let jobs = registry (ref true) (ref None)
+    let key1 = { Project = key.Project; Document = Guid.NewGuid() }
+    let key2 = { Project = key.Project; Document = Guid.NewGuid() }
+    let run1, handle1, finish1 = held ()
+    let mutable secondRan = false
+    let run2 (_: JobHandle) : Task<unit> = task { secondRan <- true }
+    jobs.Start(key1, CancellationToken.None, run1) |> ignore
+    handle1.Wait()
+    jobs.Start(key2, CancellationToken.None, run2) |> ignore
+    Assert.Equal(Some (JobState.Running (Some Progress.Queued)), jobs.State key2)
+    jobs.Stop key2
+    Assert.Equal(None, jobs.State key2)
+    finish1.SetResult()
+    jobs.Settled(key1).Wait()
+    jobs.Settled(key2).Wait()
+    Assert.False secondRan

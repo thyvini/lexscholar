@@ -77,6 +77,7 @@ type StoredSummary = DocumentSummary
 /// How far a running background summary is (F004 data model "Progress").
 [<RequireQualifiedAccess>]
 type Progress =
+    | Queued
     | Pages of processed: int * total: int
     | Combining
 
