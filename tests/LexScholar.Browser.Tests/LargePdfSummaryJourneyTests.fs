@@ -117,7 +117,7 @@ let ``search select summarize and regenerate a >100-page PDF with partial covera
                 do! Assertions.Expect(selector.GetByTestId("retrieval-selected-counter")).ToContainTextAsync(Texts.selectedPagesCounter 3)
 
                 // 3. Summarize: the off-machine dialog discloses the 3 selected pages.
-                do! click (page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = Texts.summarize, Exact = true)))
+                do! click (page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = Texts.summarizeSelectedPages 3, Exact = true)))
                 let dialog = page.GetByRole(AriaRole.Alertdialog)
                 do! Assertions.Expect(dialog).ToBeVisibleAsync()
                 do! Assertions.Expect(dialog).ToContainTextAsync(Texts.selectedPageCountNotice 3)
