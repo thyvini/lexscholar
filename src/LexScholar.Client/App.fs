@@ -2813,16 +2813,18 @@ module private Ui =
         concat {
             cond summary.State <| function
                 | Summary.Generating _ ->
-                    span {
+                    div {
+                        attr.``class`` "summary-status-bar"
                         "role" => "status"
-                        text Texts.summarizing
+                        strong { text Texts.summarizing }
                         progressText summary.Progress
                         plainButton Texts.close None (fun _ -> dispatch Summary.Dismiss)
                     }
                 | Summary.Running ->
-                    span {
+                    div {
+                        attr.``class`` "summary-status-bar"
                         "role" => "status"
-                        text Texts.summarizing
+                        strong { text Texts.summarizing }
                         progressText summary.Progress
                         plainButton Texts.stop None (fun _ -> dispatch Summary.Stop)
                     }
@@ -2888,11 +2890,11 @@ module private Ui =
                             | false -> empty ()
                     }
                 | Summary.Failed failure ->
-                    span {
+                    div {
+                        attr.``class`` "summary-failed-actions"
                         cond (Summary.offersSetup failure) <| function
                             | true -> plainButton Texts.configureSummaryProvider None (fun _ -> dispatchProvider SummaryProvider.OpenPanel)
                             | false -> empty ()
-                        text Texts.space
                         button {
                             attr.``type`` "button"
                             attr.``class`` "summary-retry"
