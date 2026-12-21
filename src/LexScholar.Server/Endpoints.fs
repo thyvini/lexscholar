@@ -119,7 +119,21 @@ module Endpoints =
                                     "Scheduled email reading did not send for project {ProjectId} ({ErrorCode}).",
                                     outcome.ProjectId,
                                     errorKind)
-                            | _ -> ()
+                            | EmailReadings.TickResult.Delivered sendResult ->
+                                let deliveryStatus, deliveryId =
+                                    match sendResult with
+                                    | EmailReadings.SendNowResult.Accepted d -> "accepted", d.Id
+                                    | EmailReadings.SendNowResult.Uncertain d -> "uncertain", d.Id
+                                    | EmailReadings.SendNowResult.Failed d -> "failed", d.Id
+                                emailSchedulerLogger.LogInformation(
+                                    "Scheduled email reading delivered for project {ProjectId}: {Status} (delivery={DeliveryId}).",
+                                    outcome.ProjectId,
+                                    deliveryStatus,
+                                    deliveryId)
+                            | EmailReadings.TickResult.AlreadyClaimed ->
+                                emailSchedulerLogger.LogInformation(
+                                    "Scheduled email reading already claimed today for project {ProjectId}.",
+                                    outcome.ProjectId)
                     }),
                 clock = emailClockFn,
                 options = EmailReadingScheduler.EmailReadingSchedulerOptions(emailInterval),
@@ -127,5 +141,6 @@ module Endpoints =
                     emailSchedulerLogger.LogWarning("Scheduled email reading tick failed; it will run again on a later tick.")))
         (app :> IApplicationBuilder).Properties["LexScholar.EmailReadingScheduler"] <- emailScheduler
         emailScheduler.Start(app.Lifetime.ApplicationStopping)
+        emailSchedulerLogger.LogInformation("EmailReadingScheduler started (interval={Interval}).", emailInterval)
         app.Lifetime.ApplicationStopping.Register(fun () -> emailScheduler.StopAsync(System.Threading.CancellationToken.None).GetAwaiter().GetResult()) |> ignore
         LibraryDeletionEndpoints.mapProduction app directory
