@@ -136,8 +136,12 @@ let ``search select summarize and regenerate a >100-page PDF with partial covera
                 do! Assertions.Expect(banner).ToBeVisibleAsync()
                 do! Assertions.Expect(banner).ToContainTextAsync(Texts.partialCoverageNotice 3 120)
 
-                // 5. Narrow the selection by range and regenerate with feedback;
+                // 5. Narrow the selection (105, 118) and regenerate with feedback:
                 // the saved summary is replaced cleanly with updated citations.
+                let regenDisclosure = page.GetByTestId("large-doc-disclosure").Locator("summary")
+                do! Assertions.Expect(regenDisclosure).ToBeVisibleAsync()
+                do! click regenDisclosure
+                let selector = page.GetByTestId("large-document-selector")
                 do! selector.GetByTestId("retrieval-range-expression").FillAsync("105, 118")
                 do! click (selector.GetByTestId("retrieval-apply-range"))
                 do! Assertions.Expect(selector.GetByTestId("retrieval-selected-counter")).ToContainTextAsync(Texts.selectedPagesCounter 2)

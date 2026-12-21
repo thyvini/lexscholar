@@ -152,6 +152,7 @@ type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoo
                     let execute () : Task = task {
                         try
                             try
+                                let mutable shouldRun = immediateSlot
                                 if not immediateSlot then
                                     do! slots.WaitAsync(effective)
                                     let stillActive =
@@ -163,10 +164,12 @@ type SummaryJobs(capabilities: SummaryJobCapabilities, ?coordination: LibraryCoo
                                                     active.State <- JobState.Running None
                                                 true
                                             | _ -> false)
-                                    if not stillActive then
+                                    if stillActive then
+                                        shouldRun <- true
+                                    else
                                         slots.Release() |> ignore
-                                        return ()
-                                do! run handle
+                                if shouldRun then
+                                    do! run handle
                             with
                             | :? OperationCanceledException ->
                                 locked (fun () ->

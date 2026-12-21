@@ -227,7 +227,7 @@ let private enableDailyScheduleWithCloudConsent (page: IPage) = task {
     do! Assertions.Expect(enabled).ToBeCheckedAsync()
     do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToBeVisibleAsync()
     do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToContainTextAsync("07:00")
-    do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToContainTextAsync("UTC") }
+    do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToContainTextAsync("Etc/GMT") }
 
 /// Starts a harness whose scheduler only ticks when the test triggers it:
 /// the injected clock starts before the 07:00 UTC due time and the background

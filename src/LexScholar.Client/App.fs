@@ -2915,6 +2915,15 @@ module private Ui =
                     concat {
                         summaryPanel document generated (match summary.Replacement with None | Some (Summary.ReplacementFailed _) -> false | _ -> true) dispatch
                         RetrievalView.partialCoverageBanner generated.PagesCovered.Length document.PageCount
+                        cond isLarge <| function
+                            | true ->
+                                details {
+                                    attr.``class`` "large-doc-disclosure"
+                                    "data-testid" => "large-doc-disclosure"
+                                    elt "summary" { text Texts.chooseSpecificPages }
+                                    RetrievalView.largeDocumentSelector document.Id document.PageCount retrieval retrieval.DocumentIndex dispatchRetrieval
+                                }
+                            | false -> empty ()
                     }
                 | Summary.ConfirmingDelete generated -> summaryPanel document generated false dispatch
                 | _ -> empty ()
