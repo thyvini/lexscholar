@@ -54,12 +54,11 @@ module Endpoints =
         let vault = SummaryProviderEndpoints.map app configuration
         SummaryEndpoints.map app configuration vault jobs
         let injectedEmailClock = app.Services.GetService<EmailReadingScheduler.EmailClock>()
-        let emailClock =
+        let emailClockFn () =
             if isNull (box injectedEmailClock) then
-                EmailReadingScheduler.EmailClock(DateTimeOffset.UtcNow)
+                DateTimeOffset.UtcNow
             else
-                injectedEmailClock
-        let emailClockFn () = emailClock.Now()
+                injectedEmailClock.Now()
         let emailVault = EmailReadingEndpoints.vaultFor directory emailClockFn
         let googleVault = GoogleDocsEndpoints.mapWithEmailVault app configuration (Some emailVault)
         NotebookEndpoints.map app directory coordination
