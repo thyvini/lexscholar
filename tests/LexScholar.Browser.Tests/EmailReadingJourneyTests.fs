@@ -57,10 +57,11 @@ let private openEmailReadings (page: IPage) = task {
 let private grantConsent (page: IPage) (harness: TestHarness) = task {
     let! _ = page.RouteAsync("https://accounts.google.com/**", Func<IRoute, Task>(fun (route: IRoute) -> (task {
         let query = HttpUtility.ParseQueryString(Uri(route.Request.Url).Query)
-        Assert.Equal(GmailSendScope.value, query["scope"])
+        let scope = query["scope"]
+        Assert.Contains(GmailSendScope.value, scope)
         Assert.Equal("S256", query["code_challenge_method"])
         let redirectUri = query["redirect_uri"]
-        Assert.StartsWith($"http://127.0.0.1:{harness.Client.BaseAddress.Port}/api/email/callback", redirectUri)
+        Assert.StartsWith($"http://127.0.0.1:{harness.Client.BaseAddress.Port}/api/google/callback", redirectUri)
         let state = query["state"]
         Assert.False(String.IsNullOrWhiteSpace state)
         let callbackUrl = $"{redirectUri}?state={Uri.EscapeDataString state}&code=email-auth-code-t008"

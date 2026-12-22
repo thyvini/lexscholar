@@ -114,7 +114,9 @@ let ``returning to a running summary shows progress, updates markers live and di
             do! Assertions.Expect(panel page).ToHaveCountAsync(0)
             do! Assertions.Expect((documentRow page "article-en.pdf").Locator(".summary-marker")).ToHaveTextAsync(LexScholar.Client.Texts.summaryRunning)
             do! Assertions.Expect((documentRow page "article-pt.pdf").Locator(".summary-marker")).ToHaveCountAsync(0)
+            do! Ui.openProjectMenu page
             do! Assertions.Expect((projectRow page "Alpha").Locator(".summary-marker")).ToHaveTextAsync(LexScholar.Client.Texts.summaryRunning)
+            do! click (page.GetByTestId("project-switcher-toggle"))
             do! openDocument page "article-en.pdf"
             // Back while it still runs: the running state, not the Summarize button.
             do! Assertions.Expect(page.GetByRole(AriaRole.Status).Filter(LocatorFilterOptions(HasText = "Gerando resumo"))).ToBeVisibleAsync()
@@ -124,7 +126,9 @@ let ``returning to a running summary shows progress, updates markers live and di
             fake.Release()
             // No reload, no click: polling updates both markers and displays the finished summary on return.
             do! Assertions.Expect((documentRow page "article-en.pdf").Locator(".summary-marker")).ToHaveTextAsync(LexScholar.Client.Texts.summaryReady)
+            do! Ui.openProjectMenu page
             do! Assertions.Expect((projectRow page "Alpha").Locator(".summary-marker")).ToHaveTextAsync(LexScholar.Client.Texts.summaryReady)
+            do! click (page.GetByTestId("project-switcher-toggle"))
             do! openDocument page "article-en.pdf"
             do! expectCitation page
             do! Assertions.Expect(page.GetByTestId("main").Locator("iframe")).ToHaveCountAsync(0)
@@ -196,6 +200,7 @@ let ``dismissing while the ask is still in flight stops the job that the late PO
             do! Assertions.Expect(page.GetByRole(AriaRole.Status).Filter(LocatorFilterOptions(HasText = "Gerando resumo"))).ToHaveCountAsync(0)
             // The server holds nothing: the status list read after the last DELETE has no marker for the document or the project.
             do! Assertions.Expect((documentRow page "article-en.pdf").Locator(".summary-marker")).ToHaveCountAsync(0)
+            do! Ui.openProjectMenu page
             do! Assertions.Expect((projectRow page "Alpha").Locator(".summary-marker")).ToHaveCountAsync(0)
         })
     })

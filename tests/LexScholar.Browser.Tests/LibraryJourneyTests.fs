@@ -96,7 +96,7 @@ let ``workspace groups sources and opens the library in the main column`` (brows
             do! Assertions.Expect(page.Locator(".project-count")).ToHaveTextAsync("2")
             do! Ui.click (page.GetByTestId("project-switcher-toggle"))
             do! Assertions.Expect(page.Locator(".document-column")).ToContainTextAsync(Texts.documentCount 2)
-            do! Assertions.Expect(page.Locator(".library-count")).ToHaveTextAsync("2")
+            do! Assertions.Expect(page.Locator("button[aria-label='Biblioteca'] .library-count")).ToHaveTextAsync("2")
             do! Ui.click (Ui.button (projectRow page "valid.pdf") Texts.openDocument)
             do! Assertions.Expect(page.GetByTestId("main").GetByRole(AriaRole.Heading, LocatorGetByRoleOptions(Name = "valid.pdf", Exact = true))).ToBeVisibleAsync()
             do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync("Alpha")
