@@ -282,6 +282,7 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
             do! Assertions.Expect(link (page.GetByTestId("main")) Texts.openPdf).ToBeVisibleAsync()
 
             // Project selection switches tint and sources without stealing keyboard focus outline.
+            do! openProjectMenu page
             do! page.GetByLabel(Texts.projectName).FillAsync("Beta")
             do! click (button (page.Locator("body")) Texts.createProject)
             let beta = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Beta"))
@@ -292,6 +293,9 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
             do! Assertions.Expect(selectBeta).ToBeFocusedAsync()
             do! Assertions.Expect(selectBeta).ToHaveCSSAsync("outline-style", "solid")
             do! selectBeta.PressAsync("Enter")
+            do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync("Beta")
+            do! Assertions.Expect(page.GetByTestId("project-switcher-menu")).ToHaveCountAsync(0)
+            do! openProjectMenu page
             do! Assertions.Expect(beta).ToHaveAttributeAsync("aria-current", "true")
             do! Assertions.Expect(alpha).ToHaveAttributeAsync("aria-current", "false")
             do! Assertions.Expect(alpha).ToHaveCSSAsync("outline-style", "none")

@@ -145,6 +145,8 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
             // (5) Project sidebar Manuscrito: invalid URL rejected locally; valid URL links & opens multi-tab read-only viewer
             let sidebar = page.Locator(".manuscript-section")
             do! Assertions.Expect(sidebar).ToBeVisibleAsync()
+            let! isOpen = sidebar.GetAttributeAsync("open")
+            if isNull isOpen then do! sidebar.Locator("summary.manuscript-summary").ClickAsync()
             do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/spreadsheets/d/not-a-doc/edit")
             do! click (button sidebar Texts.googleDocsLinkAction)
             do! Assertions.Expect(sidebar).ToContainTextAsync(Texts.googleDocsLinkUnsupported)
@@ -256,6 +258,8 @@ let ``US2 confirmed unlink, live held-read disconnect with unconfirmed revocatio
 
             // Link and read Doc #1 in memory
             let sidebar = page.Locator(".manuscript-section")
+            let! isOpen = sidebar.GetAttributeAsync("open")
+            if isNull isOpen then do! sidebar.Locator("summary.manuscript-summary").ClickAsync()
             do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/document/d/1DocUS2_T009/edit")
             do! click (button sidebar Texts.googleDocsLinkAction)
             let viewer = page.GetByTestId("main").Locator(".manuscript-workspace")
