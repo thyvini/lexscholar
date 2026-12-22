@@ -79,16 +79,16 @@ let ``search select summarize and regenerate a >100-page PDF with partial covera
             do! Ui.withPage browser harness (fun page -> task {
                 // 1. Create the project, import the 120-page PDF into the library
                 // and associate it as the focused source.
+                do! Ui.openProjectMenu page
                 let projectInput = page.GetByLabel(Texts.projectName)
                 do! projectInput.FillAsync("Pesquisa Extensa")
                 do! Assertions.Expect(projectInput).ToHaveValueAsync("Pesquisa Extensa")
                 do! click (button (page.Locator("body")) Texts.createProject)
+                do! Ui.openProjectMenu page
                 let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Pesquisa Extensa"))
                 do! click (button row Texts.select)
-                do! Assertions.Expect(row).ToHaveClassAsync("selected")
                 do! click (button (page.Locator("body")) Texts.library)
                 let input = page.GetByLabel(Texts.importPdf)
-                do! Assertions.Expect(input).ToBeVisibleAsync()
                 do! input.SetInputFilesAsync(tempPdf)
                 do! Assertions.Expect(page.GetByText(Texts.imported fileName)).ToBeVisibleAsync()
                 File.Delete(tempPdf)

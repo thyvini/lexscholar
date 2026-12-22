@@ -21,16 +21,16 @@ let private answer = """{"points":[{"text":"<b>Main</b> idea","pages":[1,2]},{"t
 
 /// Opens article-en.pdf as a project document of an active project.
 let arrange (page: IPage) = task {
+    do! Ui.openProjectMenu page
     let projectInput = page.GetByLabel(LexScholar.Client.Texts.projectName)
     do! projectInput.FillAsync("Alpha")
     do! Assertions.Expect(projectInput).ToHaveValueAsync("Alpha")
     do! click (button (page.Locator("body")) LexScholar.Client.Texts.createProject)
+    do! Ui.openProjectMenu page
     let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Alpha"))
     do! click (button row LexScholar.Client.Texts.select)
-    do! Assertions.Expect(row).ToHaveClassAsync("selected")
     do! click (button (page.Locator("body")) LexScholar.Client.Texts.library)
     let input = page.GetByLabel(Texts.importPdf)
-    do! Assertions.Expect(input).ToBeVisibleAsync()
     do! input.SetInputFilesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "summary", "article-en.pdf"))
     do! Assertions.Expect(page.GetByText((Texts.imported "article-en.pdf"))).ToBeVisibleAsync()
     do! click (button (page.Locator("ul.documents li").Filter(LocatorFilterOptions(HasText = "article-en.pdf"))) Texts.addFocused)

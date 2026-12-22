@@ -113,6 +113,7 @@ let ``localhost onboarding canonicalizes origin, survives provider setup and byp
             let! _ = another.GotoAsync(source.Uri.ToString())
             do! Assertions.Expect(another.Locator(".workspace[data-ready='True']")).ToBeVisibleAsync()
             do! Assertions.Expect(another.GetByText(Texts.welcome, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
+            do! Ui.openProjectMenu another
             do! Assertions.Expect(another.Locator("ul.projects li")).ToContainTextAsync("Pesquisa local")
             Assert.Equal("127.0.0.1", Uri(another.Url).Host)
         })

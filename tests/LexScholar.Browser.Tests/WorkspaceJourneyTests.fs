@@ -18,38 +18,23 @@ let ``provider setup panel floats without moving the workspace and allows remova
             do! SummaryJourneyTests.arrange page
             do! configureCloudProvider page
             let header = page.Locator(".top-bar")
-            let toggle = header.Locator("button.provider-toggle")
-            let panel = header.Locator(".provider-panel")
+            let navBtn = page.GetByTestId("provider-settings-open")
+            let panel = page.GetByTestId("provider-settings-view")
             for width in [ 1440; 1000 ] do
                 do! page.SetViewportSizeAsync(width, 900)
-                do! Assertions.Expect(panel).ToHaveCountAsync(0)
                 let! before = header.BoundingBoxAsync()
-                let! mainBefore = page.GetByTestId("main").BoundingBoxAsync()
-                do! click toggle
+                do! click navBtn
                 do! Assertions.Expect(panel).ToBeVisibleAsync()
                 let! after = header.BoundingBoxAsync()
-                let! mainAfter = page.GetByTestId("main").BoundingBoxAsync()
-                Assert.True(abs (before.Height - after.Height) < 1.0f, "Opening provider panel must not expand the top bar")
-                Assert.Equal(mainBefore.Y, mainAfter.Y)
-                Assert.Equal(mainBefore.Height, mainAfter.Height)
-                do! Assertions.Expect(panel).ToHaveCSSAsync("position", "absolute")
-                do! Assertions.Expect(panel).ToHaveCSSAsync("background-color", "rgb(255, 255, 255)")
-                do! Assertions.Expect(panel).ToHaveCSSAsync("border-top-width", "1px")
-                let! panelBox = panel.BoundingBoxAsync()
-                let! triggerBox = toggle.BoundingBoxAsync()
-                Assert.True(panelBox.Y >= triggerBox.Y + triggerBox.Height)
-                Assert.True(abs (panelBox.X + panelBox.Width - triggerBox.X - triggerBox.Width) < 1.0f)
+                Assert.True(abs (before.Height - after.Height) < 1.0f, "Opening provider page must not expand the top bar")
                 let removeBtn = button panel Texts.providerRemove
                 let! unobscured = removeBtn.EvaluateAsync<bool>("element => { const r = element.getBoundingClientRect(); return element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }")
-                Assert.True(unobscured, "The floating remove control must be above workspace content")
-                do! toggle.FocusAsync()
-                do! page.Keyboard.PressAsync("Enter")
-                do! Assertions.Expect(panel).ToHaveCountAsync(0)
-                do! Assertions.Expect(toggle).ToBeFocusedAsync()
-            do! click toggle
+                Assert.True(unobscured, "The remove control must be unobscured inside the settings page")
+                do! navBtn.FocusAsync()
+                do! Assertions.Expect(navBtn).ToBeFocusedAsync()
+            do! click navBtn
             do! click (button panel Texts.providerRemove)
-            do! Assertions.Expect(panel).ToHaveCountAsync(0)
-            do! Assertions.Expect(header.Locator(".provider-status")).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByText(Texts.providerRemoved)).ToBeVisibleAsync()
         })
     })
 
@@ -60,11 +45,12 @@ let ``unbroken project names keep the PDF control visible and keyboard reachable
         do! withPage browser harness (fun page -> task {
             do! SummaryJourneyTests.arrange page
             let name = String.replicate 120 "Projeto"
+            do! openProjectMenu page
             do! page.GetByLabel(Texts.projectName).FillAsync(name)
             do! click (button (page.Locator("body")) Texts.createProject)
             let project = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
             do! click (button project Texts.select)
-            do! Assertions.Expect(project).ToHaveAttributeAsync("aria-current", "true")
+            do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync(name)
             do! click (button (page.Locator("body")) Texts.library)
             do! click (button (page.Locator("ul.documents li")) Texts.addFocused)
             do! click (button (page.Locator("ul.project-documents li")) Texts.openDocument)
@@ -201,6 +187,7 @@ let ``library remains actionable while project creation reloads`` (browserName: 
             }
             use! _ = page.RouteAsync("**/api/projects", Func<IRoute, Task>(fun route ->
                 if route.Request.Method = "GET" then holdProjects route else route.ContinueAsync()))
+            do! openProjectMenu page
             do! page.GetByLabel(Texts.projectName).FillAsync("Beta")
             do! click (button (page.Locator("body")) Texts.createProject)
             do! arrived.Task
@@ -212,7 +199,7 @@ let ``library remains actionable while project creation reloads`` (browserName: 
             let beta = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Beta"))
             do! Assertions.Expect(button beta Texts.select).ToBeEnabledAsync()
             do! page.Mouse.UpAsync()
-            do! Assertions.Expect(page.GetByTestId("main").GetByLabel(Texts.importPdf)).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByTestId("main").GetByTestId("library-view")).ToBeVisibleAsync()
         })
     })
 
@@ -223,24 +210,27 @@ let ``library and long project list remain keyboard accessible across widths`` (
         do! withPage browser harness (fun page -> task {
             do! SummaryJourneyTests.arrange page
             let sidebar = page.Locator(".project-column")
+            do! openProjectMenu page
+            let menu = page.GetByTestId("project-switcher-menu")
             for index in 1..10 do
                 let name = sprintf "Project %02d" index
-                do! page.GetByLabel(Texts.projectName).FillAsync(name)
-                do! click (button sidebar Texts.createProject)
-                let row = sidebar.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
+                do! menu.GetByLabel(Texts.projectName).FillAsync(name)
+                do! click (button menu Texts.createProject)
+                let row = menu.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
                 do! Assertions.Expect(button row Texts.select).ToBeEnabledAsync()
-            let last = sidebar.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Project 10"))
+            let last = menu.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Project 10"))
             let library = button sidebar Texts.library
             for width in [ 1440; 800 ] do
                 do! page.SetViewportSizeAsync(width, 600)
+                do! openProjectMenu page
                 do! (button last Texts.select).ScrollIntoViewIfNeededAsync()
                 do! (button last Texts.select).PressAsync("Enter")
-                do! Assertions.Expect(last).ToHaveAttributeAsync("aria-current", "true")
+                do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync("Project 10")
                 do! library.ScrollIntoViewIfNeededAsync()
                 do! library.FocusAsync()
                 do! Assertions.Expect(library).ToBeFocusedAsync()
                 do! page.Keyboard.PressAsync("Enter")
-                do! Assertions.Expect(page.GetByTestId("main").GetByLabel(Texts.importPdf)).ToBeVisibleAsync()
+                do! Assertions.Expect(page.GetByTestId("main").GetByTestId("library-view")).ToBeVisibleAsync()
         })
     })
 
@@ -251,6 +241,7 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
         do! withPage browser harness (fun page -> task {
             do! Assertions.Expect(page.Locator(".selected")).ToHaveCountAsync(0)
             do! SummaryJourneyTests.arrange page
+            do! openProjectMenu page
             let alpha = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Alpha"))
             do! Assertions.Expect(alpha).ToHaveAttributeAsync("aria-current", "true")
             do! Assertions.Expect(alpha).ToHaveCSSAsync("background-color", "rgb(229, 241, 242)")
@@ -263,7 +254,7 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
             let source = page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = "article-en.pdf"))
             let openSource = button source Texts.openDocument
             do! Assertions.Expect(openSource).ToHaveAttributeAsync("aria-current", "true")
-            do! Assertions.Expect(source).ToHaveCSSAsync("outline-style", "solid")
+            do! Assertions.Expect(source).ToHaveCSSAsync("border-left-width", "3px")
             do! click (button (page.Locator("body")) Texts.library)
             do! Assertions.Expect(source).Not.ToHaveClassAsync("selected")
             do! Assertions.Expect(source).ToHaveCSSAsync("outline-style", "none")
@@ -293,6 +284,7 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
             do! Assertions.Expect(link (page.GetByTestId("main")) Texts.openPdf).ToBeVisibleAsync()
 
             // Project selection switches tint and sources without stealing keyboard focus outline.
+            do! openProjectMenu page
             do! page.GetByLabel(Texts.projectName).FillAsync("Beta")
             do! click (button (page.Locator("body")) Texts.createProject)
             let beta = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Beta"))
@@ -303,6 +295,9 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
             do! Assertions.Expect(selectBeta).ToBeFocusedAsync()
             do! Assertions.Expect(selectBeta).ToHaveCSSAsync("outline-style", "solid")
             do! selectBeta.PressAsync("Enter")
+            do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync("Beta")
+            do! Assertions.Expect(page.GetByTestId("project-switcher-menu")).ToHaveCountAsync(0)
+            do! openProjectMenu page
             do! Assertions.Expect(beta).ToHaveAttributeAsync("aria-current", "true")
             do! Assertions.Expect(alpha).ToHaveAttributeAsync("aria-current", "false")
             do! Assertions.Expect(alpha).ToHaveCSSAsync("outline-style", "none")
@@ -312,12 +307,11 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
             do! click (button alpha Texts.select)
             do! Assertions.Expect(listNamed page Texts.referenceSources).ToContainTextAsync("article-en.pdf")
             do! Assertions.Expect(page.Locator("ul.project-documents li.selected")).ToHaveCountAsync(0)
+            do! openProjectMenu page
             let alphaName = alpha.GetByRole(AriaRole.Button, LocatorGetByRoleOptions(Name = "Alpha", Exact = true))
             do! alphaName.FocusAsync()
-            do! page.Keyboard.PressAsync("Space")
             do! Assertions.Expect(alphaName).ToBeFocusedAsync()
-            do! Assertions.Expect(alphaName).ToHaveAttributeAsync("aria-expanded", "true")
-            do! Assertions.Expect(button alpha Texts.refresh).ToBeVisibleAsync()
+            do! click (page.GetByTestId("project-switcher-toggle"))
 
             do! openSource.PressAsync("Enter")
             do! openSource.PressAsync("Enter")

@@ -237,7 +237,7 @@ let enterWorkspace (page: IPage) = task {
     let skip = page.GetByRole(AriaRole.Button, PageGetByRoleOptions(Name = Texts.skipOnboarding, Exact = true))
     let! visible = skip.IsVisibleAsync()
     if visible then do! skip.ClickAsync()
-    do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = Texts.projects, Exact = true)).First).ToBeVisibleAsync()
+    do! Assertions.Expect(page.GetByTestId("project-switcher-toggle")).ToBeVisibleAsync()
 }
 
 let withPage (browser: IBrowser) (harness: TestHarness) (action: IPage -> Task) : Task =
@@ -252,6 +252,8 @@ let withPage (browser: IBrowser) (harness: TestHarness) (action: IPage -> Task) 
 // Older journeys describe the action; the row's name is now its sole open control.
 let button (scope: ILocator) (name: string) =
     if name = Texts.openDocument || name = Texts.select then scope.Locator("button.item-open")
+    elif name = Texts.addFocused then scope.GetByRole(AriaRole.Button, LocatorGetByRoleOptions(Name = "+ Principal", Exact = true))
+    elif name = Texts.addReference then scope.GetByRole(AriaRole.Button, LocatorGetByRoleOptions(Name = "+ Referência", Exact = true))
     else scope.GetByRole(AriaRole.Button, LocatorGetByRoleOptions(Name = name, Exact = true))
 let link (scope: ILocator) (name: string) = scope.GetByRole(AriaRole.Link, LocatorGetByRoleOptions(Name = name, Exact = true))
 let region (page: IPage) (name: string) = page.GetByRole(AriaRole.Region, PageGetByRoleOptions(Name = name, Exact = true))
@@ -262,27 +264,43 @@ let click (control: ILocator) = task {
     do! control.ClickAsync()
 }
 
-/// Configures a cloud preset (Google Gemini) via the top-bar "Serviço de resumo" panel.
+let openProjectMenu (page: IPage) = task {
+    let menu = page.GetByTestId("project-switcher-menu")
+    let! visible = menu.IsVisibleAsync()
+    if not visible then
+        do! click (page.GetByTestId("project-switcher-toggle"))
+        do! Assertions.Expect(menu).ToBeVisibleAsync()
+}
+
+/// Configures a cloud preset (Google Gemini) via the dedicated "Serviço de resumo" page,
+/// then returns to the previously opened document if one was open.
 let configureCloudProvider (page: IPage) = task {
-    let toggle = page.Locator(".top-bar button.provider-toggle")
-    do! click toggle
-    let panel = page.Locator(".provider-panel")
+    let selectedDoc = page.Locator("ul.project-documents li button.item-open[aria-current='true']")
+    let! hadDoc = selectedDoc.CountAsync()
+    let! docName = if hadDoc > 0 then selectedDoc.First.InnerTextAsync() else Task.FromResult("")
+    do! click (page.GetByTestId("provider-settings-open"))
+    let panel = page.GetByTestId("provider-settings-view")
     do! Assertions.Expect(panel).ToBeVisibleAsync()
     let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "gemini" |])
     do! panel.GetByLabel(Texts.providerApiKeyLabel).FillAsync("test-api-key")
     do! click (button panel Texts.providerSave)
-    do! Assertions.Expect(panel).ToHaveCountAsync(0)
-    do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Google Gemini")
+    do! Assertions.Expect(page.GetByText(Texts.providerSaved "Google Gemini")).ToBeVisibleAsync()
+    if hadDoc > 0 then
+        do! click (page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = docName.Trim())).Locator("button.item-open"))
 }
 
-/// Configures local Ollama (no API key) via the top-bar "Serviço de resumo" panel.
+/// Configures local Ollama (no API key) via the dedicated "Serviço de resumo" page,
+/// then returns to the previously opened document if one was open.
 let configureLocalOllama (page: IPage) = task {
-    let toggle = page.Locator(".top-bar button.provider-toggle")
-    do! click toggle
-    let panel = page.Locator(".provider-panel")
+    let selectedDoc = page.Locator("ul.project-documents li button.item-open[aria-current='true']")
+    let! hadDoc = selectedDoc.CountAsync()
+    let! docName = if hadDoc > 0 then selectedDoc.First.InnerTextAsync() else Task.FromResult("")
+    do! click (page.GetByTestId("provider-settings-open"))
+    let panel = page.GetByTestId("provider-settings-view")
     do! Assertions.Expect(panel).ToBeVisibleAsync()
     let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "ollama" |])
     do! click (button panel Texts.providerSave)
-    do! Assertions.Expect(panel).ToHaveCountAsync(0)
-    do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Ollama (local)")
+    do! Assertions.Expect(page.GetByText(Texts.providerSaved "Ollama (local)")).ToBeVisibleAsync()
+    if hadDoc > 0 then
+        do! click (page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = docName.Trim())).Locator("button.item-open"))
 }

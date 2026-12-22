@@ -26,15 +26,15 @@ let ``fonts are served locally and in-app provider setup shows the active provid
             Assert.Contains(urls, fun url -> url.Contains("/fonts/inter/InterVariable.woff2"))
             Assert.Contains(urls, fun url -> url.Contains("/fonts/source-serif/SourceSerif4Variable.woff2"))
             Assert.All(urls, fun url -> Assert.Equal("127.0.0.1", Uri(url).Host))
+            do! openProjectMenu page
             let projectInput = page.GetByLabel(Texts.projectName)
             do! projectInput.FillAsync("Alpha")
             do! Assertions.Expect(projectInput).ToHaveValueAsync("Alpha")
             do! click (button (page.Locator("body")) Texts.createProject)
+            do! openProjectMenu page
             let project = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Alpha"))
             do! click (button project Texts.select)
-            do! Assertions.Expect(project).ToHaveClassAsync("selected")
             do! click (button (page.Locator("body")) Texts.library)
-            do! Assertions.Expect(page.GetByLabel(Texts.importPdf)).ToBeVisibleAsync()
             do! page.GetByLabel(Texts.importPdf).SetInputFilesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "valid.pdf"))
             do! Assertions.Expect(page.GetByText((Texts.imported "valid.pdf"))).ToBeVisibleAsync()
             let document = page.Locator("ul.documents li").Filter(LocatorFilterOptions(HasText = "valid.pdf"))
@@ -42,6 +42,6 @@ let ``fonts are served locally and in-app provider setup shows the active provid
             let associated = page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = "valid.pdf"))
             do! click (button associated Texts.openDocument)
             do! configureCloudProvider page
-            do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Google Gemini")
+            do! Assertions.Expect(page.GetByText(Texts.providerSaved "Google Gemini")).ToBeVisibleAsync()
         })
     })
