@@ -1347,8 +1347,10 @@ module private Ui =
         let showNotebook = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowNotebook
         let showQuestions = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowQuestions
         let showEmailReadings = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowEmailReadings
+        let showGoogleAccount = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowGoogleAccount
+        let showProviderSettings = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.ShowProviderSettings
         let pendingProjectOpen = match message with Library.OpenDocument _ when library.Opened.IsSome -> false | _ -> state.PendingProjectOpen
-        { state with Library = library; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings; PendingProjectOpen = pendingProjectOpen },
+        { state with Library = library; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings; ShowGoogleAccount = showGoogleAccount; ShowProviderSettings = showProviderSettings; PendingProjectOpen = pendingProjectOpen },
         Cmd.batch [
             effect |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none
             refresh |> Option.map (libraryCommand http javascript) |> Option.defaultValue Cmd.none ]
@@ -2641,12 +2643,6 @@ module private Ui =
                                             text (if google.ConnectionBusy then Texts.googleDocsDisconnecting else Texts.googleDocsDisconnect)
                                         }
                                     | false -> empty ()
-                                button {
-                                    attr.``type`` "button"
-                                    attr.disabled google.ConnectionBusy
-                                    on.click (fun _ -> dispatch GoogleDocs.ClosePanel)
-                                    text Texts.close
-                                }
                             }
                             cond (GoogleDocs.isConnected google) <| function
                                 | true -> p { attr.``class`` "muted"; text Texts.googleDocsDisconnectNote }
@@ -3499,7 +3495,7 @@ module private Ui =
                                     text (FailureTexts.library failure)
                                 }
                             | None -> empty ()
-                        cond (if state.ShowRetrieval || state.ShowLibrary || state.ShowNotebook || state.ShowQuestions || state.ShowEmailReadings || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
+                        cond (if state.ShowRetrieval || state.ShowLibrary || state.ShowNotebook || state.ShowQuestions || state.ShowEmailReadings || state.ShowGoogleAccount || state.ShowProviderSettings || state.GoogleDocs.Project.ViewerOpen then None else opened) <| function
                             | Some association ->
                                 section {
                                     let document = association.Document
