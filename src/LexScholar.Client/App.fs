@@ -1255,7 +1255,7 @@ module EmailReadingsApi =
         | None -> return Error Texts.emailReadingErrorDeleteFailed }
 
 /// The whole page: projects, shared library, summary provider setup, Google Docs, and the opened document's summary.
-type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; Questions: Questions.Model; EmailReadings: EmailReadings.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; ShowQuestions: bool; ShowEmailReadings: bool; PendingProjectOpen: bool; Onboarding: bool option }
+type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; Questions: Questions.Model; EmailReadings: EmailReadings.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; ShowQuestions: bool; ShowEmailReadings: bool; PendingProjectOpen: bool; ProjectMenuOpen: bool; Onboarding: bool option }
 
 type Msg =
     | FinishOnboarding
@@ -1263,6 +1263,8 @@ type Msg =
     | ShowRetrieval
     | ShowQuestions
     | ShowEmailReadings
+    | ToggleProjectMenu
+    | CloseProjectMenu
     | ProjectsMsg of Message
     | LibraryMsg of Library.Message
     | SummaryMsg of Summary.Message
@@ -1568,21 +1570,25 @@ module private Ui =
             let library, _ = Library.update Library.HideOptions state.Library
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             updateLibrary http javascript (Library.DeletionMsg Library.Deletion.Load)
-                { state with ShowLibrary = true; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false }
+                { state with ShowLibrary = true; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false }
         | ShowRetrieval ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             let retrieval, effect = Retrieval.update Retrieval.Message.LoadCoverage state.Retrieval
-            { state with ShowRetrieval = true; ShowLibrary = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Retrieval = retrieval },
+            { state with ShowRetrieval = true; ShowLibrary = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false; Retrieval = retrieval },
             retrievalCommand http effect
         | ShowQuestions ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             let questions, effect = Questions.update Questions.Message.Refresh state.Questions
-            { state with ShowQuestions = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; Questions = questions },
+            { state with ShowQuestions = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false; Questions = questions },
             questionsCommand http effect
         | ShowEmailReadings ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
-            { state with ShowEmailReadings = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; GoogleDocs = googleDocs; PendingProjectOpen = false },
+            { state with ShowEmailReadings = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false },
             Cmd.none
+        | ToggleProjectMenu ->
+            { state with ProjectMenuOpen = not state.ProjectMenuOpen }, Cmd.none
+        | CloseProjectMenu ->
+            { state with ProjectMenuOpen = false }, Cmd.none
         | EmailReadingsMsg message ->
             let emailReadings, effect = EmailReadings.update message state.EmailReadings
             { state with EmailReadings = emailReadings }, emailReadingsCommand http navigation effect
@@ -1674,7 +1680,13 @@ module private Ui =
                 | _, Some (SendSelect _) -> true
                 | Selected _, _ when state.Projects.Busy = Some Selecting -> false
                 | _ -> state.PendingProjectOpen
-            let state = { state with Projects = projects; Onboarding = onboarding; ShowLibrary = showLibrary; PendingProjectOpen = pendingProjectOpen }
+            let projectMenuOpen =
+                match message with
+                | Select id when state.Projects.Busy.IsNone && state.Projects.Snapshot.Active = Some id -> false
+                | Selected (Ok ()) when state.Projects.Busy = Some Selecting -> false
+                | Created (Ok _) -> false
+                | _ -> state.ProjectMenuOpen
+            let state = { state with Projects = projects; Onboarding = onboarding; ShowLibrary = showLibrary; PendingProjectOpen = pendingProjectOpen; ProjectMenuOpen = projectMenuOpen }
             let projectCommand = effect |> Option.map (command http >> Cmd.map ProjectsMsg) |> Option.defaultValue Cmd.none
             // The page's Refresh button also reloads both library lists, so a
             // failed load can be retried.
@@ -2610,10 +2622,20 @@ module private Ui =
         cond project.ProjectId <| function
             | None -> empty ()
             | Some _ ->
-                section {
-                    attr.``class`` "manuscript-section"
+                let hasLink = project.Link.IsSome
+                let expandByDefault = project.ViewerOpen || project.ConfirmingUnlink || project.LinkError.IsSome || project.LinkLoadFailed || project.UnlinkError
+                elt "details" {
+                    attr.``class`` "manuscript-section manuscript-disclosure"
                     "aria-label" => Texts.googleDocsManuscriptHeading
-                    h3 { text Texts.googleDocsManuscriptHeading }
+                    if expandByDefault then "open" => "open" else attr.empty ()
+                    elt "summary" {
+                        attr.``class`` "manuscript-summary"
+                        span { text Texts.googleDocsManuscriptHeading }
+                        small {
+                            attr.``class`` (if hasLink then "manuscript-summary-state connected" else "manuscript-summary-state")
+                            text (if hasLink then "Vinculado" else "Opcional")
+                        }
+                    }
                     cond project.Link <| function
                         | Some link ->
                             div {
@@ -3131,7 +3153,8 @@ module private Ui =
             elif state.ShowLibrary then Some Texts.library
             elif state.GoogleDocs.Project.ViewerOpen then Some Texts.googleDocsManuscriptHeading
             else opened |> Option.map (fun item -> item.Document.FileName)
-        let breadcrumb = [ projectName; location ] |> List.choose id |> String.concat Texts.breadcrumbSeparator
+        let activeProjectLabel = projectName |> Option.defaultValue Texts.projects
+        let breadcrumb = location |> Option.defaultValue ""
         let dispatch' = dispatch
         let dispatch = ProjectsMsg >> dispatch'
         div {
@@ -3140,61 +3163,132 @@ module private Ui =
             header {
                 attr.``class`` "top-bar"
                 h1 { text Texts.appName }
-                span {
-                    attr.``class`` "breadcrumb"
-                    text (if onboarding then "" else breadcrumb)
-                }
                 cond (not onboarding) <| function
                     | true ->
-                        div {
-                            attr.``class`` "top-bar-actions"
+                        concat {
                             div {
-                                attr.``class`` "google-docs-controls"
-                                cond (GoogleDocs.isConnected state.GoogleDocs) <| function
-                                    | true ->
-                                        span { attr.``class`` "google-docs-status"; text Texts.googleDocsConnectedStatus }
-                                    | false -> empty ()
+                                attr.``class`` "project-switcher"
                                 button {
                                     attr.``type`` "button"
-                                    attr.``class`` "google-docs-toggle"
-                                    "aria-expanded" => (if state.GoogleDocs.PanelOpen then "true" else "false")
-                                    on.click (fun _ ->
-                                        dispatch' (GoogleDocsMsg (if state.GoogleDocs.PanelOpen then GoogleDocs.ClosePanel else GoogleDocs.OpenPanel)))
-                                    text Texts.googleDocsTitle
+                                    attr.``class`` "project-switcher-toggle"
+                                    "data-testid" => "project-switcher-toggle"
+                                    "aria-expanded" => (if state.ProjectMenuOpen then "true" else "false")
+                                    "aria-haspopup" => "true"
+                                    on.click (fun _ -> dispatch' ToggleProjectMenu)
+                                    span { attr.``class`` "project-switcher-name"; text activeProjectLabel }
+                                    span { attr.``class`` "project-switcher-caret"; "aria-hidden" => "true"; text "▾" }
                                 }
-                                cond state.GoogleDocs.PanelOpen <| function
+                                cond state.ProjectMenuOpen <| function
                                     | true ->
-                                        section {
-                                            attr.``class`` "google-docs-panel"
+                                        div {
+                                            attr.``class`` "project-switcher-menu"
+                                            "data-testid" => "project-switcher-menu"
                                             "role" => "region"
-                                            "aria-label" => Texts.googleDocsTitle
-                                            googleDocsPanel state.GoogleDocs (GoogleDocsMsg >> dispatch')
+                                            "aria-label" => Texts.projects
+                                            div {
+                                                attr.``class`` "project-switcher-header"
+                                                h2 { text Texts.projects }
+                                                button {
+                                                    attr.``type`` "button"
+                                                    attr.``class`` "ghost-button"
+                                                    attr.disabled busy
+                                                    on.click (fun _ -> dispatch Reload)
+                                                    text Texts.refresh
+                                                }
+                                            }
+                                            cond model.Busy <| function
+                                                | Some Loading -> p { "role" => "status"; text Texts.loadingProjects }
+                                                | Some Selecting -> p { "role" => "status"; text Texts.selectingProject }
+                                                | _ -> empty ()
+                                            cond (model.HasLoaded && model.Snapshot.Projects.IsEmpty && model.Busy <> Some Loading) <| function
+                                                | true -> p { text Texts.noProjects }
+                                                | false -> empty ()
+                                            ul {
+                                                attr.``class`` "projects"
+                                                forEach model.Snapshot.Projects <| fun project ->
+                                                    li {
+                                                        attr.``class`` (if model.Snapshot.Active = Some project.Id then "selected" else "")
+                                                        "aria-current" => (if model.Snapshot.Active = Some project.Id then "true" else "false")
+                                                        button {
+                                                            attr.``type`` "button"
+                                                            attr.``class`` "project-name item-open"
+                                                            attr.disabled busy
+                                                            on.click (fun _ -> dispatch (Select project.Id))
+                                                            text project.Name
+                                                        }
+                                                        div {
+                                                            attr.``class`` "project-metadata"
+                                                            summaryMarker (SummaryStatus.projectStatus state.Statuses.Entries project.Id)
+                                                            cond (model.Snapshot.Active = Some project.Id) <| function
+                                                                | true ->
+                                                                    cond (state.Library.HasLoadedProject && state.Library.Project = Some project.Id) <| function
+                                                                        | true -> small { attr.``class`` "project-count"; text (string state.Library.Associations.Length) }
+                                                                        | false -> empty ()
+                                                                | false -> empty ()
+                                                        }
+                                                    }
+                                            }
+                                            projectForm model dispatch
                                         }
                                     | false -> empty ()
                             }
+                            cond (breadcrumb <> "") <| function
+                                | true ->
+                                    span {
+                                        attr.``class`` "breadcrumb"
+                                        text $"{Texts.breadcrumbSeparator}{breadcrumb}"
+                                    }
+                                | false -> empty ()
                             div {
-                                attr.``class`` "provider-controls"
-                                cond (SummaryProvider.activeOf state.Provider) <| function
-                                    | Some active ->
-                                        span { attr.``class`` "provider-status"; text (Texts.summaryProviderConfigured active.Label active.Model) }
-                                    | None -> empty ()
-                                button {
-                                    attr.``type`` "button"
-                                    attr.``class`` "provider-toggle"
-                                    "aria-expanded" => (if state.Provider.Open then "true" else "false")
-                                    on.click (fun _ ->
-                                        dispatch' (ProviderMsg (if state.Provider.Open then SummaryProvider.ClosePanel else SummaryProvider.OpenPanel)))
-                                    text Texts.summaryProviderTitle
+                                attr.``class`` "top-bar-actions"
+                                div {
+                                    attr.``class`` "google-docs-controls"
+                                    cond (GoogleDocs.isConnected state.GoogleDocs) <| function
+                                        | true ->
+                                            span { attr.``class`` "google-docs-status"; text Texts.googleDocsConnectedStatus }
+                                        | false -> empty ()
+                                    button {
+                                        attr.``type`` "button"
+                                        attr.``class`` "google-docs-toggle ghost-button"
+                                        "aria-expanded" => (if state.GoogleDocs.PanelOpen then "true" else "false")
+                                        on.click (fun _ ->
+                                            dispatch' (GoogleDocsMsg (if state.GoogleDocs.PanelOpen then GoogleDocs.ClosePanel else GoogleDocs.OpenPanel)))
+                                        text Texts.googleDocsTitle
+                                    }
+                                    cond state.GoogleDocs.PanelOpen <| function
+                                        | true ->
+                                            section {
+                                                attr.``class`` "google-docs-panel"
+                                                "role" => "region"
+                                                "aria-label" => Texts.googleDocsTitle
+                                                googleDocsPanel state.GoogleDocs (GoogleDocsMsg >> dispatch')
+                                            }
+                                        | false -> empty ()
                                 }
-                                cond state.Provider.Open <| function
-                                    | true ->
-                                        section {
-                                            attr.``class`` "provider-panel"
-                                            "role" => "region"
-                                            "aria-label" => Texts.summaryProviderTitle
-                                            providerSetupForm state.Provider false (ProviderMsg >> dispatch')
-                                        }
-                                    | false -> empty ()
+                                div {
+                                    attr.``class`` "provider-controls"
+                                    cond (SummaryProvider.activeOf state.Provider) <| function
+                                        | Some active ->
+                                            span { attr.``class`` "provider-status"; text (Texts.summaryProviderConfigured active.Label active.Model) }
+                                        | None -> empty ()
+                                    button {
+                                        attr.``type`` "button"
+                                        attr.``class`` "provider-toggle ghost-button"
+                                        "aria-expanded" => (if state.Provider.Open then "true" else "false")
+                                        on.click (fun _ ->
+                                            dispatch' (ProviderMsg (if state.Provider.Open then SummaryProvider.ClosePanel else SummaryProvider.OpenPanel)))
+                                        text Texts.summaryProviderTitle
+                                    }
+                                    cond state.Provider.Open <| function
+                                        | true ->
+                                            section {
+                                                attr.``class`` "provider-panel"
+                                                "role" => "region"
+                                                "aria-label" => Texts.summaryProviderTitle
+                                                providerSetupForm state.Provider false (ProviderMsg >> dispatch')
+                                            }
+                                        | false -> empty ()
+                                }
                             }
                         }
                     | false -> empty ()
@@ -3221,85 +3315,44 @@ module private Ui =
                 concat {
                     aside {
                         attr.``class`` "project-column"
-                        button {
-                            attr.``type`` "button"
-                            "aria-label" => Texts.library
-                            attr.``class`` (if state.ShowLibrary then "library-navigation selected" else "library-navigation")
-                            on.click (fun _ -> dispatch' ShowLibrary)
-                            text Texts.library
-                            cond state.Library.HasLoadedLibrary <| function
-                                | true -> small { attr.``class`` "library-count"; text (string state.Library.Documents.Length) }
-                                | false -> empty ()
-                        }
-                        button {
-                            attr.``type`` "button"
-                            "aria-label" => Texts.retrievalTitle
-                            "data-testid" => "retrieval-navigation"
-                            attr.``class`` (if state.ShowRetrieval then "library-navigation selected" else "library-navigation")
-                            on.click (fun _ -> dispatch' ShowRetrieval)
-                            text Texts.retrievalNavButton
-                        }
-                        button {
-                            attr.``type`` "button"
-                            "aria-label" => Texts.questionsTitle
-                            "data-testid" => "questions-open"
-                            attr.``class`` (if state.ShowQuestions then "library-navigation selected" else "library-navigation")
-                            on.click (fun _ -> dispatch' ShowQuestions)
-                            text Texts.questionsTitle
-                        }
-                        button {
-                            attr.``type`` "button"
-                            "aria-label" => Texts.emailReadingTitle
-                            "data-testid" => "email-readings-open"
-                            attr.``class`` (if state.ShowEmailReadings then "library-navigation selected" else "library-navigation")
-                            on.click (fun _ -> dispatch' ShowEmailReadings)
-                            text Texts.emailReadingTitle
-                        }
-                        NotebookView.sidebar state.Notebook (NotebookMsg >> dispatch')
-                        projectForm model dispatch
-                        section {
-                            h2 { text Texts.projects }
-                            cond model.Busy <| function
-                                | Some Loading -> p { "role" => "status"; text Texts.loadingProjects }
-                                | Some Selecting -> p { "role" => "status"; text Texts.selectingProject }
-                                | _ -> empty ()
-                            cond (model.HasLoaded && model.Snapshot.Projects.IsEmpty && model.Busy <> Some Loading) <| function
-                                | true -> p { text Texts.noProjects }
-                                | false -> empty ()
-                            ul {
-                                attr.``class`` "projects"
-                                forEach model.Snapshot.Projects <| fun project ->
-                                    li {
-                                        attr.``class`` (if model.Snapshot.Active = Some project.Id then "selected" else "")
-                                        "aria-current" => (if model.Snapshot.Active = Some project.Id then "true" else "false")
-                                        button {
-                                            attr.``type`` "button"
-                                            attr.``class`` "project-name item-open"
-                                            attr.disabled busy
-                                            "aria-expanded" => (if model.Options = Some project.Id then "true" else "false")
-                                            on.click (fun _ -> dispatch (Select project.Id))
-                                            text project.Name
-                                        }
-                                        div {
-                                            attr.``class`` "project-metadata"
-                                            summaryMarker (SummaryStatus.projectStatus state.Statuses.Entries project.Id)
-                                            cond (model.Snapshot.Active = Some project.Id) <| function
-                                                | true ->
-                                                    cond (state.Library.HasLoadedProject && state.Library.Project = Some project.Id) <| function
-                                                        | true -> small { attr.``class`` "project-count"; text (string state.Library.Associations.Length) }
-                                                        | false -> empty ()
-                                                | false -> empty ()
-                                        }
-                                        cond (model.Options = Some project.Id) <| function
-                                            | true ->
-                                                div {
-                                                    attr.``class`` "item-options"
-                                                    button { attr.``type`` "button"; attr.disabled busy; on.click (fun _ -> dispatch Reload); text Texts.refresh }
-                                                }
-                                            | false -> empty ()
-                                    }
+                        nav {
+                            attr.``class`` "rail-nav"
+                            "aria-label" => "Navegação principal"
+                            button {
+                                attr.``type`` "button"
+                                "aria-label" => Texts.library
+                                attr.``class`` (if state.ShowLibrary then "library-navigation selected" else "library-navigation")
+                                on.click (fun _ -> dispatch' ShowLibrary)
+                                span { attr.``class`` "nav-label"; text Texts.library }
+                                cond state.Library.HasLoadedLibrary <| function
+                                    | true -> small { attr.``class`` "library-count"; text (string state.Library.Documents.Length) }
+                                    | false -> empty ()
                             }
-                            button { attr.``type`` "button"; attr.disabled busy; on.click (fun _ -> dispatch Reload); text Texts.refresh }
+                            button {
+                                attr.``type`` "button"
+                                "aria-label" => Texts.retrievalTitle
+                                "data-testid" => "retrieval-navigation"
+                                attr.``class`` (if state.ShowRetrieval then "library-navigation selected" else "library-navigation")
+                                on.click (fun _ -> dispatch' ShowRetrieval)
+                                span { attr.``class`` "nav-label"; text Texts.retrievalNavButton }
+                            }
+                            NotebookView.sidebar state.Notebook (NotebookMsg >> dispatch')
+                            button {
+                                attr.``type`` "button"
+                                "aria-label" => Texts.questionsTitle
+                                "data-testid" => "questions-open"
+                                attr.``class`` (if state.ShowQuestions then "library-navigation selected" else "library-navigation")
+                                on.click (fun _ -> dispatch' ShowQuestions)
+                                span { attr.``class`` "nav-label"; text Texts.questionsTitle }
+                            }
+                            button {
+                                attr.``type`` "button"
+                                "aria-label" => Texts.emailReadingTitle
+                                "data-testid" => "email-readings-open"
+                                attr.``class`` (if state.ShowEmailReadings then "library-navigation selected" else "library-navigation")
+                                on.click (fun _ -> dispatch' ShowEmailReadings)
+                                span { attr.``class`` "nav-label"; text Texts.emailReadingTitle }
+                            }
                         }
                     }
                     aside {
@@ -3421,7 +3474,7 @@ type App() =
                 let target = UriBuilder(entryUri)
                 target.Host <- "127.0.0.1"
                 target.Path <- "/index.html"
-                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = EmailReadings.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; PendingProjectOpen = false; Onboarding = None },
+                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = EmailReadings.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; PendingProjectOpen = false; ProjectMenuOpen = false; Onboarding = None },
                 Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo(target.Uri.ToString(), forceLoad = true, replace = true))
             else
                 let library, libraryEffect = Library.update Library.LoadLibrary Library.initial
@@ -3445,7 +3498,7 @@ type App() =
                 let googleDocs, googleEffect = GoogleDocs.update GoogleDocs.LoadConnection googleBase
                 let emailReadings, emailEffect = EmailReadings.update EmailReadings.Message.LoadConnection emailBase
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses
-                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = emailReadings; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; PendingProjectOpen = false; Onboarding = remembered },
+                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = emailReadings; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; PendingProjectOpen = false; ProjectMenuOpen = false; Onboarding = remembered },
                 Cmd.batch [ stripQueryCmd
                             Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect

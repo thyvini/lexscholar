@@ -403,27 +403,26 @@ let private draftForm (model: Notebook.Model) (dispatch: Notebook.Message -> uni
         }
     }
 
-/// The Caderno sidebar section: note count and the open/close button.
+/// The Caderno sidebar entry: flat nav row with note count badge.
 let sidebar (model: Notebook.Model) (dispatch: Notebook.Message -> unit) : Node =
-    section {
+    div {
         attr.``class`` (if model.ViewerOpen then "notebook-section selected" else "notebook-section")
         "data-testid" => "notebook-sidebar"
         "aria-label" => Texts.notebookTitle
-        h3 { text Texts.notebookTitle }
-        p {
-            attr.``class`` "notebook-count"
-            "data-testid" => "notebook-count"
-            text (string model.Notes.Length)
-        }
         button {
             attr.``type`` "button"
-            attr.``class`` "notebook-open"
+            attr.``class`` (if model.ViewerOpen then "notebook-open library-navigation selected" else "notebook-open library-navigation")
             "data-testid" => "notebook-open"
             "aria-label" => Texts.notebookTitle
             "aria-pressed" => (if model.ViewerOpen then "true" else "false")
             attr.disabled model.ProjectId.IsNone
             on.click (fun _ -> dispatch (Notebook.Message.SetViewerOpen (not model.ViewerOpen)))
-            text (if model.ViewerOpen then Texts.notebookClose else Texts.notebookOpen)
+            span { attr.``class`` "nav-label"; text Texts.notebookTitle }
+            small {
+                attr.``class`` "notebook-count library-count"
+                "data-testid" => "notebook-count"
+                text (string model.Notes.Length)
+            }
         }
     }
 
