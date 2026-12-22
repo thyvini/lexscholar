@@ -18,38 +18,23 @@ let ``provider setup panel floats without moving the workspace and allows remova
             do! SummaryJourneyTests.arrange page
             do! configureCloudProvider page
             let header = page.Locator(".top-bar")
-            let toggle = header.Locator("button.provider-toggle")
-            let panel = header.Locator(".provider-panel")
+            let navBtn = page.GetByTestId("provider-settings-open")
+            let panel = page.GetByTestId("provider-settings-view")
             for width in [ 1440; 1000 ] do
                 do! page.SetViewportSizeAsync(width, 900)
-                do! Assertions.Expect(panel).ToHaveCountAsync(0)
                 let! before = header.BoundingBoxAsync()
-                let! mainBefore = page.GetByTestId("main").BoundingBoxAsync()
-                do! click toggle
+                do! click navBtn
                 do! Assertions.Expect(panel).ToBeVisibleAsync()
                 let! after = header.BoundingBoxAsync()
-                let! mainAfter = page.GetByTestId("main").BoundingBoxAsync()
-                Assert.True(abs (before.Height - after.Height) < 1.0f, "Opening provider panel must not expand the top bar")
-                Assert.Equal(mainBefore.Y, mainAfter.Y)
-                Assert.Equal(mainBefore.Height, mainAfter.Height)
-                do! Assertions.Expect(panel).ToHaveCSSAsync("position", "absolute")
-                do! Assertions.Expect(panel).ToHaveCSSAsync("background-color", "rgb(255, 255, 255)")
-                do! Assertions.Expect(panel).ToHaveCSSAsync("border-top-width", "1px")
-                let! panelBox = panel.BoundingBoxAsync()
-                let! triggerBox = toggle.BoundingBoxAsync()
-                Assert.True(panelBox.Y >= triggerBox.Y + triggerBox.Height)
-                Assert.True(abs (panelBox.X + panelBox.Width - triggerBox.X - triggerBox.Width) < 1.0f)
+                Assert.True(abs (before.Height - after.Height) < 1.0f, "Opening provider page must not expand the top bar")
                 let removeBtn = button panel Texts.providerRemove
                 let! unobscured = removeBtn.EvaluateAsync<bool>("element => { const r = element.getBoundingClientRect(); return element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }")
-                Assert.True(unobscured, "The floating remove control must be above workspace content")
-                do! toggle.FocusAsync()
-                do! page.Keyboard.PressAsync("Enter")
-                do! Assertions.Expect(panel).ToHaveCountAsync(0)
-                do! Assertions.Expect(toggle).ToBeFocusedAsync()
-            do! click toggle
+                Assert.True(unobscured, "The remove control must be unobscured inside the settings page")
+                do! navBtn.FocusAsync()
+                do! Assertions.Expect(navBtn).ToBeFocusedAsync()
+            do! click navBtn
             do! click (button panel Texts.providerRemove)
-            do! Assertions.Expect(panel).ToHaveCountAsync(0)
-            do! Assertions.Expect(header.Locator(".provider-status")).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByText(Texts.providerRemoved)).ToBeVisibleAsync()
         })
     })
 

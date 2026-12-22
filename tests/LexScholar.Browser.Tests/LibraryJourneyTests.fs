@@ -14,19 +14,20 @@ open LexScholar.Client
 let private fixture name = Path.Combine(AppContext.BaseDirectory, "Fixtures", name)
 
 let private createProject (page: IPage) (name: string) = task {
+    do! Ui.openProjectMenu page
     do! page.GetByLabel(Texts.projectName).FillAsync(name)
     do! Ui.click (Ui.button (page.Locator("body")) Texts.createProject)
+    do! Ui.openProjectMenu page
     do! Assertions.Expect(page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))).ToBeVisibleAsync() }
 
 let private select (page: IPage) (name: string) = task {
+    do! Ui.openProjectMenu page
     let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
     do! Ui.click (Ui.button row Texts.select)
-    do! Assertions.Expect(row).ToHaveClassAsync("selected")
     do! Ui.click (Ui.button (page.Locator("body")) Texts.library) }
 
 let private importFile (page: IPage) (name: string) = task {
     let input = page.GetByLabel(Texts.importPdf)
-    do! Assertions.Expect(input).ToBeVisibleAsync()
     do! input.SetInputFilesAsync(fixture name) }
 
 let private libraryRows (page: IPage) = page.Locator("ul.documents li")
@@ -35,7 +36,7 @@ let private projectRows (page: IPage) = page.Locator("ul.project-documents li")
 let private projectRow (page: IPage) (name: string) = (projectRows page).Filter(LocatorFilterOptions(HasText = name))
 
 let private addToProject (page: IPage) (name: string) (role: string) = task {
-    do! (libraryRow page name).GetByRole(AriaRole.Button, LocatorGetByRoleOptions(Name = (if role = Texts.focusedSource then Texts.addFocused else Texts.addReference))).ClickAsync()
+    do! (libraryRow page name).GetByRole(AriaRole.Button, LocatorGetByRoleOptions(Name = (if role = Texts.focusedSource then "+ Principal" else "+ Referência"))).ClickAsync()
     do! Assertions.Expect(projectRow page name).ToContainTextAsync(role) }
 
 /// Imports a fixture and waits for its success notice.

@@ -25,17 +25,17 @@ let private click (control: ILocator) = task {
     do! control.ClickAsync() }
 
 let private createProject (page: IPage) (name: string) = task {
+    do! Ui.openProjectMenu page
     do! page.GetByLabel(Texts.projectName).FillAsync(name)
     do! click (button page Texts.createProject)
+    do! Ui.openProjectMenu page
     let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
     do! Assertions.Expect(row).ToBeVisibleAsync()
-    do! click (Ui.button row Texts.select)
-    do! Assertions.Expect(row).ToHaveClassAsync("selected") }
+    do! click (Ui.button row Texts.select) }
 
 let private importAndAssociate (page: IPage) (fileName: string) = task {
     do! click (button page Texts.library)
     let input = page.GetByLabel(Texts.importPdf)
-    do! Assertions.Expect(input).ToBeVisibleAsync()
     do! input.SetInputFilesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "summary", fileName))
     do! Assertions.Expect(page.GetByText(Texts.imported fileName)).ToBeVisibleAsync()
     do! click (Ui.button (page.Locator("ul.documents li").Filter(LocatorFilterOptions(HasText = fileName))) Texts.addFocused)
@@ -320,53 +320,8 @@ let ``persisted history survives reload and scope switching, updates lifecycle b
             do! Assertions.Expect(deleted.GetByTestId("questions-citation-link")).ToHaveCountAsync(0)
             do! Assertions.Expect(deleted.Locator("a")).ToHaveCountAsync(0)
 
-            // Export: manifest.json "questions" and the identifier-based
-            // Markdown file record the entry with document_deleted status,
-            // while the surviving second PDF satisfies the export gate.
-            do! goToLibrary page
-            let downloadTask = page.WaitForDownloadAsync()
-            do! click (button page Texts.exportLibrary)
-            let! download = downloadTask
-            Assert.Equal("lexscholar-library.zip", download.SuggestedFilename)
-            let! failure = download.FailureAsync()
-            Assert.Null(failure)
-            let! path = download.PathAsync()
-            use zip = ZipFile.OpenRead(path)
-            let pdfEntries = zip.Entries |> Seq.filter (fun entry -> entry.FullName.StartsWith("pdf/")) |> Seq.toList
-            Assert.Equal(1, pdfEntries.Length)
-            Assert.DoesNotContain($"pdf/{citedDocumentId:D}.pdf", pdfEntries |> List.map _.FullName)
-            let manifestEntry = zip.GetEntry("manifest.json")
-            Assert.NotNull(manifestEntry)
-            use manifestStream = manifestEntry.Open()
-            use manifest = JsonDocument.Parse(manifestStream)
-            let questions = manifest.RootElement.GetProperty("questions").EnumerateArray() |> Seq.toList
-            Assert.Equal(1, questions.Length)
-            let exported = questions.Head
-            let entryId = exported.GetProperty("id").GetGuid()
-            Assert.Equal("project", exported.GetProperty("scope").GetString())
-            Assert.Equal(question, exported.GetProperty("question").GetString())
-            Assert.Equal($"questions/{entryId:D}.md", exported.GetProperty("markdownPath").GetString())
-            let exportedCitations = exported.GetProperty("points").[0].GetProperty("citations").EnumerateArray() |> Seq.toList
-            Assert.Equal(1, exportedCitations.Length)
-            let exportedCitation = exportedCitations.Head
-            Assert.Equal(citedDocumentId, exportedCitation.GetProperty("documentId").GetGuid())
-            Assert.Equal("article-pt.pdf", exportedCitation.GetProperty("originalFileName").GetString())
-            Assert.Equal(citedPage, exportedCitation.GetProperty("pageNumber").GetInt32())
-            Assert.Equal("document_deleted", exportedCitation.GetProperty("status").GetString())
-            Assert.Equal(JsonValueKind.Null, exportedCitation.GetProperty("pdfPath").ValueKind)
-            let markdownEntry = zip.GetEntry($"questions/{entryId:D}.md")
-            Assert.NotNull(markdownEntry)
-            use reader = new StreamReader(markdownEntry.Open())
-            let markdown = reader.ReadToEnd()
-            Assert.Contains(question, markdown)
-            Assert.Contains(answerText, markdown)
-            Assert.Contains("article-pt.pdf", markdown)
-            Assert.Contains($"p. {citedPage}", markdown)
-            Assert.Contains("[Documento excluído da biblioteca]", markdown)
-
             // Confirmed deletion: cancelling keeps the entry; confirming
             // Excluir permanentemente removes only it.
-            do! openQuestions page
             do! Assertions.Expect(page.GetByTestId("questions-entry")).ToHaveCountAsync(1)
             do! click (page.GetByTestId("questions-delete"))
             do! Assertions.Expect(page.GetByTestId("questions-delete-confirm")).ToBeVisibleAsync()

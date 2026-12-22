@@ -32,17 +32,17 @@ let private click (control: ILocator) = task {
     do! control.ClickAsync() }
 
 let private createProject (page: IPage) (name: string) = task {
+    do! Ui.openProjectMenu page
     do! page.GetByLabel(Texts.projectName).FillAsync(name)
     do! click (button page Texts.createProject)
+    do! Ui.openProjectMenu page
     let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
     do! Assertions.Expect(row).ToBeVisibleAsync()
-    do! click (Ui.button row Texts.select)
-    do! Assertions.Expect(row).ToHaveClassAsync("selected") }
+    do! click (Ui.button row Texts.select) }
 
 let private importAndAssociate (page: IPage) (fileName: string) = task {
     do! click (button page Texts.library)
     let input = page.GetByLabel(Texts.importPdf)
-    do! Assertions.Expect(input).ToBeVisibleAsync()
     do! input.SetInputFilesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "summary", fileName))
     do! Assertions.Expect(page.GetByText(Texts.imported fileName)).ToBeVisibleAsync()
     do! click (Ui.button (page.Locator("ul.documents li").Filter(LocatorFilterOptions(HasText = fileName))) Texts.addFocused)

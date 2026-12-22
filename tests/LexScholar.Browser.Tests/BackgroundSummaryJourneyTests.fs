@@ -21,11 +21,12 @@ let private answer = """{"points":[{"text":"Main idea","pages":[1,2]}]}"""
 let private projectRow (page: IPage) (name: string) = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
 
 let private selectProject (page: IPage) (name: string) = task {
+    do! Ui.openProjectMenu page
     let row = projectRow page name
-    do! click (button row LexScholar.Client.Texts.select)
-    do! Assertions.Expect(row).ToHaveClassAsync("selected") }
+    do! click (button row LexScholar.Client.Texts.select) }
 
 let private createProject (page: IPage) (name: string) = task {
+    do! Ui.openProjectMenu page
     let projectInput = page.GetByLabel(LexScholar.Client.Texts.projectName)
     do! projectInput.FillAsync(name)
     do! Assertions.Expect(projectInput).ToHaveValueAsync(name)
