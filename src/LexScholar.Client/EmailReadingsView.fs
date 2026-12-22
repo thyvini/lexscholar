@@ -585,9 +585,7 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
                   "Etc/GMT-12", "GMT+12:00"
                   "Etc/GMT-13", "GMT+13:00"
                   "Etc/GMT-14", "GMT+14:00" ]
-            let currentTz =
-                if String.IsNullOrWhiteSpace model.ScheduleDraft.TimezoneId then "Etc/GMT+3"
-                else model.ScheduleDraft.TimezoneId
+            let currentTz = model.ScheduleDraft.TimezoneId
             let options =
                 if not (String.IsNullOrWhiteSpace currentTz)
                    && not (gmtOptions |> List.exists (fun (id, _) -> id = currentTz)) then

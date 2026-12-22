@@ -1268,7 +1268,6 @@ type Msg =
     | SaveSharedEmailRecipient
     | ToggleNavCollapsed
     | ToggleProjectMenu
-    | CloseProjectMenu
     | ProjectsMsg of Message
     | LibraryMsg of Library.Message
     | SummaryMsg of Summary.Message
@@ -1616,8 +1615,6 @@ module private Ui =
             { state with NavCollapsed = not state.NavCollapsed }, Cmd.none
         | ToggleProjectMenu ->
             { state with ProjectMenuOpen = not state.ProjectMenuOpen }, Cmd.none
-        | CloseProjectMenu ->
-            { state with ProjectMenuOpen = false }, Cmd.none
         | EmailReadingsMsg message ->
             let emailReadings, effect = EmailReadings.update message state.EmailReadings
             { state with EmailReadings = emailReadings }, emailReadingsCommand http navigation effect
