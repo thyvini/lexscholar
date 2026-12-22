@@ -70,6 +70,9 @@ let private grantConsent (page: IPage) (harness: TestHarness) = task {
     } :> Task)))
     return () }
 
+let private sharedGoogleToken _ _ =
+    Reply(200, """{"access_token":"fake-access-token","refresh_token":"fake-refresh-token","expires_in":3600,"scope":"https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/gmail.send"}""")
+
 let private connectGmailSendOnly (page: IPage) (clientSecret: string) = task {
     do! click (page.GetByTestId("google-account-open"))
     let view = page.GetByTestId("google-account-view")
@@ -97,7 +100,7 @@ let ``US1 connect send-only, cloud confirmation and accepted delivery in history
     Ui.withBrowser browserName (fun browser -> task {
         use chat = new FakeChatService(ChatScript.Reply "Leitura substantiva gerada para o envio por e-mail.")
         use email = new FakeEmailService()
-        use google = new FakeGoogleDocsService()
+        use google = new FakeGoogleDocsService(onToken = sharedGoogleToken)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email, googleHandler = google)
         do! Ui.withPage browser harness (fun page -> task {
             do! createProject page "Projeto leituras"
@@ -163,7 +166,7 @@ let ``US1 uncertain send shows check-inbox disclosure with exactly one submissio
     Ui.withBrowser browserName (fun browser -> task {
         use chat = new FakeChatService(ChatScript.Reply "Leitura substantiva do envio incerto.")
         use email = new FakeEmailService(onSend = fun _ _ -> EmailStatus 500)
-        use google = new FakeGoogleDocsService()
+        use google = new FakeGoogleDocsService(onToken = sharedGoogleToken)
         use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email, googleHandler = google)
         do! Ui.withPage browser harness (fun page -> task {
             do! createProject page "Projeto incerto"
@@ -237,7 +240,7 @@ let private enableDailyScheduleWithCloudConsent (page: IPage) = task {
 /// `EmailSchedulerAccess` handshake — never a timer race or a sleep.
 let private startScheduledHarness (chat: FakeChatService) (email: FakeEmailService) =
     let clock = LexScholar.Server.EmailReadingScheduler.EmailClock(DateTimeOffset(2026, 12, 15, 6, 0, 0, TimeSpan.Zero))
-    let google = new FakeGoogleDocsService()
+    let google = new FakeGoogleDocsService(onToken = sharedGoogleToken)
     let harness =
         TestHarness.Start(
             serveClient = true,

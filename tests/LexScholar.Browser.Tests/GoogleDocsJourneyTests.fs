@@ -250,6 +250,7 @@ let ``US2 confirmed unlink, live held-read disconnect with unconfirmed revocatio
             do! click (button panel Texts.googleDocsSaveClient)
             do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsClientSaved)
             do! click (panel.Locator("button.google-docs-connect"))
+            do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
             do! click (page.GetByTestId("google-account-open"))
             do! Assertions.Expect(panel.Locator(".google-status-card").First).ToContainTextAsync("Conectado")
 
