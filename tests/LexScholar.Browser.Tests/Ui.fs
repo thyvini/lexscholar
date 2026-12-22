@@ -277,6 +277,7 @@ let openProjectMenu (page: IPage) = task {
 let configureCloudProvider (page: IPage) = task {
     let selectedDoc = page.Locator("ul.project-documents li button.item-open[aria-current='true']")
     let! hadDoc = selectedDoc.CountAsync()
+    let! docName = if hadDoc > 0 then selectedDoc.First.InnerTextAsync() else Task.FromResult("")
     do! click (page.GetByTestId("provider-settings-open"))
     let panel = page.GetByTestId("provider-settings-view")
     do! Assertions.Expect(panel).ToBeVisibleAsync()
@@ -284,7 +285,8 @@ let configureCloudProvider (page: IPage) = task {
     do! panel.GetByLabel(Texts.providerApiKeyLabel).FillAsync("test-api-key")
     do! click (button panel Texts.providerSave)
     do! Assertions.Expect(page.GetByText(Texts.providerSaved "Google Gemini")).ToBeVisibleAsync()
-    if hadDoc > 0 then do! click selectedDoc.First
+    if hadDoc > 0 then
+        do! click (page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = docName.Trim())).Locator("button.item-open"))
 }
 
 /// Configures local Ollama (no API key) via the dedicated "Serviço de resumo" page,
@@ -292,11 +294,13 @@ let configureCloudProvider (page: IPage) = task {
 let configureLocalOllama (page: IPage) = task {
     let selectedDoc = page.Locator("ul.project-documents li button.item-open[aria-current='true']")
     let! hadDoc = selectedDoc.CountAsync()
+    let! docName = if hadDoc > 0 then selectedDoc.First.InnerTextAsync() else Task.FromResult("")
     do! click (page.GetByTestId("provider-settings-open"))
     let panel = page.GetByTestId("provider-settings-view")
     do! Assertions.Expect(panel).ToBeVisibleAsync()
     let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "ollama" |])
     do! click (button panel Texts.providerSave)
     do! Assertions.Expect(page.GetByText(Texts.providerSaved "Ollama (local)")).ToBeVisibleAsync()
-    if hadDoc > 0 then do! click selectedDoc.First
+    if hadDoc > 0 then
+        do! click (page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = docName.Trim())).Locator("button.item-open"))
 }

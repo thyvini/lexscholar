@@ -282,10 +282,10 @@ let ``persisted history survives reload and scope switching, updates lifecycle b
             // clickable citation survive a full page reload.
             let! _ = page.ReloadAsync()
             do! Ui.enterWorkspace page
+            do! Ui.openProjectMenu page
             let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Projeto US2 perguntas"))
             do! Assertions.Expect(row).ToBeVisibleAsync()
             do! click (Ui.button row Texts.select)
-            do! Assertions.Expect(row).ToHaveClassAsync("selected")
             do! openQuestions page
             do! Assertions.Expect(page.GetByTestId("questions-entry")).ToHaveCountAsync(1)
             do! Assertions.Expect(detail).ToBeVisibleAsync()

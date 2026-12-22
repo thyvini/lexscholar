@@ -96,7 +96,8 @@ let ``US1 connect send-only, cloud confirmation and accepted delivery in history
     Ui.withBrowser browserName (fun browser -> task {
         use chat = new FakeChatService(ChatScript.Reply "Leitura substantiva gerada para o envio por e-mail.")
         use email = new FakeEmailService()
-        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email)
+        use google = new FakeGoogleDocsService()
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email, googleHandler = google)
         do! Ui.withPage browser harness (fun page -> task {
             do! createProject page "Projeto leituras"
             do! importAndAssociate page "article-pt.pdf"
@@ -161,7 +162,8 @@ let ``US1 uncertain send shows check-inbox disclosure with exactly one submissio
     Ui.withBrowser browserName (fun browser -> task {
         use chat = new FakeChatService(ChatScript.Reply "Leitura substantiva do envio incerto.")
         use email = new FakeEmailService(onSend = fun _ _ -> EmailStatus 500)
-        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email)
+        use google = new FakeGoogleDocsService()
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email, googleHandler = google)
         do! Ui.withPage browser harness (fun page -> task {
             do! createProject page "Projeto incerto"
             do! importAndAssociate page "article-pt.pdf"
@@ -234,11 +236,13 @@ let private enableDailyScheduleWithCloudConsent (page: IPage) = task {
 /// `EmailSchedulerAccess` handshake — never a timer race or a sleep.
 let private startScheduledHarness (chat: FakeChatService) (email: FakeEmailService) =
     let clock = LexScholar.Server.EmailReadingScheduler.EmailClock(DateTimeOffset(2026, 12, 15, 6, 0, 0, TimeSpan.Zero))
+    let google = new FakeGoogleDocsService()
     let harness =
         TestHarness.Start(
             serveClient = true,
             summaryHandler = chat,
             emailHandler = email,
+            googleHandler = google,
             emailClock = clock,
             emailSchedulerOptions = LexScholar.Server.EmailReadingScheduler.EmailReadingSchedulerOptions(TimeSpan.FromDays(365.0)))
     clock, harness

@@ -92,7 +92,9 @@ let ``workspace groups sources and opens the library in the main column`` (brows
             do! Assertions.Expect(focused).Not.ToContainTextAsync("distinct.pdf")
             do! Assertions.Expect(reference).ToContainTextAsync("distinct.pdf")
             do! Assertions.Expect(reference).Not.ToContainTextAsync("valid.pdf")
+            do! Ui.openProjectMenu page
             do! Assertions.Expect(page.Locator(".project-count")).ToHaveTextAsync("2")
+            do! Ui.click (page.GetByTestId("project-switcher-toggle"))
             do! Assertions.Expect(page.Locator(".document-column")).ToContainTextAsync(Texts.documentCount 2)
             do! Assertions.Expect(page.Locator(".library-count")).ToHaveTextAsync("2")
             do! Ui.click (Ui.button (projectRow page "valid.pdf") Texts.openDocument)
@@ -105,6 +107,7 @@ let ``workspace groups sources and opens the library in the main column`` (brows
             do! Assertions.Expect(page.Locator(".breadcrumb")).ToHaveTextAsync($"{Texts.breadcrumbSeparator}{Texts.library}")
             do! Assertions.Expect(page.Locator(".project-documents li.selected")).ToHaveCountAsync(0)
             // Inactive counts are intentionally deferred; only Alpha has a count.
+            do! Ui.openProjectMenu page
             do! Assertions.Expect(page.Locator(".project-count")).ToHaveCountAsync(1)
         })
     })

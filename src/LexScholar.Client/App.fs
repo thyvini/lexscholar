@@ -3559,7 +3559,8 @@ module private Ui =
                             | false -> empty ()
                         button { attr.``type`` "button"; on.click (fun _ -> dispatch' ShowLibrary); text Texts.addDocuments }
                         projectManuscriptSidebar state.GoogleDocs state.ShowLibrary (GoogleDocsMsg >> dispatch')
-                        projectDocuments state.Library state.ShowLibrary state.Statuses.Entries (LibraryMsg >> dispatch')
+                        let documentHidden = state.ShowLibrary || state.ShowRetrieval || state.ShowNotebook || state.ShowQuestions || state.ShowEmailReadings || state.ShowGoogleAccount || state.ShowProviderSettings || state.GoogleDocs.Project.ViewerOpen
+                        projectDocuments state.Library documentHidden state.Statuses.Entries (LibraryMsg >> dispatch')
                     }
                     main {
                         "data-testid" => "main"

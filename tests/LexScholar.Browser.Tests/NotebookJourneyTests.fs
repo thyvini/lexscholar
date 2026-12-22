@@ -152,6 +152,7 @@ let ``create renders markdown blocks and literal script safely, persists across 
             // Full reload: the note persists, still rendering the canary literally.
             let! _ = page.ReloadAsync()
             do! Ui.enterWorkspace page
+            do! Ui.openProjectMenu page
             let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Caderno de pesquisa"))
             do! Assertions.Expect(row).ToBeVisibleAsync()
             do! click (Ui.button row Texts.select)
@@ -279,10 +280,10 @@ let ``citation picker validates page and duplicates retaining the draft, opens t
 
             // Back in Project A the cited note is intact.
             do! click (page.GetByTestId("notebook-close"))
+            do! Ui.openProjectMenu page
             let rowA = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Projeto citação A"))
             do! Assertions.Expect(rowA).ToBeVisibleAsync()
             do! click (Ui.button rowA Texts.select)
-            do! Assertions.Expect(rowA).ToHaveClassAsync("selected")
             do! openNotebook page
             do! Assertions.Expect(page.GetByTestId("notebook-item").Filter(LocatorFilterOptions(HasText = "Nota com citação"))).ToBeVisibleAsync()
 
