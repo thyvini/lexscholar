@@ -159,7 +159,7 @@ small { color: #596778; }
 .summary-request h3, .summary h3 { margin: 0; font-size: 1.1rem; }
 .summary-request p { margin: .5rem 0 1.5rem; color: var(--text-muted); line-height: 1.6; }
 .summary-request-actions { display: flex; justify-content: flex-end; }
-.summary-primary { background: var(--accent); color: var(--surface); border-color: var(--accent); padding: .75rem 1.2rem; font-weight: 600; }
+.summary-primary { background: var(--accent); color: var(--surface); border-color: var(--accent); padding: .5rem 1rem; min-height: 36px; font-weight: 600; font-size: .9rem; }
 .summary-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--surface); }
 .summary-label { background: var(--generated-background); color: var(--generated-text); border-radius: .5rem; padding: .75rem; font-size: .85rem; line-height: 1.5; }
 .summary-context { color: var(--text-muted); font-size: .8rem; line-height: 1.6; }
@@ -399,12 +399,19 @@ small { color: #596778; }
 .questions-delete-confirm-action { background: var(--danger); border-color: var(--danger); color: var(--surface); font-weight: 600; }
 
 /* Email readings (F009): Gmail setup, send confirmation/outcomes, schedule, delivery history. */
-.email-readings-view { display: grid; gap: 1.25rem; padding: 1.5rem 0 3rem; max-width: 60rem; }
+.email-readings-view { display: grid; gap: 1.25rem; padding: .25rem 0 3rem; max-width: 50rem; }
 .email-readings-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.email-readings-header h2 { margin: 0; margin-right: auto; }
-.email-readings-view h3 { margin: 0 0 .6rem; font-size: 1.05rem; }
+.email-readings-header h2 { font: 600 1.6rem/1.25 var(--font-summary); margin: 0; margin-right: auto; }
+.email-readings-view h3 { margin: 0 0 .35rem; font-size: 1.05rem; }
 .email-readings-view h4 { margin: 0 0 .5rem; font-size: .95rem; }
 .email-readings-setup, .email-readings-send, .email-readings-schedule, .email-readings-deliveries { display: grid; gap: .75rem; }
+.email-readings-schedule-form { display: grid; gap: .85rem; }
+.email-readings-checkbox-row { display: inline-flex; align-items: center; gap: .55rem; }
+.email-readings-checkbox-row input[type="checkbox"] { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.email-readings-checkbox-row label { margin: 0; font-weight: 600; cursor: pointer; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 1.5rem; background: rgb(18 42 48 / .42); backdrop-filter: blur(2px); }
+.modal-dialog { width: min(32rem, calc(100vw - 2rem)); max-height: calc(100vh - 3rem); overflow-y: auto; box-sizing: border-box; padding: 1.5rem; background: var(--surface); border: 1px solid var(--border); border-radius: .85rem; box-shadow: 0 22px 54px rgb(18 42 48 / .24); }
+.modal-actions { justify-content: flex-end; margin-top: .5rem; }
 .email-readings-disclosure { background: var(--info-tint); border-radius: .4rem; padding: .75rem 1rem; font-size: .85rem; line-height: 1.45; }
 .email-readings-disclosure ul { margin: 0; padding-left: 1.1rem; }
 .email-readings-disclosure li + li { margin-top: .25rem; }

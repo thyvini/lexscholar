@@ -421,10 +421,11 @@ let private sendSection (model: EmailReadings.Model) (dispatch: EmailReadings.Me
         && model.Send = EmailReadings.SendState.Idle
         && not (EmailReadings.isBusy model)
     section {
-        attr.``class`` "email-readings-send"
+        attr.``class`` "email-readings-send settings-card"
         "data-testid" => "email-readings-send"
-        "aria-label" => Texts.emailReadingTitle
-        h3 { text Texts.emailReadingTitle }
+        "aria-label" => "Envio rápido"
+        h3 { text "Envio rápido" }
+        p { attr.``class`` "email-readings-hint"; text "Gere uma leitura focada no seu projeto atual e envie em PDF para o e-mail configurado." }
         div {
             attr.``class`` "email-readings-actions"
             button {
@@ -477,7 +478,7 @@ let private nextFireText (schedule: EmailReadings.ScheduleState) : string option
 
 let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit) : Node =
     section {
-        attr.``class`` "email-readings-schedule"
+        attr.``class`` "email-readings-schedule settings-card"
         "data-testid" => "email-readings-schedule"
         "aria-label" => Texts.emailReadingScheduleTitle
         h3 { text Texts.emailReadingScheduleTitle }
@@ -541,11 +542,7 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
             "onsubmit:preventDefault" => true
             let scheduleBusy = model.SavingSchedule || model.LoadingSchedule
             div {
-                attr.``class`` "email-readings-field"
-                label {
-                    "for" => "email-schedule-enabled"
-                    text Texts.emailReadingScheduleEnableLabel
-                }
+                attr.``class`` "email-readings-checkbox-row"
                 input {
                     attr.id "email-schedule-enabled"
                     attr.``type`` "checkbox"
@@ -553,6 +550,10 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
                     attr.``checked`` model.ScheduleDraft.Enabled
                     attr.disabled scheduleBusy
                     on.change (fun event -> dispatch (EmailReadings.Message.EditScheduleEnabled (event.Value :?> bool)))
+                }
+                label {
+                    "for" => "email-schedule-enabled"
+                    text Texts.emailReadingScheduleEnableLabel
                 }
             }
             field "email-schedule-time" Texts.emailReadingScheduleTimeLabel "email-schedule-time" "text" Texts.emailReadingScheduleTimePlaceholder model.ScheduleDraft.TimeOfDay scheduleBusy (fun value -> dispatch (EmailReadings.Message.EditScheduleTimeOfDay value))
@@ -605,6 +606,7 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
                     forEach options (fun (id, labelText) ->
                         option {
                             attr.value id
+                            attr.selected (id = currentTz)
                             text labelText
                         })
                 }
@@ -653,29 +655,33 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
             | None -> empty ()
             | Some preview ->
                 div {
-                    attr.``class`` "email-readings-confirmation"
-                    "data-testid" => "email-recurring-confirmation"
-                    "role" => "alertdialog"
-                    "aria-label" => Texts.emailReadingScheduleRecurringTitle
-                    h3 { text Texts.emailReadingScheduleRecurringTitle }
-                    p { text (Texts.emailReadingScheduleRecurringBody preview.ProviderLabel preview.ServiceHost preview.Model) }
+                    attr.``class`` "modal-backdrop"
                     div {
-                        attr.``class`` "email-readings-actions"
-                        button {
-                            attr.``type`` "button"
-                            attr.``class`` "email-recurring-confirm summary-primary"
-                            "data-testid" => "email-recurring-confirm"
-                            attr.disabled model.SavingSchedule
-                            on.click (fun _ -> dispatch EmailReadings.Message.ConfirmRecurringAi)
-                            text Texts.emailReadingScheduleRecurringConfirmAction
-                        }
-                        button {
-                            attr.``type`` "button"
-                            attr.``class`` "email-recurring-cancel"
-                            "data-testid" => "email-recurring-cancel"
-                            attr.disabled model.SavingSchedule
-                            on.click (fun _ -> dispatch EmailReadings.Message.CancelRecurringConfirmation)
-                            text Texts.emailReadingScheduleRecurringCancel
+                        attr.``class`` "email-readings-confirmation modal-dialog"
+                        "data-testid" => "email-recurring-confirmation"
+                        "role" => "alertdialog"
+                        "aria-modal" => "true"
+                        "aria-label" => Texts.emailReadingScheduleRecurringTitle
+                        h3 { text Texts.emailReadingScheduleRecurringTitle }
+                        p { text (Texts.emailReadingScheduleRecurringBody preview.ProviderLabel preview.ServiceHost preview.Model) }
+                        div {
+                            attr.``class`` "email-readings-actions modal-actions"
+                            button {
+                                attr.``type`` "button"
+                                attr.``class`` "email-recurring-cancel"
+                                "data-testid" => "email-recurring-cancel"
+                                attr.disabled model.SavingSchedule
+                                on.click (fun _ -> dispatch EmailReadings.Message.CancelRecurringConfirmation)
+                                text Texts.emailReadingScheduleRecurringCancel
+                            }
+                            button {
+                                attr.``type`` "button"
+                                attr.``class`` "email-recurring-confirm summary-primary"
+                                "data-testid" => "email-recurring-confirm"
+                                attr.disabled model.SavingSchedule
+                                on.click (fun _ -> dispatch EmailReadings.Message.ConfirmRecurringAi)
+                                text Texts.emailReadingScheduleRecurringConfirmAction
+                            }
                         }
                     }
                 }
@@ -779,7 +785,7 @@ let private deliveryNode (model: EmailReadings.Model) (dispatch: EmailReadings.M
 
 let private deliveriesSection (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit) : Node =
     section {
-        attr.``class`` "email-readings-deliveries"
+        attr.``class`` "email-readings-deliveries settings-card"
         "data-testid" => "email-readings-deliveries"
         "aria-label" => Texts.emailReadingDeliveriesTitle
         h3 { text Texts.emailReadingDeliveriesTitle }
