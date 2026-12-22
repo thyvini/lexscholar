@@ -116,13 +116,13 @@ let ``cloud question preserves the draft through the unconfigured CTA and cancel
             Assert.Empty(chat.Requests)
 
             do! click (page.GetByTestId("questions-open-provider"))
-            let panel = page.Locator(".provider-panel")
+            let panel = page.GetByTestId("provider-settings-view")
             do! Assertions.Expect(panel).ToBeVisibleAsync()
             let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "gemini" |])
             do! panel.GetByLabel(Texts.providerApiKeyLabel).FillAsync("test-api-key")
             do! click (Ui.button panel Texts.providerSave)
-            do! Assertions.Expect(panel).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Google Gemini")
+            do! Assertions.Expect(page.GetByText(Texts.providerSaved "Google Gemini")).ToBeVisibleAsync()
+            do! openQuestions page
             do! Assertions.Expect(page.GetByTestId("questions-provider-not-configured")).ToHaveCountAsync(0)
             do! Assertions.Expect(page.GetByTestId("questions-question")).ToHaveValueAsync(question)
             Assert.Empty(chat.Requests)
@@ -375,12 +375,13 @@ let ``partial coverage from an image-only PDF is disclosed and provider removal 
 
             // Removing the provider while the question is in flight cancels
             // it cleanly at both handshake ends.
-            do! click (page.Locator(".top-bar button.provider-toggle"))
-            let panel = page.Locator(".provider-panel")
+            do! click (page.GetByTestId("provider-settings-open"))
+            let panel = page.GetByTestId("provider-settings-view")
             do! Assertions.Expect(panel).ToBeVisibleAsync()
             do! click (Ui.button panel Texts.providerRemove)
-            do! Assertions.Expect(panel).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByText(Texts.providerRemoved)).ToBeVisibleAsync()
             do! chat.Cancelled
+            do! openQuestions page
 
             // The in-flight question stops without saving a stale entry: the
             // ask control is usable again, the draft is preserved, and only

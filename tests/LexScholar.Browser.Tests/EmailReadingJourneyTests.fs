@@ -70,24 +70,23 @@ let private grantConsent (page: IPage) (harness: TestHarness) = task {
     return () }
 
 let private connectGmailSendOnly (page: IPage) (clientSecret: string) = task {
-    let view = page.GetByTestId("email-readings-view")
+    do! click (page.GetByTestId("google-account-open"))
+    let view = page.GetByTestId("google-account-view")
+    do! view.Locator("details.google-scopes-disclosure > summary").ClickAsync()
     do! Assertions.Expect(view).ToContainTextAsync(Texts.emailReadingScopeSendOnly)
-    do! Assertions.Expect(view).ToContainTextAsync(Texts.emailReadingScopeSeparate)
     do! Assertions.Expect(view).ToContainTextAsync(Texts.emailReadingScopeRevocationCaveat)
-    do! view.GetByLabel(Texts.emailReadingClientIdLabel).FillAsync("email-client-t008.apps.googleusercontent.com")
-    do! view.GetByLabel(Texts.emailReadingClientSecretLabel).FillAsync(clientSecret)
+    do! view.GetByLabel(Texts.googleDocsClientIdLabel).FillAsync("email-client-t008.apps.googleusercontent.com")
+    do! view.GetByLabel(Texts.googleDocsClientSecretLabel).FillAsync(clientSecret)
+    do! click (Ui.button view Texts.googleDocsSaveClient)
+    do! Assertions.Expect(view).ToContainTextAsync(Texts.googleDocsClientSaved)
     do! view.GetByLabel(Texts.emailReadingRecipientLabel).FillAsync("destinatario@exemplo.org")
     do! click (page.GetByTestId("email-client-save"))
-    do! Assertions.Expect(view).ToContainTextAsync(Texts.emailReadingClientSaved)
-    do! Assertions.Expect(view.GetByLabel(Texts.emailReadingClientSecretOptionalLabel)).ToHaveValueAsync("")
     do! Assertions.Expect(view).ToContainTextAsync("d***@exemplo.org")
     let! htmlAfterSave = page.ContentAsync()
     Assert.DoesNotContain(clientSecret, htmlAfterSave)
     Assert.DoesNotContain("destinatario@exemplo.org", htmlAfterSave)
-    do! click (page.GetByTestId("email-connect"))
-    // The callback reloads the app to the workspace: the return notice shows
-    // as a banner there, and reopening Leituras por e-mail shows it in-panel.
-    do! Assertions.Expect(page.GetByTestId("email-readings-notice")).ToContainTextAsync(Texts.emailReadingReturnConnected)
+    do! click (view.Locator("button.google-docs-connect"))
+    do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
     do! openEmailReadings page
     do! Assertions.Expect(page.GetByTestId("email-readings-view")).ToContainTextAsync(Texts.emailReadingConnected) }
 

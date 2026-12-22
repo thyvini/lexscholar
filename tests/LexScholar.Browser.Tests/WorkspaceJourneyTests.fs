@@ -208,24 +208,27 @@ let ``library and long project list remain keyboard accessible across widths`` (
         do! withPage browser harness (fun page -> task {
             do! SummaryJourneyTests.arrange page
             let sidebar = page.Locator(".project-column")
+            do! openProjectMenu page
+            let menu = page.GetByTestId("project-switcher-menu")
             for index in 1..10 do
                 let name = sprintf "Project %02d" index
-                do! page.GetByLabel(Texts.projectName).FillAsync(name)
-                do! click (button sidebar Texts.createProject)
-                let row = sidebar.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
+                do! menu.GetByLabel(Texts.projectName).FillAsync(name)
+                do! click (button menu Texts.createProject)
+                let row = menu.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
                 do! Assertions.Expect(button row Texts.select).ToBeEnabledAsync()
-            let last = sidebar.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Project 10"))
+            let last = menu.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Project 10"))
             let library = button sidebar Texts.library
             for width in [ 1440; 800 ] do
                 do! page.SetViewportSizeAsync(width, 600)
+                do! openProjectMenu page
                 do! (button last Texts.select).ScrollIntoViewIfNeededAsync()
                 do! (button last Texts.select).PressAsync("Enter")
-                do! Assertions.Expect(last).ToHaveAttributeAsync("aria-current", "true")
+                do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync("Project 10")
                 do! library.ScrollIntoViewIfNeededAsync()
                 do! library.FocusAsync()
                 do! Assertions.Expect(library).ToBeFocusedAsync()
                 do! page.Keyboard.PressAsync("Enter")
-                do! Assertions.Expect(page.GetByTestId("main").GetByLabel(Texts.importPdf)).ToBeVisibleAsync()
+                do! Assertions.Expect(page.GetByTestId("main").GetByTestId("library-view")).ToBeVisibleAsync()
         })
     })
 
@@ -236,6 +239,7 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
         do! withPage browser harness (fun page -> task {
             do! Assertions.Expect(page.Locator(".selected")).ToHaveCountAsync(0)
             do! SummaryJourneyTests.arrange page
+            do! openProjectMenu page
             let alpha = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Alpha"))
             do! Assertions.Expect(alpha).ToHaveAttributeAsync("aria-current", "true")
             do! Assertions.Expect(alpha).ToHaveCSSAsync("background-color", "rgb(229, 241, 242)")
@@ -248,7 +252,7 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
             let source = page.Locator("ul.project-documents li").Filter(LocatorFilterOptions(HasText = "article-en.pdf"))
             let openSource = button source Texts.openDocument
             do! Assertions.Expect(openSource).ToHaveAttributeAsync("aria-current", "true")
-            do! Assertions.Expect(source).ToHaveCSSAsync("outline-style", "solid")
+            do! Assertions.Expect(source).ToHaveCSSAsync("border-left-width", "3px")
             do! click (button (page.Locator("body")) Texts.library)
             do! Assertions.Expect(source).Not.ToHaveClassAsync("selected")
             do! Assertions.Expect(source).ToHaveCSSAsync("outline-style", "none")
