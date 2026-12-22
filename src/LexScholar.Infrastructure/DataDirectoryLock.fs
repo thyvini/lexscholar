@@ -55,7 +55,7 @@ module DataDirectoryLock =
                 try
                     let stream = new FileStream(path, options)
                     stream.SafeFileHandle, (stream :> IDisposable)
-                with :? IOException as error when error.HResult = 17 -> // Darwin EEXIST
+                with :? IOException as error when error.HResult = 17 || File.Exists(path) -> // Darwin EEXIST or sharing violation from concurrent creator
                     existing ()
         // LOCK_EX | LOCK_NB is atomic.
         if flock(handle, 2 ||| 4) = 0 then
