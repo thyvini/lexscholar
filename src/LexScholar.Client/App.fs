@@ -2024,11 +2024,16 @@ module private Ui =
                         }
                     }
                 | _ -> empty ()
-            h3 { text Texts.deletionResults }
-            button {
-                attr.``type`` "button"
-                on.click (fun _ -> send Library.Deletion.Load); text Texts.deletionRefresh
-            }
+            cond (not model.Outcomes.IsEmpty || model.Pending.IsSome || model.Busy) <| function
+                | false -> empty ()
+                | true ->
+                    concat {
+                        h3 { text Texts.deletionResults }
+                        button {
+                            attr.``type`` "button"
+                            on.click (fun _ -> send Library.Deletion.Load); text Texts.deletionRefresh
+                        }
+                    }
             forEach model.Outcomes <| fun outcome ->
                 section {
                     "aria-label" => (string outcome.OperationId)
@@ -2063,82 +2068,113 @@ module private Ui =
                 }
         }
 
+    let private pdfIcon () =
+        svg {
+            "width" => "18"
+            "height" => "18"
+            "viewBox" => "0 0 24 24"
+            "fill" => "none"
+            "stroke" => "currentColor"
+            "stroke-width" => "1.75"
+            "stroke-linecap" => "round"
+            "stroke-linejoin" => "round"
+            "aria-hidden" => "true"
+            attr.``class`` "library-pdf-icon"
+            elt "path" { "d" => "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" }
+            elt "polyline" { "points" => "14 2 14 8 20 8" }
+            elt "line" { "x1" => "16"; "y1" => "13"; "x2" => "8"; "y2" => "13" }
+            elt "line" { "x1" => "16"; "y1" => "17"; "x2" => "8"; "y2" => "17" }
+        }
+
     let libraryView (library: Library.Model) dispatch =
         let busy = library.Busy.IsSome
         let associated = library.Associations |> List.map (fun item -> item.Document.Id) |> Set.ofList
-        concat {
-            section {
-                attr.``class`` "card"
-                h2 { text Texts.library }
-                p { text Texts.exportContents }
-                p { text Texts.exportExplanation }
-                button {
-                    attr.``type`` "button"
-                    attr.disabled (library.ExportState = Library.Exporting)
-                    on.click (fun _ -> dispatch Library.Export)
-                    text Texts.exportLibrary
+        section {
+            attr.``class`` "library-view"
+            "data-testid" => "library-view"
+            div {
+                attr.``class`` "library-header"
+                div {
+                    h2 { text Texts.library }
+                    cond library.HasLoadedLibrary <| function
+                        | true ->
+                            p {
+                                attr.``class`` "library-subtitle"
+                                text $"{Texts.documentCount library.Documents.Length} · biblioteca compartilhada"
+                            }
+                        | false -> empty ()
                 }
-                cond library.ExportState <| function
-                    | Library.ExportIdle -> empty ()
-                    | Library.Exporting -> p { "role" => "status"; text Texts.exporting }
-                    | Library.ExportReceived -> p { "role" => "status"; text Texts.exportReceived }
-                    | Library.ExportError failure -> p { "role" => "alert"; text (FailureTexts.export failure) }
-                label { "for" => "library-file"; text Texts.importPdf }
-                comp<InputFile> {
-                    "id" => "library-file"
-                    "accept" => ".pdf,application/pdf"
-                    "disabled" => busy
-                    attr.callback "OnChange" (fun (event: InputFileChangeEventArgs) -> dispatch (Library.Upload event.File))
+                div {
+                    attr.``class`` "library-header-actions"
+                    label {
+                        attr.``class`` "library-import-button"
+                        "for" => "library-file"
+                        text (if library.Busy = Some Library.Uploading then Texts.importing else "+ Importar PDF")
+                    }
+                    comp<InputFile> {
+                        "id" => "library-file"
+                        "class" => "onboarding-file"
+                        "aria-label" => Texts.importPdf
+                        "accept" => ".pdf,application/pdf"
+                        "disabled" => busy
+                        attr.callback "OnChange" (fun (event: InputFileChangeEventArgs) -> dispatch (Library.Upload event.File))
+                    }
                 }
-                cond library.Busy <| function
-                    | Some Library.Uploading -> p { "role" => "status"; text Texts.importing }
-                    | _ -> empty ()
-                cond library.Notice <| function
-                    | Some (Library.Imported document) -> p { "role" => "status"; text (Texts.imported document.FileName) }
-                    | Some (Library.Reused document) ->
-                        p { "role" => "status"; text (Texts.reused document.FileName) }
-                    | None -> empty ()
-                cond library.Error <| function
-                    | Some error -> p { attr.``class`` "error"; "role" => "alert"; text (FailureTexts.library error) }
-                    | None -> empty ()
-                cond (library.HasLoadedLibrary && library.Documents.IsEmpty) <| function
-                    | true -> p { text Texts.emptyLibrary }
-                    | false -> empty ()
-                ul {
-                    attr.``class`` "documents"
-                    forEach library.Documents <| fun document ->
-                        li {
-                            label {
+            }
+            cond library.Notice <| function
+                | Some (Library.Imported document) -> p { "role" => "status"; attr.``class`` "library-notice"; text (Texts.imported document.FileName) }
+                | Some (Library.Reused document) ->
+                    p { "role" => "status"; attr.``class`` "library-notice"; text (Texts.reused document.FileName) }
+                | None -> empty ()
+            cond library.Error <| function
+                | Some error -> p { attr.``class`` "error"; "role" => "alert"; text (FailureTexts.library error) }
+                | None -> empty ()
+            cond (library.HasLoadedLibrary && library.Documents.IsEmpty) <| function
+                | true ->
+                    div {
+                        attr.``class`` "settings-card library-empty"
+                        p { text Texts.emptyLibrary }
+                    }
+                | false ->
+                    ul {
+                        attr.``class`` "documents library-list"
+                        forEach library.Documents <| fun document ->
+                            li {
+                                attr.``class`` "library-row"
                                 input {
                                     attr.``type`` "checkbox"
+                                    attr.``class`` "library-checkbox"
+                                    "aria-label" => $"{Texts.deletionSelection}: {document.FileName}"
                                     attr.``checked`` (library.Deletion.Selected.Contains document.Id)
                                     attr.disabled (not library.Deletion.Restored || library.Deletion.Busy || library.Deletion.Preview.IsSome || library.Deletion.Pending.IsSome)
                                     on.change (fun _ -> dispatch (Library.DeletionMsg (Library.Deletion.Select document.Id)))
                                 }
-                                text $"{Texts.deletionSelection}: {document.FileName}"
+                                pdfIcon ()
+                                div {
+                                    attr.``class`` "library-doc-meta"
+                                    span { attr.``class`` "library-doc-name"; text document.FileName }
+                                    small { attr.``class`` "library-doc-pages"; text $"{document.PageCount} p." }
+                                }
+                                cond library.Project <| function
+                                    | None -> empty ()
+                                    | Some _ ->
+                                        cond (associated.Contains document.Id) <| function
+                                            | true -> span { attr.``class`` "library-chip"; text Texts.inThisProject }
+                                            | false ->
+                                                span {
+                                                    attr.``class`` "actions"
+                                                    forEach [ FocusedSource; ReferenceSource ] <| fun role ->
+                                                        button {
+                                                            attr.``type`` "button"
+                                                            attr.``class`` "library-add-btn"
+                                                            attr.disabled busy
+                                                            on.click (fun _ -> dispatch (Library.Associate (document.Id, role)))
+                                                            text (if role = FocusedSource then "+ Principal" else "+ Referência")
+                                                        }
+                                                }
                             }
-                            span { text document.FileName; text Texts.space; small { text (Texts.parenthesizedPageCount document.PageCount) } }
-                            // Bolero's cond needs a union or bool, so the checks are nested.
-                            cond library.Project <| function
-                                | None -> empty ()
-                                | Some _ ->
-                                    cond (associated.Contains document.Id) <| function
-                                        | true -> small { text Texts.inThisProject }
-                                        | false ->
-                                            span {
-                                                attr.``class`` "actions"
-                                                forEach [ FocusedSource; ReferenceSource ] <| fun role ->
-                                                    button {
-                                                        attr.``type`` "button"
-                                                        attr.disabled busy
-                                                        on.click (fun _ -> dispatch (Library.Associate (document.Id, role)))
-                                                        text (if role = FocusedSource then Texts.addFocused else Texts.addReference)
-                                                    }
-                                            }
-                        }
-                }
-                deletionView library.Deletion dispatch
-            }
+                    }
+            deletionView library.Deletion dispatch
         }
 
     let projectDocuments (library: Library.Model) showLibrary (statuses: SummaryStatus.StatusEntry list) dispatch =
