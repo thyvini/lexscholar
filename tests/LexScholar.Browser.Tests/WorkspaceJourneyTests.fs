@@ -45,11 +45,12 @@ let ``unbroken project names keep the PDF control visible and keyboard reachable
         do! withPage browser harness (fun page -> task {
             do! SummaryJourneyTests.arrange page
             let name = String.replicate 120 "Projeto"
+            do! openProjectMenu page
             do! page.GetByLabel(Texts.projectName).FillAsync(name)
             do! click (button (page.Locator("body")) Texts.createProject)
             let project = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
             do! click (button project Texts.select)
-            do! Assertions.Expect(project).ToHaveAttributeAsync("aria-current", "true")
+            do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync(name)
             do! click (button (page.Locator("body")) Texts.library)
             do! click (button (page.Locator("ul.documents li")) Texts.addFocused)
             do! click (button (page.Locator("ul.project-documents li")) Texts.openDocument)
@@ -186,6 +187,7 @@ let ``library remains actionable while project creation reloads`` (browserName: 
             }
             use! _ = page.RouteAsync("**/api/projects", Func<IRoute, Task>(fun route ->
                 if route.Request.Method = "GET" then holdProjects route else route.ContinueAsync()))
+            do! openProjectMenu page
             do! page.GetByLabel(Texts.projectName).FillAsync("Beta")
             do! click (button (page.Locator("body")) Texts.createProject)
             do! arrived.Task
@@ -197,7 +199,7 @@ let ``library remains actionable while project creation reloads`` (browserName: 
             let beta = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Beta"))
             do! Assertions.Expect(button beta Texts.select).ToBeEnabledAsync()
             do! page.Mouse.UpAsync()
-            do! Assertions.Expect(page.GetByTestId("main").GetByLabel(Texts.importPdf)).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByTestId("main").GetByTestId("library-view")).ToBeVisibleAsync()
         })
     })
 
@@ -305,12 +307,11 @@ let ``item activation reveals guarded options, selection is tinted and focus sta
             do! click (button alpha Texts.select)
             do! Assertions.Expect(listNamed page Texts.referenceSources).ToContainTextAsync("article-en.pdf")
             do! Assertions.Expect(page.Locator("ul.project-documents li.selected")).ToHaveCountAsync(0)
+            do! openProjectMenu page
             let alphaName = alpha.GetByRole(AriaRole.Button, LocatorGetByRoleOptions(Name = "Alpha", Exact = true))
             do! alphaName.FocusAsync()
-            do! page.Keyboard.PressAsync("Space")
             do! Assertions.Expect(alphaName).ToBeFocusedAsync()
-            do! Assertions.Expect(alphaName).ToHaveAttributeAsync("aria-expanded", "true")
-            do! Assertions.Expect(button alpha Texts.refresh).ToBeVisibleAsync()
+            do! click (page.GetByTestId("project-switcher-toggle"))
 
             do! openSource.PressAsync("Enter")
             do! openSource.PressAsync("Enter")

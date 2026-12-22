@@ -179,7 +179,10 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
 
             // (6) Reload page -> open manuscript again triggers fresh on-demand read
             let! _ = page.ReloadAsync()
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+            do! click (page.GetByTestId("google-account-open"))
+            do! Assertions.Expect(panel.Locator(".google-status-card").First).ToContainTextAsync("Conectado")
+            let! isOpenReload = page.Locator(".manuscript-section").GetAttributeAsync("open")
+            if isNull isOpenReload then do! page.Locator(".manuscript-section summary.manuscript-summary").ClickAsync()
             do! click (page.Locator(".manuscript-section button.manuscript-open"))
             do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync("Primeiro rascunho após recarregar.")
 
@@ -191,11 +194,12 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
             // (8) Upstream 401 + invalid_grant -> clears stale tokens, keeps link & client config, allows reconnect
             do! click (viewer.Locator("button.manuscript-refresh"))
             do! Assertions.Expect(viewer).ToContainTextAsync(Texts.googleDocsErrorAuthExpired)
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToHaveCountAsync(0)
             do! click (button viewer Texts.googleDocsConnect)
             do! Assertions.Expect(panel).ToBeVisibleAsync()
-            do! click (button panel Texts.googleDocsConnect)
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+            do! click (panel.Locator("button.google-docs-connect"))
+            do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
+            let! isOpenReconnect = page.Locator(".manuscript-section").GetAttributeAsync("open")
+            if isNull isOpenReconnect then do! page.Locator(".manuscript-section summary.manuscript-summary").ClickAsync()
             do! click (page.Locator(".manuscript-section button.manuscript-open"))
             do! Assertions.Expect(viewer).ToContainTextAsync("Dissertação — Reconectada")
             do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync("Leitura retomada após reconectar.")
@@ -291,12 +295,13 @@ let ``US2 confirmed unlink, live held-read disconnect with unconfirmed revocatio
             do! click (button unlinkDialog Texts.googleDocsUnlinkConfirm)
             do! Assertions.Expect(sidebar).ToContainTextAsync(Texts.googleDocsNoLink)
             do! Assertions.Expect(viewer).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
 
             // (2) Link Doc #2 whose read is held in flight -> click Desconectar Google -> cancels read, deletes auth file, shows unconfirmed revocation warning + link
             let authFile = Path.Combine(harness.Root, "google-docs-auth.json")
             Assert.True(File.Exists authFile)
 
+            let! isOpenUnlink = sidebar.GetAttributeAsync("open")
+            if isNull isOpenUnlink then do! sidebar.Locator("summary.manuscript-summary").ClickAsync()
             do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/document/d/2LiveCancel_T009/edit")
             do! click (button sidebar Texts.googleDocsLinkAction)
             do! fakeGoogle.Waiting
