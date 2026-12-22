@@ -163,6 +163,10 @@ button:disabled { cursor: default; opacity: .55; }
 .library-doc-pages { color: var(--text-muted); font-size: .82rem; white-space: nowrap; }
 .library-chip { display: inline-flex; align-items: center; padding: .2rem .55rem; border-radius: 999px; background: var(--accent-tint); color: var(--accent-hover); font-size: .75rem; font-weight: 600; white-space: nowrap; }
 .library-add-btn { font-size: .82rem; padding: .35rem .65rem; white-space: nowrap; }
+.library-deletion-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .7rem 1rem; background: var(--surface); border: 1px solid var(--danger); border-radius: .65rem; }
+.library-deletion-count { font-size: .88rem; font-weight: 600; color: var(--text); }
+.library-deletion-action { background: var(--danger); border-color: var(--danger); color: var(--surface); font-weight: 600; }
+.library-deletion-action:hover:not(:disabled) { background: #8A2222; border-color: #8A2222; color: var(--surface); }
 .actions { display: flex; gap: .5rem; }
 .role { color: #175c42; margin-left: auto; }
 small { color: #596778; }

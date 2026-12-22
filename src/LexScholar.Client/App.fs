@@ -1966,12 +1966,23 @@ module private Ui =
     let private deletionView (model: Library.Deletion.Model) dispatch =
         let send message = dispatch (Library.DeletionMsg message)
         concat {
-            button {
-                attr.``type`` "button"
-                attr.disabled (not model.Restored || model.Busy || model.Pending.IsSome || model.Selected.IsEmpty || model.Preview.IsSome)
-                on.click (fun _ -> send Library.Deletion.Preview)
-                text Texts.deleteSelection
-            }
+            cond (not model.Selected.IsEmpty) <| function
+                | false -> empty ()
+                | true ->
+                    div {
+                        attr.``class`` "library-deletion-bar"
+                        span {
+                            attr.``class`` "library-deletion-count"
+                            text (if model.Selected.Count = 1 then "1 selecionado" else $"{model.Selected.Count} selecionados")
+                        }
+                        button {
+                            attr.``type`` "button"
+                            attr.``class`` "library-deletion-action"
+                            attr.disabled (not model.Restored || model.Busy || model.Pending.IsSome || model.Preview.IsSome)
+                            on.click (fun _ -> send Library.Deletion.Preview)
+                            text Texts.deleteSelection
+                        }
+                    }
             cond model.Error <| function
                 | true -> p { "role" => "alert"; text (FailureTexts.deletion ()) }
                 | false -> empty ()
