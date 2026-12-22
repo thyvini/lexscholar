@@ -1666,6 +1666,9 @@ module private Ui =
             let googleDocs, effect = GoogleDocs.update message state.GoogleDocs
             let openingGoogle = message = GoogleDocs.OpenPanel
             let closingGoogle = message = GoogleDocs.ClosePanel
+            let googleDocs =
+                if openingGoogle then fst (GoogleDocs.update GoogleDocs.CloseManuscript googleDocs)
+                else googleDocs
             let provider =
                 if googleDocs.PanelOpen && state.Provider.Open then
                     fst (SummaryProvider.update SummaryProvider.ClosePanel state.Provider)

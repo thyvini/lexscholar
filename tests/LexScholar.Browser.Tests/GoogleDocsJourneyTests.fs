@@ -153,6 +153,8 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
             Assert.Empty(fakeGoogle.DocsRequests)
 
             do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/document/u/0/d/1ThesisDoc_T007/edit?usp=sharing")
+            let! isOpenBeforeValid = sidebar.GetAttributeAsync("open")
+            if isNull isOpenBeforeValid then do! sidebar.Locator("summary.manuscript-summary").ClickAsync()
             do! click (button sidebar Texts.googleDocsLinkAction)
 
             let mainArea = page.GetByTestId("main")
