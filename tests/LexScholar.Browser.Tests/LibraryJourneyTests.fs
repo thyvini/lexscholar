@@ -76,7 +76,7 @@ let ``workspace groups sources and opens the library in the main column`` (brows
             let! columns = page.Locator(".workspace").EvaluateAsync<string>("element => getComputedStyle(element).gridTemplateColumns")
             Assert.Equal(3, columns.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length)
             do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
-            do! Assertions.Expect(page.Locator(".breadcrumb")).ToHaveTextAsync(Texts.library)
+            do! Assertions.Expect(page.Locator(".breadcrumb")).ToHaveTextAsync($"{Texts.breadcrumbSeparator}{Texts.library}")
             do! createProject page "Alpha"
             do! createProject page "Beta"
             do! select page "Alpha"
@@ -97,10 +97,12 @@ let ``workspace groups sources and opens the library in the main column`` (brows
             do! Assertions.Expect(page.Locator(".library-count")).ToHaveTextAsync("2")
             do! Ui.click (Ui.button (projectRow page "valid.pdf") Texts.openDocument)
             do! Assertions.Expect(page.GetByTestId("main").GetByRole(AriaRole.Heading, LocatorGetByRoleOptions(Name = "valid.pdf", Exact = true))).ToBeVisibleAsync()
-            do! Assertions.Expect(page.Locator(".breadcrumb")).ToContainTextAsync("Alpha / valid.pdf")
+            do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync("Alpha")
+            do! Assertions.Expect(page.Locator(".breadcrumb")).ToContainTextAsync($"{Texts.breadcrumbSeparator}valid.pdf")
             do! Ui.click (Ui.button (page.Locator("body")) Texts.library)
             do! Assertions.Expect(page.GetByTestId("main").GetByLabel(Texts.importPdf)).ToBeVisibleAsync()
-            do! Assertions.Expect(page.Locator(".breadcrumb")).ToHaveTextAsync($"Alpha / {Texts.library}")
+            do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync("Alpha")
+            do! Assertions.Expect(page.Locator(".breadcrumb")).ToHaveTextAsync($"{Texts.breadcrumbSeparator}{Texts.library}")
             do! Assertions.Expect(page.Locator(".project-documents li.selected")).ToHaveCountAsync(0)
             // Inactive counts are intentionally deferred; only Alpha has a count.
             do! Assertions.Expect(page.Locator(".project-count")).ToHaveCountAsync(1)

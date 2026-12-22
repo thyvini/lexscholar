@@ -147,7 +147,7 @@ let ``lost confirmation answer reconciles known results or retries the identical
                 do! Assertions.Expect(page.GetByText(Texts.deletionUnknown)).ToBeVisibleAsync()
                 do! Assertions.Expect(page.GetByText(Texts.deletionFailure)).ToBeVisibleAsync()
                 do! Assertions.Expect(button page Texts.deletionRepeat).ToBeEnabledAsync()
-                do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync()
+                do! Assertions.Expect(button page Texts.deleteSelection).ToHaveCountAsync(0)
                 use db = WorkspaceDb.create host.Root
                 Assert.Empty(db.Set<DeletionOperationRow>())
                 do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
@@ -161,7 +161,7 @@ let ``lost confirmation answer reconciles known results or retries the identical
             let! repeated = sent
             Assert.Equal(Assert.Single(requests), repeated.PostData)
             do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
-            do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync()
+            do! Assertions.Expect(button page Texts.deleteSelection).ToHaveCountAsync(0)
             do! Ui.click (button page Texts.deletionAcknowledge)
             do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
 
@@ -178,7 +178,7 @@ let ``lost confirmation answer reconciles known results or retries the identical
                 do! Assertions.Expect(page.GetByText(Texts.deletionUnknown)).ToBeVisibleAsync()
                 do! Assertions.Expect(page.GetByText(Texts.deletionFailure)).ToBeVisibleAsync()
                 do! Assertions.Expect(button page Texts.deletionRepeat).ToBeEnabledAsync()
-                do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync()
+                do! Assertions.Expect(button page Texts.deleteSelection).ToHaveCountAsync(0)
             }
             do! page.ReloadAsync() :> Task
             do! Ui.enterWorkspace page
@@ -217,6 +217,7 @@ let ``partial results remain visible across navigation and retry never claims ea
             do! Assertions.Expect(page.GetByText(Texts.deletionPartial, PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
             do! Assertions.Expect(page.GetByText("sem-projeto.pdf — Não concluído", PageGetByTextOptions(Exact = true))).ToBeVisibleAsync()
             do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
+            do! Ui.openProjectMenu page
             do! Ui.click (button page "Projeto primeiro")
             do! Assertions.Expect(page.GetByRole(AriaRole.Heading, PageGetByRoleOptions(Name = Texts.library, Exact = true))).ToHaveCountAsync(0)
             do! Ui.click (Ui.button (page.Locator("body")) Texts.library)

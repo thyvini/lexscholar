@@ -1727,7 +1727,6 @@ module private Ui =
                 match message with
                 | Select id when state.Projects.Busy.IsNone && state.Projects.Snapshot.Active = Some id -> false
                 | Selected (Ok ()) when state.Projects.Busy = Some Selecting -> false
-                | Created (Ok _) -> false
                 | _ -> state.ProjectMenuOpen
             let state = { state with Projects = projects; Onboarding = onboarding; ShowLibrary = showLibrary; PendingProjectOpen = pendingProjectOpen; ProjectMenuOpen = projectMenuOpen }
             let projectCommand = effect |> Option.map (command http >> Cmd.map ProjectsMsg) |> Option.defaultValue Cmd.none
