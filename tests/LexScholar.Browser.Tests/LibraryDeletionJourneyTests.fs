@@ -147,7 +147,7 @@ let ``lost confirmation answer reconciles known results or retries the identical
                 do! Assertions.Expect(page.GetByText(Texts.deletionUnknown)).ToBeVisibleAsync()
                 do! Assertions.Expect(page.GetByText(Texts.deletionFailure)).ToBeVisibleAsync()
                 do! Assertions.Expect(button page Texts.deletionRepeat).ToBeEnabledAsync()
-                do! Assertions.Expect(button page Texts.deleteSelection).ToHaveCountAsync(0)
+                do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync()
                 use db = WorkspaceDb.create host.Root
                 Assert.Empty(db.Set<DeletionOperationRow>())
                 do! Assertions.Expect(page.GetByText(Texts.deletionComplete, PageGetByTextOptions(Exact = true))).ToHaveCountAsync(0)
@@ -178,7 +178,7 @@ let ``lost confirmation answer reconciles known results or retries the identical
                 do! Assertions.Expect(page.GetByText(Texts.deletionUnknown)).ToBeVisibleAsync()
                 do! Assertions.Expect(page.GetByText(Texts.deletionFailure)).ToBeVisibleAsync()
                 do! Assertions.Expect(button page Texts.deletionRepeat).ToBeEnabledAsync()
-                do! Assertions.Expect(button page Texts.deleteSelection).ToHaveCountAsync(0)
+                do! Assertions.Expect(button page Texts.deleteSelection).ToBeDisabledAsync()
             }
             do! page.ReloadAsync() :> Task
             do! Ui.enterWorkspace page
