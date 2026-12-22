@@ -1265,6 +1265,7 @@ type Msg =
     | ShowEmailReadings
     | ShowGoogleAccount
     | ShowProviderSettings
+    | SaveSharedEmailRecipient
     | ToggleProjectMenu
     | CloseProjectMenu
     | ProjectsMsg of Message
@@ -1597,6 +1598,19 @@ module private Ui =
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             { state with ShowProviderSettings = true; ShowGoogleAccount = false; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false },
             Cmd.none
+        | SaveSharedEmailRecipient ->
+            let recipient = state.EmailReadings.ClientDraft.RecipientEmail.Trim()
+            if String.IsNullOrWhiteSpace recipient then
+                let emailReadings, _ = EmailReadings.update (EmailReadings.Message.ClientSavedResult (Error EmailReadings.ClientProblem.BlankRecipient)) state.EmailReadings
+                { state with EmailReadings = emailReadings }, Cmd.none
+            elif state.EmailReadings.ConnectionBusy then
+                state, Cmd.none
+            else
+                let request : EmailReadings.ClientSaveRequest =
+                    { ClientId = ""; ClientSecret = None; RecipientEmail = recipient }
+                let emailReadings = { state.EmailReadings with ConnectionBusy = true; ConnectionNotice = None }
+                { state with EmailReadings = emailReadings },
+                Cmd.OfAsync.perform (fun () -> EmailReadingsApi.saveClient http request) () (EmailReadings.Message.ClientSavedResult >> EmailReadingsMsg)
         | ToggleProjectMenu ->
             { state with ProjectMenuOpen = not state.ProjectMenuOpen }, Cmd.none
         | CloseProjectMenu ->
@@ -3202,8 +3216,15 @@ module private Ui =
         }
 
     let private googleAccountPage (state: State) dispatch =
-        let docsConnected = GoogleDocs.isConnected state.GoogleDocs
-        let gmailConnected = EmailReadings.isConnected state.EmailReadings
+        let google = state.GoogleDocs
+        let email = state.EmailReadings
+        let docsConnected = GoogleDocs.isConnected google
+        let gmailConnected = EmailReadings.isConnected email
+        let docsConfigured = GoogleDocs.isClientConfigured google
+        let gmailConfigured = EmailReadings.isClientConfigured email
+        let secretLabel =
+            if GoogleDocs.requiresClientSecret google then Texts.googleDocsClientSecretLabel
+            else Texts.googleDocsClientSecretOptionalLabel
         section {
             attr.``class`` "settings-page"
             "data-testid" => "google-account-view"
@@ -3211,7 +3232,7 @@ module private Ui =
             div {
                 attr.``class`` "settings-page-header"
                 h2 { text "Conta Google" }
-                p { attr.``class`` "muted"; text "Configure suas credenciais Google em um único lugar para ler manuscritos no Google Docs e enviar leituras pelo Gmail." }
+                p { attr.``class`` "muted"; text "Use uma única credencial do Google Cloud para ler manuscritos no Google Docs e enviar leituras pelo Gmail." }
             }
             div {
                 attr.``class`` "google-status-grid"
@@ -3233,12 +3254,169 @@ module private Ui =
                 }
             }
             div {
-                attr.``class`` "settings-card"
-                googleDocsPanel state.GoogleDocs (GoogleDocsMsg >> dispatch)
+                attr.``class`` "settings-card google-unified-card"
+                cond google.Connection <| function
+                    | GoogleDocs.Unavailable ->
+                        p {
+                            attr.``class`` "error"
+                            "role" => "alert"
+                            text Texts.googleDocsLoadFailed
+                            text Texts.space
+                            plainButton Texts.retry None (fun _ -> dispatch (GoogleDocsMsg GoogleDocs.LoadConnection))
+                        }
+                    | _ ->
+                        concat {
+                            div {
+                                attr.``class`` "google-unified-section"
+                                h3 { text Texts.googleDocsClientHeading }
+                                elt "details" {
+                                    attr.``class`` "oauth-help"
+                                    "data-testid" => "google-docs-oauth-help"
+                                    elt "summary" { text Texts.googleDocsClientHelpSummary }
+                                    p { attr.``class`` "muted"; text Texts.googleDocsClientHelpIntro }
+                                    ol {
+                                        li { text Texts.googleDocsClientHelpStep1 }
+                                        li { text Texts.googleDocsClientHelpStep2 }
+                                        li { text "Ative as APIs \"Google Docs API\" e \"Gmail API\" no mesmo projeto." }
+                                        li { text Texts.googleDocsClientHelpStep3 }
+                                        li { text Texts.googleDocsClientHelpStep4 }
+                                    }
+                                    p {
+                                        a { attr.href Texts.googleDocsClientHelpCredentialsUrl; attr.target "_blank"; attr.rel "noopener noreferrer"; text Texts.googleDocsClientHelpCredentialsLink }
+                                        text " · "
+                                        a { attr.href Texts.googleDocsClientHelpDocsApiUrl; attr.target "_blank"; attr.rel "noopener noreferrer"; text Texts.googleDocsClientHelpDocsApiLink }
+                                        text " · "
+                                        a { attr.href Texts.emailReadingClientHelpGmailApiUrl; attr.target "_blank"; attr.rel "noopener noreferrer"; text Texts.emailReadingClientHelpGmailApiLink }
+                                    }
+                                }
+                                form {
+                                    "novalidate" => true
+                                    on.submit (fun _ -> dispatch (GoogleDocsMsg GoogleDocs.SubmitClient))
+                                    "onsubmit:preventDefault" => true
+                                    div {
+                                        attr.``class`` "provider-field"
+                                        label { "for" => "google-client-id"; text Texts.googleDocsClientIdLabel }
+                                        input {
+                                            attr.id "google-client-id"
+                                            attr.``type`` "text"
+                                            "autocomplete" => "off"
+                                            attr.disabled google.ConnectionBusy
+                                            attr.value google.ClientDraft.ClientId
+                                            on.input (fun event -> dispatch (GoogleDocsMsg (GoogleDocs.EditClientId (string event.Value))))
+                                        }
+                                    }
+                                    div {
+                                        attr.``class`` "provider-field"
+                                        label { "for" => "google-client-secret"; text secretLabel }
+                                        input {
+                                            attr.id "google-client-secret"
+                                            attr.``type`` "password"
+                                            "autocomplete" => "off"
+                                            attr.disabled google.ConnectionBusy
+                                            attr.value google.ClientDraft.ClientSecret
+                                            on.input (fun event -> dispatch (GoogleDocsMsg (GoogleDocs.EditClientSecret (string event.Value))))
+                                        }
+                                        cond (GoogleDocs.retainsExistingClientSecret google) <| function
+                                            | true -> small { text Texts.googleDocsClientSecretSavedHint }
+                                            | false -> empty ()
+                                    }
+                                    cond google.ConnectionNotice <| function
+                                        | Some (GoogleDocs.ConnectionNotice.ClientValidationFailed _ as notice)
+                                        | Some (GoogleDocs.ConnectionNotice.ConnectFailed as notice)
+                                        | Some (GoogleDocs.ConnectionNotice.DisconnectFailed as notice) ->
+                                            p { attr.``class`` "error"; "role" => "alert"; text (FailureTexts.googleConnectionNotice notice) }
+                                        | Some (GoogleDocs.ConnectionNotice.ClientSaved as notice) ->
+                                            p { "role" => "status"; text (FailureTexts.googleConnectionNotice notice) }
+                                        | _ -> empty ()
+                                    div {
+                                        attr.``class`` "provider-actions"
+                                        button {
+                                            attr.``type`` "submit"
+                                            attr.disabled google.ConnectionBusy
+                                            text (if google.ConnectionBusy then Texts.googleDocsSavingClient else Texts.googleDocsSaveClient)
+                                        }
+                                        cond (docsConfigured && (not docsConnected || (gmailConfigured && not gmailConnected))) <| function
+                                            | true ->
+                                                button {
+                                                    attr.``type`` "button"
+                                                    attr.``class`` "summary-primary google-docs-connect"
+                                                    attr.disabled google.ConnectionBusy
+                                                    on.click (fun _ -> dispatch (GoogleDocsMsg GoogleDocs.StartConnect))
+                                                    text (if google.ConnectionBusy then Texts.googleDocsConnecting else "Conectar Conta Google")
+                                                }
+                                            | false -> empty ()
+                                        cond (docsConnected || docsConfigured) <| function
+                                            | true ->
+                                                button {
+                                                    attr.``type`` "button"
+                                                    attr.``class`` "google-docs-disconnect"
+                                                    attr.disabled google.ConnectionBusy
+                                                    on.click (fun _ -> dispatch (GoogleDocsMsg GoogleDocs.Disconnect))
+                                                    text (if google.ConnectionBusy then Texts.googleDocsDisconnecting else Texts.googleDocsDisconnect)
+                                                }
+                                            | false -> empty ()
+                                    }
+                                }
+                            }
+                            div {
+                                attr.``class`` "google-unified-divider"
+                                h3 { text "E-mail para leituras diárias (opcional)" }
+                                p { attr.``class`` "muted"; text "Reutiliza automaticamente o Client ID e o Client Secret salvos acima." }
+                                cond (EmailReadings.maskedRecipient email) <| function
+                                    | Some masked ->
+                                        p { attr.``class`` "email-readings-recipient"; "data-testid" => "email-readings-recipient-masked"; text $"{Texts.emailReadingRecipientMaskedLabel}: {masked}" }
+                                    | None -> empty ()
+                                form {
+                                    "novalidate" => true
+                                    on.submit (fun _ -> dispatch SaveSharedEmailRecipient)
+                                    "onsubmit:preventDefault" => true
+                                    div {
+                                        attr.``class`` "provider-field"
+                                        label { "for" => "email-recipient"; text Texts.emailReadingRecipientLabel }
+                                        input {
+                                            attr.id "email-recipient"
+                                            attr.``type`` "email"
+                                            "data-testid" => "email-recipient-email"
+                                            "autocomplete" => "off"
+                                            attr.placeholder Texts.emailReadingRecipientPlaceholder
+                                            attr.disabled (email.ConnectionBusy || not docsConfigured)
+                                            attr.value email.ClientDraft.RecipientEmail
+                                            on.input (fun event -> dispatch (EmailReadingsMsg (EmailReadings.Message.EditRecipientEmail (string event.Value))))
+                                        }
+                                        cond (not docsConfigured) <| function
+                                            | true -> small { text "Salve primeiro o Client ID e o Client Secret acima para habilitar o envio por e-mail." }
+                                            | false -> small { text Texts.emailReadingRecipientHint }
+                                    }
+                                    cond email.ConnectionNotice <| function
+                                        | Some (EmailReadings.ConnectionNotice.ClientValidationFailed _ as notice) ->
+                                            p { attr.``class`` "error"; "role" => "alert"; text (FailureTexts.emailConnectionNotice notice) }
+                                        | Some EmailReadings.ConnectionNotice.ClientSaved ->
+                                            p { "role" => "status"; text "E-mail do destinatário salvo. Clique em \"Conectar Conta Google\" acima para ativar o envio pelo Gmail." }
+                                        | _ -> empty ()
+                                    div {
+                                        attr.``class`` "provider-actions"
+                                        button {
+                                            attr.``type`` "submit"
+                                            "data-testid" => "email-client-save"
+                                            attr.disabled (email.ConnectionBusy || not docsConfigured)
+                                            text (if email.ConnectionBusy then Texts.emailReadingSavingClient else "Salvar e-mail")
+                                        }
+                                    }
+                                }
+                            }
+                        }
             }
-            div {
-                attr.``class`` "settings-card"
-                EmailReadingsView.setupSection state.EmailReadings (EmailReadingsMsg >> dispatch)
+            elt "details" {
+                attr.``class`` "settings-card google-scopes-disclosure"
+                elt "summary" { text "Ver detalhes sobre permissões e privacidade" }
+                ul {
+                    li { text Texts.googleDocsScopeDisclosureBroad }
+                    li { text Texts.googleDocsScopeDisclosureExplicit }
+                    li { text Texts.googleDocsScopeDisclosureNoWriteOrDrive }
+                    li { text Texts.googleDocsScopeDisclosureNoAi }
+                    li { text Texts.emailReadingScopeSendOnly }
+                    li { text Texts.emailReadingScopeRevocationCaveat }
+                }
             }
         }
 

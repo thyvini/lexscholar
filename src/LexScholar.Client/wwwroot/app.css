@@ -102,6 +102,16 @@ body { margin: 0; }
 .status-pill { display: inline-flex; align-items: center; padding: .18rem .55rem; border-radius: 999px; font-size: .76rem; font-weight: 600; white-space: nowrap; }
 .status-pill-ok { background: #E3F3EB; color: #1E6044; }
 .status-pill-off { background: #EEF1F2; color: var(--text-muted); }
+.google-unified-card { display: grid; gap: 1.25rem; }
+.google-unified-section h3, .google-unified-divider h3 { margin: 0 0 .45rem; font-size: 1rem; }
+.google-unified-section .oauth-help { margin-bottom: .85rem; font-size: .88rem; }
+.google-unified-section .oauth-help summary { cursor: pointer; color: var(--accent); font-weight: 500; }
+.google-unified-divider { padding-top: 1.15rem; border-top: 1px solid var(--border); }
+.google-unified-divider > p.muted { margin: 0 0 .75rem; font-size: .88rem; }
+.google-scopes-disclosure { font-size: .86rem; color: var(--text-secondary); line-height: 1.5; }
+.google-scopes-disclosure > summary { cursor: pointer; font-weight: 600; color: var(--text-secondary); }
+.google-scopes-disclosure ul { margin: .65rem 0 0; padding-left: 1.2rem; }
+.google-scopes-disclosure li + li { margin-top: .3rem; }
 .project-column h2, .project-document-list h3 { font-size: .72rem; font-weight: 700; text-transform: uppercase; color: var(--text-muted); letter-spacing: .05em; }
 .create-project { margin-bottom: 1.5rem; }
 .create-project input { width: 100%; margin-bottom: .5rem; }
