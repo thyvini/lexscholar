@@ -1255,7 +1255,7 @@ module EmailReadingsApi =
         | None -> return Error Texts.emailReadingErrorDeleteFailed }
 
 /// The whole page: projects, shared library, summary provider setup, Google Docs, and the opened document's summary.
-type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; Questions: Questions.Model; EmailReadings: EmailReadings.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; ShowQuestions: bool; ShowEmailReadings: bool; ShowGoogleAccount: bool; ShowProviderSettings: bool; PendingProjectOpen: bool; ProjectMenuOpen: bool; Onboarding: bool option }
+type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; Questions: Questions.Model; EmailReadings: EmailReadings.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; ShowQuestions: bool; ShowEmailReadings: bool; ShowGoogleAccount: bool; ShowProviderSettings: bool; PendingProjectOpen: bool; ProjectMenuOpen: bool; NavCollapsed: bool; Onboarding: bool option }
 
 type Msg =
     | FinishOnboarding
@@ -1266,6 +1266,7 @@ type Msg =
     | ShowGoogleAccount
     | ShowProviderSettings
     | SaveSharedEmailRecipient
+    | ToggleNavCollapsed
     | ToggleProjectMenu
     | CloseProjectMenu
     | ProjectsMsg of Message
@@ -1611,6 +1612,8 @@ module private Ui =
                 let emailReadings = { state.EmailReadings with ConnectionBusy = true; ConnectionNotice = None }
                 { state with EmailReadings = emailReadings },
                 Cmd.OfAsync.perform (fun () -> EmailReadingsApi.saveClient http request) () (EmailReadings.Message.ClientSavedResult >> EmailReadingsMsg)
+        | ToggleNavCollapsed ->
+            { state with NavCollapsed = not state.NavCollapsed }, Cmd.none
         | ToggleProjectMenu ->
             { state with ProjectMenuOpen = not state.ProjectMenuOpen }, Cmd.none
         | CloseProjectMenu ->
@@ -3436,6 +3439,31 @@ module private Ui =
             }
         }
 
+    let private navIcon (d: string) =
+        svg {
+            "width" => "18"
+            "height" => "18"
+            "viewBox" => "0 0 24 24"
+            "fill" => "none"
+            "stroke" => "currentColor"
+            "stroke-width" => "1.75"
+            "stroke-linecap" => "round"
+            "stroke-linejoin" => "round"
+            "aria-hidden" => "true"
+            attr.``class`` "nav-icon"
+            elt "path" { "d" => d }
+        }
+
+    let private libraryIcon () = navIcon "M4 19.5A2.5 2.5 0 0 1 6.5 17H20 M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"
+    let private searchIcon () = navIcon "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z M21 21l-4.35-4.35"
+    let private questionsIcon () = navIcon "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"
+    let private emailIcon () = navIcon "M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z M22 6l-10 7L2 6"
+    let private googleIcon () = navIcon "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"
+    let private providerIcon () = navIcon "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6"
+    let private collapseIcon (collapsed: bool) =
+        if collapsed then navIcon "M9 18l6-6-6-6"
+        else navIcon "M15 18l-6-6 6-6"
+
     let view (state: State) dispatch =
         let model = state.Projects
         let busy = model.Busy.IsSome
@@ -3465,7 +3493,7 @@ module private Ui =
         let dispatch' = dispatch
         let dispatch = ProjectsMsg >> dispatch'
         div {
-            attr.``class`` (if onboarding then "workspace onboarding-workspace" else "workspace")
+            attr.``class`` (if onboarding then "workspace onboarding-workspace" elif state.NavCollapsed then "workspace nav-collapsed" else "workspace")
             "data-ready" => string model.HasLoaded
             header {
                 attr.``class`` "top-bar"
@@ -3571,14 +3599,29 @@ module private Ui =
                 concat {
                     aside {
                         attr.``class`` "project-column"
+                        div {
+                            attr.``class`` "rail-top"
+                            button {
+                                attr.``type`` "button"
+                                attr.``class`` "rail-collapse-btn"
+                                "data-testid" => "nav-collapse-toggle"
+                                "aria-expanded" => (if state.NavCollapsed then "false" else "true")
+                                "aria-label" => (if state.NavCollapsed then "Expandir menu" else "Recolher menu")
+                                "title" => (if state.NavCollapsed then "Expandir menu" else "Recolher menu")
+                                on.click (fun _ -> dispatch' ToggleNavCollapsed)
+                                collapseIcon state.NavCollapsed
+                            }
+                        }
                         nav {
                             attr.``class`` "rail-nav"
                             "aria-label" => "Navegação principal"
                             button {
                                 attr.``type`` "button"
                                 "aria-label" => Texts.library
+                                "title" => Texts.library
                                 attr.``class`` (if state.ShowLibrary then "library-navigation selected" else "library-navigation")
                                 on.click (fun _ -> dispatch' ShowLibrary)
+                                libraryIcon ()
                                 span { attr.``class`` "nav-label"; text Texts.library }
                                 cond state.Library.HasLoadedLibrary <| function
                                     | true -> small { attr.``class`` "library-count"; text (string state.Library.Documents.Length) }
@@ -3587,26 +3630,32 @@ module private Ui =
                             button {
                                 attr.``type`` "button"
                                 "aria-label" => Texts.retrievalTitle
+                                "title" => Texts.retrievalTitle
                                 "data-testid" => "retrieval-navigation"
                                 attr.``class`` (if state.ShowRetrieval then "library-navigation selected" else "library-navigation")
                                 on.click (fun _ -> dispatch' ShowRetrieval)
+                                searchIcon ()
                                 span { attr.``class`` "nav-label"; text Texts.retrievalNavButton }
                             }
                             NotebookView.sidebar state.Notebook (NotebookMsg >> dispatch')
                             button {
                                 attr.``type`` "button"
                                 "aria-label" => Texts.questionsTitle
+                                "title" => Texts.questionsTitle
                                 "data-testid" => "questions-open"
                                 attr.``class`` (if state.ShowQuestions then "library-navigation selected" else "library-navigation")
                                 on.click (fun _ -> dispatch' ShowQuestions)
+                                questionsIcon ()
                                 span { attr.``class`` "nav-label"; text Texts.questionsTitle }
                             }
                             button {
                                 attr.``type`` "button"
                                 "aria-label" => Texts.emailReadingTitle
+                                "title" => Texts.emailReadingTitle
                                 "data-testid" => "email-readings-open"
                                 attr.``class`` (if state.ShowEmailReadings then "library-navigation selected" else "library-navigation")
                                 on.click (fun _ -> dispatch' ShowEmailReadings)
+                                emailIcon ()
                                 span { attr.``class`` "nav-label"; text Texts.emailReadingTitle }
                             }
                         }
@@ -3616,17 +3665,21 @@ module private Ui =
                             button {
                                 attr.``type`` "button"
                                 "aria-label" => "Conta Google"
+                                "title" => "Conta Google"
                                 "data-testid" => "google-account-open"
                                 attr.``class`` (if state.ShowGoogleAccount then "library-navigation selected" else "library-navigation")
                                 on.click (fun _ -> dispatch' ShowGoogleAccount)
+                                googleIcon ()
                                 span { attr.``class`` "nav-label"; text "Conta Google" }
                             }
                             button {
                                 attr.``type`` "button"
                                 "aria-label" => Texts.summaryProviderTitle
+                                "title" => Texts.summaryProviderTitle
                                 "data-testid" => "provider-settings-open"
                                 attr.``class`` (if state.ShowProviderSettings then "library-navigation selected" else "library-navigation")
                                 on.click (fun _ -> dispatch' ShowProviderSettings)
+                                providerIcon ()
                                 span { attr.``class`` "nav-label"; text Texts.summaryProviderTitle }
                             }
                         }
@@ -3756,7 +3809,7 @@ type App() =
                 let target = UriBuilder(entryUri)
                 target.Host <- "127.0.0.1"
                 target.Path <- "/index.html"
-                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = EmailReadings.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; ShowGoogleAccount = false; ShowProviderSettings = false; PendingProjectOpen = false; ProjectMenuOpen = false; Onboarding = None },
+                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = EmailReadings.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; ShowGoogleAccount = false; ShowProviderSettings = false; PendingProjectOpen = false; ProjectMenuOpen = false; NavCollapsed = false; Onboarding = None },
                 Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo(target.Uri.ToString(), forceLoad = true, replace = true))
             else
                 let library, libraryEffect = Library.update Library.LoadLibrary Library.initial
@@ -3780,7 +3833,7 @@ type App() =
                 let googleDocs, googleEffect = GoogleDocs.update GoogleDocs.LoadConnection googleBase
                 let emailReadings, emailEffect = EmailReadings.update EmailReadings.Message.LoadConnection emailBase
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses
-                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = emailReadings; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; ShowGoogleAccount = false; ShowProviderSettings = false; PendingProjectOpen = false; ProjectMenuOpen = false; Onboarding = remembered },
+                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = emailReadings; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; ShowGoogleAccount = false; ShowProviderSettings = false; PendingProjectOpen = false; ProjectMenuOpen = false; NavCollapsed = false; Onboarding = remembered },
                 Cmd.batch [ stripQueryCmd
                             Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect

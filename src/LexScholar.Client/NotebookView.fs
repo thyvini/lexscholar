@@ -403,7 +403,7 @@ let private draftForm (model: Notebook.Model) (dispatch: Notebook.Message -> uni
         }
     }
 
-/// The Caderno sidebar entry: flat nav row with note count badge.
+/// The Caderno sidebar entry: flat nav row with icon and note count badge.
 let sidebar (model: Notebook.Model) (dispatch: Notebook.Message -> unit) : Node =
     div {
         attr.``class`` (if model.ViewerOpen then "notebook-section selected" else "notebook-section")
@@ -414,9 +414,23 @@ let sidebar (model: Notebook.Model) (dispatch: Notebook.Message -> unit) : Node 
             attr.``class`` (if model.ViewerOpen then "notebook-open library-navigation selected" else "notebook-open library-navigation")
             "data-testid" => "notebook-open"
             "aria-label" => Texts.notebookTitle
+            "title" => Texts.notebookTitle
             "aria-pressed" => (if model.ViewerOpen then "true" else "false")
             attr.disabled model.ProjectId.IsNone
             on.click (fun _ -> dispatch (Notebook.Message.SetViewerOpen (not model.ViewerOpen)))
+            svg {
+                "width" => "18"
+                "height" => "18"
+                "viewBox" => "0 0 24 24"
+                "fill" => "none"
+                "stroke" => "currentColor"
+                "stroke-width" => "1.75"
+                "stroke-linecap" => "round"
+                "stroke-linejoin" => "round"
+                "aria-hidden" => "true"
+                attr.``class`` "nav-icon"
+                elt "path" { "d" => "M12 20h9 M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" }
+            }
             span { attr.``class`` "nav-label"; text Texts.notebookTitle }
             small {
                 attr.``class`` "notebook-count library-count"
