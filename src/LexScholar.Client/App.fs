@@ -1255,7 +1255,7 @@ module EmailReadingsApi =
         | None -> return Error Texts.emailReadingErrorDeleteFailed }
 
 /// The whole page: projects, shared library, summary provider setup, Google Docs, and the opened document's summary.
-type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; Questions: Questions.Model; EmailReadings: EmailReadings.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; ShowQuestions: bool; ShowEmailReadings: bool; PendingProjectOpen: bool; ProjectMenuOpen: bool; Onboarding: bool option }
+type State = { Projects: Model; Library: Library.Model; Summary: Summary.Model; Provider: SummaryProvider.Model; GoogleDocs: GoogleDocs.Model; Statuses: SummaryStatus.Statuses; Retrieval: Retrieval.Model; Notebook: Notebook.Model; Questions: Questions.Model; EmailReadings: EmailReadings.Model; ShowLibrary: bool; ShowRetrieval: bool; ShowNotebook: bool; ShowQuestions: bool; ShowEmailReadings: bool; ShowGoogleAccount: bool; ShowProviderSettings: bool; PendingProjectOpen: bool; ProjectMenuOpen: bool; Onboarding: bool option }
 
 type Msg =
     | FinishOnboarding
@@ -1263,6 +1263,8 @@ type Msg =
     | ShowRetrieval
     | ShowQuestions
     | ShowEmailReadings
+    | ShowGoogleAccount
+    | ShowProviderSettings
     | ToggleProjectMenu
     | CloseProjectMenu
     | ProjectsMsg of Message
@@ -1570,20 +1572,28 @@ module private Ui =
             let library, _ = Library.update Library.HideOptions state.Library
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             updateLibrary http javascript (Library.DeletionMsg Library.Deletion.Load)
-                { state with ShowLibrary = true; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false }
+                { state with ShowLibrary = true; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; ShowGoogleAccount = false; ShowProviderSettings = false; Library = library; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false }
         | ShowRetrieval ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             let retrieval, effect = Retrieval.update Retrieval.Message.LoadCoverage state.Retrieval
-            { state with ShowRetrieval = true; ShowLibrary = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false; Retrieval = retrieval },
+            { state with ShowRetrieval = true; ShowLibrary = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; ShowGoogleAccount = false; ShowProviderSettings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false; Retrieval = retrieval },
             retrievalCommand http effect
         | ShowQuestions ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
             let questions, effect = Questions.update Questions.Message.Refresh state.Questions
-            { state with ShowQuestions = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false; Questions = questions },
+            { state with ShowQuestions = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowEmailReadings = false; ShowGoogleAccount = false; ShowProviderSettings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false; Questions = questions },
             questionsCommand http effect
         | ShowEmailReadings ->
             let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
-            { state with ShowEmailReadings = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false },
+            { state with ShowEmailReadings = true; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowGoogleAccount = false; ShowProviderSettings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false },
+            Cmd.none
+        | ShowGoogleAccount ->
+            let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
+            { state with ShowGoogleAccount = true; ShowProviderSettings = false; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false },
+            Cmd.none
+        | ShowProviderSettings ->
+            let googleDocs, _ = GoogleDocs.update GoogleDocs.CloseManuscript state.GoogleDocs
+            { state with ShowProviderSettings = true; ShowGoogleAccount = false; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; GoogleDocs = googleDocs; PendingProjectOpen = false; ProjectMenuOpen = false },
             Cmd.none
         | ToggleProjectMenu ->
             { state with ProjectMenuOpen = not state.ProjectMenuOpen }, Cmd.none
@@ -1612,37 +1622,54 @@ module private Ui =
                 ShowRetrieval = if opening then false else state.ShowRetrieval
                 ShowQuestions = if opening then false else state.ShowQuestions
                 ShowEmailReadings = if opening then false else state.ShowEmailReadings
+                ShowGoogleAccount = if opening then false else state.ShowGoogleAccount
+                ShowProviderSettings = if opening then false else state.ShowProviderSettings
                 PendingProjectOpen = if opening then false else state.PendingProjectOpen
                 GoogleDocs = googleDocs },
             notebookCommand http effect
         | ProviderMsg message ->
             let provider, effect = SummaryProvider.update message state.Provider
+            let openingSettings = message = SummaryProvider.OpenPanel
+            let closingSettings = message = SummaryProvider.ClosePanel
             let googleDocs =
                 if provider.Open && state.GoogleDocs.PanelOpen then
                     fst (GoogleDocs.update GoogleDocs.ClosePanel state.GoogleDocs)
                 else state.GoogleDocs
-            { state with Provider = provider; GoogleDocs = googleDocs }, providerCommand http effect
+            { state with
+                Provider = provider
+                GoogleDocs = googleDocs
+                ShowProviderSettings = if openingSettings then true elif closingSettings then false else state.ShowProviderSettings
+                ShowGoogleAccount = if openingSettings then false else state.ShowGoogleAccount
+                ShowLibrary = if openingSettings then false else state.ShowLibrary
+                ShowRetrieval = if openingSettings then false else state.ShowRetrieval
+                ShowNotebook = if openingSettings then false else state.ShowNotebook
+                ShowQuestions = if openingSettings then false else state.ShowQuestions
+                ShowEmailReadings = if openingSettings then false else state.ShowEmailReadings },
+            providerCommand http effect
         | GoogleDocsMsg message ->
             let googleDocs, effect = GoogleDocs.update message state.GoogleDocs
+            let openingGoogle = message = GoogleDocs.OpenPanel
+            let closingGoogle = message = GoogleDocs.ClosePanel
             let provider =
                 if googleDocs.PanelOpen && state.Provider.Open then
                     fst (SummaryProvider.update SummaryProvider.ClosePanel state.Provider)
                 else state.Provider
-            let showLibrary =
-                if googleDocs.Project.ViewerOpen then false else state.ShowLibrary
-            let showRetrieval =
-                if googleDocs.Project.ViewerOpen then false else state.ShowRetrieval
-            let showNotebook =
-                if googleDocs.Project.ViewerOpen then false else state.ShowNotebook
-            let showQuestions =
-                if googleDocs.Project.ViewerOpen then false else state.ShowQuestions
-            let showEmailReadings =
-                if googleDocs.Project.ViewerOpen then false else state.ShowEmailReadings
+            let hideOthers = googleDocs.Project.ViewerOpen || openingGoogle
+            let showLibrary = if hideOthers then false else state.ShowLibrary
+            let showRetrieval = if hideOthers then false else state.ShowRetrieval
+            let showNotebook = if hideOthers then false else state.ShowNotebook
+            let showQuestions = if hideOthers then false else state.ShowQuestions
+            let showEmailReadings = if hideOthers then false else state.ShowEmailReadings
+            let showProviderSettings = if hideOthers then false else state.ShowProviderSettings
+            let showGoogleAccount =
+                if googleDocs.Project.ViewerOpen || closingGoogle then false
+                elif openingGoogle then true
+                else state.ShowGoogleAccount
             let includeEmail =
                 match EmailReadings.statusOf state.EmailReadings with
                 | Some s -> s.ClientConfigured && not s.Connected
                 | None -> false
-            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings },
+            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings; ShowGoogleAccount = showGoogleAccount; ShowProviderSettings = showProviderSettings },
             googleDocsCommand http navigation includeEmail effect
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
@@ -3131,6 +3158,63 @@ module private Ui =
             }
         }
 
+    let private googleAccountPage (state: State) dispatch =
+        let docsConnected = GoogleDocs.isConnected state.GoogleDocs
+        let gmailConnected = EmailReadings.isConnected state.EmailReadings
+        section {
+            attr.``class`` "settings-page"
+            "data-testid" => "google-account-view"
+            "aria-label" => "Conta Google"
+            div {
+                attr.``class`` "settings-page-header"
+                h2 { text "Conta Google" }
+                p { attr.``class`` "muted"; text "Configure suas credenciais Google em um único lugar para ler manuscritos no Google Docs e enviar leituras pelo Gmail." }
+            }
+            div {
+                attr.``class`` "google-status-grid"
+                div {
+                    attr.``class`` "settings-card google-status-card"
+                    span { attr.``class`` "settings-card-label"; text "Google Docs (leitura)" }
+                    span {
+                        attr.``class`` (if docsConnected then "status-pill status-pill-ok" else "status-pill status-pill-off")
+                        text (if docsConnected then "Conectado" else "Desconectado")
+                    }
+                }
+                div {
+                    attr.``class`` "settings-card google-status-card"
+                    span { attr.``class`` "settings-card-label"; text "Gmail (envio de leituras)" }
+                    span {
+                        attr.``class`` (if gmailConnected then "status-pill status-pill-ok" else "status-pill status-pill-off")
+                        text (if gmailConnected then "Conectado" else "Desconectado")
+                    }
+                }
+            }
+            div {
+                attr.``class`` "settings-card"
+                googleDocsPanel state.GoogleDocs (GoogleDocsMsg >> dispatch)
+            }
+            div {
+                attr.``class`` "settings-card"
+                EmailReadingsView.setupSection state.EmailReadings (EmailReadingsMsg >> dispatch)
+            }
+        }
+
+    let private providerSettingsPage (state: State) dispatch =
+        section {
+            attr.``class`` "settings-page"
+            "data-testid" => "provider-settings-view"
+            "aria-label" => Texts.summaryProviderTitle
+            div {
+                attr.``class`` "settings-page-header"
+                h2 { text Texts.summaryProviderTitle }
+                p { attr.``class`` "muted"; text Texts.summaryProviderSetupHelp }
+            }
+            div {
+                attr.``class`` "settings-card"
+                providerSetupForm state.Provider true (ProviderMsg >> dispatch)
+            }
+        }
+
     let view (state: State) dispatch =
         let model = state.Projects
         let busy = model.Busy.IsSome
@@ -3146,7 +3230,9 @@ module private Ui =
             |> List.distinctBy (fun document -> document.Id)
         let projectLabel = projectName |> Option.defaultValue ""
         let location =
-            if state.ShowEmailReadings then Some Texts.emailReadingTitle
+            if state.ShowGoogleAccount then Some "Conta Google"
+            elif state.ShowProviderSettings then Some Texts.summaryProviderTitle
+            elif state.ShowEmailReadings then Some Texts.emailReadingTitle
             elif state.ShowQuestions then Some Texts.questionsTitle
             elif state.ShowNotebook then Some Texts.notebookTitle
             elif state.ShowRetrieval then Some Texts.retrievalTitle
@@ -3239,57 +3325,6 @@ module private Ui =
                                         text $"{Texts.breadcrumbSeparator}{breadcrumb}"
                                     }
                                 | false -> empty ()
-                            div {
-                                attr.``class`` "top-bar-actions"
-                                div {
-                                    attr.``class`` "google-docs-controls"
-                                    cond (GoogleDocs.isConnected state.GoogleDocs) <| function
-                                        | true ->
-                                            span { attr.``class`` "google-docs-status"; text Texts.googleDocsConnectedStatus }
-                                        | false -> empty ()
-                                    button {
-                                        attr.``type`` "button"
-                                        attr.``class`` "google-docs-toggle ghost-button"
-                                        "aria-expanded" => (if state.GoogleDocs.PanelOpen then "true" else "false")
-                                        on.click (fun _ ->
-                                            dispatch' (GoogleDocsMsg (if state.GoogleDocs.PanelOpen then GoogleDocs.ClosePanel else GoogleDocs.OpenPanel)))
-                                        text Texts.googleDocsTitle
-                                    }
-                                    cond state.GoogleDocs.PanelOpen <| function
-                                        | true ->
-                                            section {
-                                                attr.``class`` "google-docs-panel"
-                                                "role" => "region"
-                                                "aria-label" => Texts.googleDocsTitle
-                                                googleDocsPanel state.GoogleDocs (GoogleDocsMsg >> dispatch')
-                                            }
-                                        | false -> empty ()
-                                }
-                                div {
-                                    attr.``class`` "provider-controls"
-                                    cond (SummaryProvider.activeOf state.Provider) <| function
-                                        | Some active ->
-                                            span { attr.``class`` "provider-status"; text (Texts.summaryProviderConfigured active.Label active.Model) }
-                                        | None -> empty ()
-                                    button {
-                                        attr.``type`` "button"
-                                        attr.``class`` "provider-toggle ghost-button"
-                                        "aria-expanded" => (if state.Provider.Open then "true" else "false")
-                                        on.click (fun _ ->
-                                            dispatch' (ProviderMsg (if state.Provider.Open then SummaryProvider.ClosePanel else SummaryProvider.OpenPanel)))
-                                        text Texts.summaryProviderTitle
-                                    }
-                                    cond state.Provider.Open <| function
-                                        | true ->
-                                            section {
-                                                attr.``class`` "provider-panel"
-                                                "role" => "region"
-                                                "aria-label" => Texts.summaryProviderTitle
-                                                providerSetupForm state.Provider false (ProviderMsg >> dispatch')
-                                            }
-                                        | false -> empty ()
-                                }
-                            }
                         }
                     | false -> empty ()
             }
@@ -3354,6 +3389,26 @@ module private Ui =
                                 span { attr.``class`` "nav-label"; text Texts.emailReadingTitle }
                             }
                         }
+                        div {
+                            attr.``class`` "rail-nav-footer"
+                            span { attr.``class`` "rail-section-label"; text "Configurações" }
+                            button {
+                                attr.``type`` "button"
+                                "aria-label" => "Conta Google"
+                                "data-testid" => "google-account-open"
+                                attr.``class`` (if state.ShowGoogleAccount then "library-navigation selected" else "library-navigation")
+                                on.click (fun _ -> dispatch' ShowGoogleAccount)
+                                span { attr.``class`` "nav-label"; text "Conta Google" }
+                            }
+                            button {
+                                attr.``type`` "button"
+                                "aria-label" => Texts.summaryProviderTitle
+                                "data-testid" => "provider-settings-open"
+                                attr.``class`` (if state.ShowProviderSettings then "library-navigation selected" else "library-navigation")
+                                on.click (fun _ -> dispatch' ShowProviderSettings)
+                                span { attr.``class`` "nav-label"; text Texts.summaryProviderTitle }
+                            }
+                        }
                     }
                     aside {
                         attr.``class`` "document-column"
@@ -3386,12 +3441,18 @@ module private Ui =
                             | true -> QuestionsView.mainView state.Questions questionDocuments (QuestionsMsg >> dispatch') (fun () -> dispatch' (ProviderMsg SummaryProvider.OpenPanel))
                             | false -> empty ()
                         cond state.ShowEmailReadings <| function
-                            | true -> EmailReadingsView.mainView state.EmailReadings (EmailReadingsMsg >> dispatch')
+                            | true -> EmailReadingsView.mainView state.EmailReadings (EmailReadingsMsg >> dispatch') (fun () -> dispatch' ShowGoogleAccount)
                             | false -> empty ()
-                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && not state.ShowEmailReadings && state.GoogleDocs.Project.ViewerOpen) <| function
+                        cond state.ShowGoogleAccount <| function
+                            | true -> googleAccountPage state dispatch'
+                            | false -> empty ()
+                        cond state.ShowProviderSettings <| function
+                            | true -> providerSettingsPage state dispatch'
+                            | false -> empty ()
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && not state.ShowEmailReadings && not state.ShowGoogleAccount && not state.ShowProviderSettings && state.GoogleDocs.Project.ViewerOpen) <| function
                             | true -> manuscriptView state.GoogleDocs (GoogleDocsMsg >> dispatch')
                             | false -> empty ()
-                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && not state.ShowEmailReadings && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
+                        cond (not state.ShowRetrieval && not state.ShowLibrary && not state.ShowNotebook && not state.ShowQuestions && not state.ShowEmailReadings && not state.ShowGoogleAccount && not state.ShowProviderSettings && not state.GoogleDocs.Project.ViewerOpen && opened.IsNone) <| function
                             | true -> p { attr.``class`` "empty-main"; text Texts.chooseDocument }
                             | false -> empty ()
                         cond state.Library.RoleError <| function
@@ -3474,7 +3535,7 @@ type App() =
                 let target = UriBuilder(entryUri)
                 target.Host <- "127.0.0.1"
                 target.Path <- "/index.html"
-                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = EmailReadings.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; PendingProjectOpen = false; ProjectMenuOpen = false; Onboarding = None },
+                { Projects = { initial with Busy = Some Loading }; Library = Library.initial; Summary = Summary.initial; Provider = SummaryProvider.initial; GoogleDocs = GoogleDocs.initial; Statuses = SummaryStatus.initialStatuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = EmailReadings.initial; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; ShowGoogleAccount = false; ShowProviderSettings = false; PendingProjectOpen = false; ProjectMenuOpen = false; Onboarding = None },
                 Cmd.ofEffect (fun _ -> this.Navigation.NavigateTo(target.Uri.ToString(), forceLoad = true, replace = true))
             else
                 let library, libraryEffect = Library.update Library.LoadLibrary Library.initial
@@ -3498,7 +3559,7 @@ type App() =
                 let googleDocs, googleEffect = GoogleDocs.update GoogleDocs.LoadConnection googleBase
                 let emailReadings, emailEffect = EmailReadings.update EmailReadings.Message.LoadConnection emailBase
                 let statuses, statusEffect = SummaryStatus.updateStatuses SummaryStatus.Refresh SummaryStatus.initialStatuses
-                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = emailReadings; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; PendingProjectOpen = false; ProjectMenuOpen = false; Onboarding = remembered },
+                { Projects = { initial with Busy = Some Loading }; Library = library; Summary = Summary.initial; Provider = provider; GoogleDocs = googleDocs; Statuses = statuses; Retrieval = Retrieval.initial; Notebook = Notebook.initial; Questions = Questions.initial; EmailReadings = emailReadings; ShowLibrary = false; ShowRetrieval = false; ShowNotebook = false; ShowQuestions = false; ShowEmailReadings = false; ShowGoogleAccount = false; ShowProviderSettings = false; PendingProjectOpen = false; ProjectMenuOpen = false; Onboarding = remembered },
                 Cmd.batch [ stripQueryCmd
                             Ui.command http Fetch |> Cmd.map ProjectsMsg
                             Ui.providerCommand http providerEffect

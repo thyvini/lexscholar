@@ -85,9 +85,23 @@ body { margin: 0; }
 .provider-notice { border-color: #b7c4d1; }
 .summary-unconfigured { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin-top: .75rem; }
 .project-column, .document-column { padding: 1rem .75rem; border-right: 1px solid var(--border); min-width: 0; }
-.project-column { background: var(--nav-rail); }
+.project-column { background: var(--nav-rail); display: flex; flex-direction: column; }
 .document-column { background: var(--sources-column); }
 .rail-nav { display: flex; flex-direction: column; gap: .2rem; }
+.rail-nav-footer { margin-top: auto; padding-top: 1rem; border-top: 1px solid rgba(14, 110, 128, 0.14); display: flex; flex-direction: column; gap: .2rem; }
+.rail-section-label { font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); padding: 0 .65rem .25rem; }
+.settings-page { display: grid; gap: 1.25rem; max-width: 48rem; }
+.settings-page-header h2 { font: 600 1.6rem/1.25 var(--font-summary); margin: 0 0 .3rem; }
+.settings-page-header p { margin: 0; font-size: .92rem; line-height: 1.5; }
+.settings-card { background: var(--surface); border: 1px solid var(--border); border-radius: .75rem; padding: 1.25rem 1.35rem; }
+.google-status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .85rem; }
+.google-status-card { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .95rem 1.1rem; }
+.settings-card-label { font-weight: 600; font-size: .9rem; color: var(--text); }
+.settings-inline-status { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem .85rem; padding: .85rem 1rem; background: var(--info-tint); border: 1px solid var(--border); border-radius: .6rem; font-size: .9rem; }
+.settings-inline-status > button:last-child { margin-left: auto; }
+.status-pill { display: inline-flex; align-items: center; padding: .18rem .55rem; border-radius: 999px; font-size: .76rem; font-weight: 600; white-space: nowrap; }
+.status-pill-ok { background: #E3F3EB; color: #1E6044; }
+.status-pill-off { background: #EEF1F2; color: var(--text-muted); }
 .project-column h2, .project-document-list h3 { font-size: .72rem; font-weight: 700; text-transform: uppercase; color: var(--text-muted); letter-spacing: .05em; }
 .create-project { margin-bottom: 1.5rem; }
 .create-project input { width: 100%; margin-bottom: .5rem; }

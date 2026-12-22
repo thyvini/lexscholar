@@ -126,7 +126,7 @@ let private field
         }
     }
 
-let private setupSection (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit) : Node =
+let setupSection (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit) : Node =
     let secretLabel =
         if EmailReadings.requiresClientSecret model then Texts.emailReadingClientSecretLabel
         else Texts.emailReadingClientSecretOptionalLabel
@@ -818,11 +818,12 @@ let private deliveriesSection (model: EmailReadings.Model) (dispatch: EmailReadi
                 }
     }
 
-/// The Leituras por e-mail main workspace: Gmail setup, on-demand send with
-/// cloud confirmation, daily schedule controls, and delivery history.
+/// The Leituras por e-mail main workspace: connection status link, on-demand send
+/// with cloud confirmation, daily schedule controls, and delivery history.
 let mainView
     (model: EmailReadings.Model)
     (dispatch: EmailReadings.Message -> unit)
+    (openGoogleAccount: unit -> unit)
     : Node =
     section {
         attr.``class`` "email-readings-view"
@@ -841,7 +842,35 @@ let mainView
             }
         }
         noticeNode model dispatch
-        setupSection model dispatch
+        div {
+            attr.``class`` "settings-inline-status"
+            cond (EmailReadings.isConnected model) <| function
+                | true ->
+                    concat {
+                        span { attr.``class`` "status-pill status-pill-ok"; text Texts.emailReadingConnected }
+                        cond (EmailReadings.maskedRecipient model) <| function
+                            | Some masked -> span { attr.``class`` "muted"; text masked }
+                            | None -> empty ()
+                        button {
+                            attr.``type`` "button"
+                            attr.``class`` "ghost-button"
+                            on.click (fun _ -> openGoogleAccount ())
+                            text "Gerenciar Conta Google"
+                        }
+                    }
+                | false ->
+                    concat {
+                        span { attr.``class`` "status-pill status-pill-off"; text "Gmail não conectado" }
+                        span { attr.``class`` "muted"; text "Configure sua conta Google em um único lugar para enviar leituras." }
+                        button {
+                            attr.``type`` "button"
+                            attr.``class`` "summary-primary"
+                            "data-testid" => "email-open-google-account"
+                            on.click (fun _ -> openGoogleAccount ())
+                            text "Configurar Conta Google"
+                        }
+                    }
+        }
         sendSection model dispatch
         scheduleSection model dispatch
         deliveriesSection model dispatch
