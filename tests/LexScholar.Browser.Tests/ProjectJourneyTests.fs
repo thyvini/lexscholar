@@ -35,7 +35,9 @@ let private expectSelectable (page: IPage) (name: string) = task {
 
 let private select (page: IPage) (name: string) = task {
     do! Ui.openProjectMenu page
-    do! Ui.click (Ui.button (row page name) Texts.select) }
+    do! Ui.click (Ui.button (row page name) Texts.select)
+    do! Assertions.Expect(page.Locator(".project-switcher-name")).ToHaveTextAsync(name)
+    do! Assertions.Expect(page.GetByTestId("project-switcher-menu")).ToHaveCountAsync(0) }
 
 [<Theory; InlineData "chromium"; InlineData "firefox"; Trait("Task", "T015"); Trait("Category", "Browser")>]
 let ``active project title sits beside metadata inside the project switcher`` (browserName: string) =
