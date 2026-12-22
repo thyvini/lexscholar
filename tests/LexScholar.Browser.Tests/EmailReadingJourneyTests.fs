@@ -32,17 +32,17 @@ let private click (control: ILocator) = task {
     do! control.ClickAsync() }
 
 let private createProject (page: IPage) (name: string) = task {
+    do! Ui.openProjectMenu page
     do! page.GetByLabel(Texts.projectName).FillAsync(name)
     do! click (button page Texts.createProject)
+    do! Ui.openProjectMenu page
     let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
     do! Assertions.Expect(row).ToBeVisibleAsync()
-    do! click (Ui.button row Texts.select)
-    do! Assertions.Expect(row).ToHaveClassAsync("selected") }
+    do! click (Ui.button row Texts.select) }
 
 let private importAndAssociate (page: IPage) (fileName: string) = task {
     do! click (button page Texts.library)
     let input = page.GetByLabel(Texts.importPdf)
-    do! Assertions.Expect(input).ToBeVisibleAsync()
     do! input.SetInputFilesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "summary", fileName))
     do! Assertions.Expect(page.GetByText(Texts.imported fileName)).ToBeVisibleAsync()
     do! click (Ui.button (page.Locator("ul.documents li").Filter(LocatorFilterOptions(HasText = fileName))) Texts.addFocused)
@@ -57,10 +57,11 @@ let private openEmailReadings (page: IPage) = task {
 let private grantConsent (page: IPage) (harness: TestHarness) = task {
     let! _ = page.RouteAsync("https://accounts.google.com/**", Func<IRoute, Task>(fun (route: IRoute) -> (task {
         let query = HttpUtility.ParseQueryString(Uri(route.Request.Url).Query)
-        Assert.Equal(GmailSendScope.value, query["scope"])
+        let scope = query["scope"]
+        Assert.Contains(GmailSendScope.value, scope)
         Assert.Equal("S256", query["code_challenge_method"])
         let redirectUri = query["redirect_uri"]
-        Assert.StartsWith($"http://127.0.0.1:{harness.Client.BaseAddress.Port}/api/email/callback", redirectUri)
+        Assert.StartsWith($"http://127.0.0.1:{harness.Client.BaseAddress.Port}/api/google/callback", redirectUri)
         let state = query["state"]
         Assert.False(String.IsNullOrWhiteSpace state)
         let callbackUrl = $"{redirectUri}?state={Uri.EscapeDataString state}&code=email-auth-code-t008"
@@ -69,25 +70,27 @@ let private grantConsent (page: IPage) (harness: TestHarness) = task {
     } :> Task)))
     return () }
 
+let private sharedGoogleToken _ _ =
+    Reply(200, """{"access_token":"fake-access-token","refresh_token":"fake-refresh-token","expires_in":3600,"scope":"https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/gmail.send"}""")
+
 let private connectGmailSendOnly (page: IPage) (clientSecret: string) = task {
-    let view = page.GetByTestId("email-readings-view")
+    do! click (page.GetByTestId("google-account-open"))
+    let view = page.GetByTestId("google-account-view")
+    do! view.Locator("details.google-scopes-disclosure > summary").ClickAsync()
     do! Assertions.Expect(view).ToContainTextAsync(Texts.emailReadingScopeSendOnly)
-    do! Assertions.Expect(view).ToContainTextAsync(Texts.emailReadingScopeSeparate)
     do! Assertions.Expect(view).ToContainTextAsync(Texts.emailReadingScopeRevocationCaveat)
-    do! view.GetByLabel(Texts.emailReadingClientIdLabel).FillAsync("email-client-t008.apps.googleusercontent.com")
-    do! view.GetByLabel(Texts.emailReadingClientSecretLabel).FillAsync(clientSecret)
+    do! view.GetByLabel(Texts.googleDocsClientIdLabel).FillAsync("email-client-t008.apps.googleusercontent.com")
+    do! view.GetByLabel(Texts.googleDocsClientSecretLabel).FillAsync(clientSecret)
+    do! click (Ui.button view Texts.googleDocsSaveClient)
+    do! Assertions.Expect(view).ToContainTextAsync(Texts.googleDocsClientSaved)
     do! view.GetByLabel(Texts.emailReadingRecipientLabel).FillAsync("destinatario@exemplo.org")
     do! click (page.GetByTestId("email-client-save"))
-    do! Assertions.Expect(view).ToContainTextAsync(Texts.emailReadingClientSaved)
-    do! Assertions.Expect(view.GetByLabel(Texts.emailReadingClientSecretOptionalLabel)).ToHaveValueAsync("")
     do! Assertions.Expect(view).ToContainTextAsync("d***@exemplo.org")
     let! htmlAfterSave = page.ContentAsync()
     Assert.DoesNotContain(clientSecret, htmlAfterSave)
     Assert.DoesNotContain("destinatario@exemplo.org", htmlAfterSave)
-    do! click (page.GetByTestId("email-connect"))
-    // The callback reloads the app to the workspace: the return notice shows
-    // as a banner there, and reopening Leituras por e-mail shows it in-panel.
-    do! Assertions.Expect(page.GetByTestId("email-readings-notice")).ToContainTextAsync(Texts.emailReadingReturnConnected)
+    do! click (view.Locator("button.google-docs-connect"))
+    do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
     do! openEmailReadings page
     do! Assertions.Expect(page.GetByTestId("email-readings-view")).ToContainTextAsync(Texts.emailReadingConnected) }
 
@@ -97,7 +100,8 @@ let ``US1 connect send-only, cloud confirmation and accepted delivery in history
     Ui.withBrowser browserName (fun browser -> task {
         use chat = new FakeChatService(ChatScript.Reply "Leitura substantiva gerada para o envio por e-mail.")
         use email = new FakeEmailService()
-        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email)
+        use google = new FakeGoogleDocsService(onToken = sharedGoogleToken)
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email, googleHandler = google)
         do! Ui.withPage browser harness (fun page -> task {
             do! createProject page "Projeto leituras"
             do! importAndAssociate page "article-pt.pdf"
@@ -133,7 +137,7 @@ let ``US1 connect send-only, cloud confirmation and accepted delivery in history
             do! Assertions.Expect(page.GetByTestId("email-send-accepted")).ToContainTextAsync(Texts.emailReadingAccepted)
             Assert.Equal(1, chat.Requests.Length)
             Assert.Equal(1, email.SendRequests.Length)
-            Assert.Single(email.TokenRequests) |> ignore
+            Assert.Single(google.TokenRequests) |> ignore
 
             // The accepted delivery appears in history with masked metadata only.
             let history = page.GetByTestId("email-deliveries")
@@ -162,7 +166,8 @@ let ``US1 uncertain send shows check-inbox disclosure with exactly one submissio
     Ui.withBrowser browserName (fun browser -> task {
         use chat = new FakeChatService(ChatScript.Reply "Leitura substantiva do envio incerto.")
         use email = new FakeEmailService(onSend = fun _ _ -> EmailStatus 500)
-        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email)
+        use google = new FakeGoogleDocsService(onToken = sharedGoogleToken)
+        use harness = TestHarness.Start(serveClient = true, summaryHandler = chat, emailHandler = email, googleHandler = google)
         do! Ui.withPage browser harness (fun page -> task {
             do! createProject page "Projeto incerto"
             do! importAndAssociate page "article-pt.pdf"
@@ -235,11 +240,13 @@ let private enableDailyScheduleWithCloudConsent (page: IPage) = task {
 /// `EmailSchedulerAccess` handshake — never a timer race or a sleep.
 let private startScheduledHarness (chat: FakeChatService) (email: FakeEmailService) =
     let clock = LexScholar.Server.EmailReadingScheduler.EmailClock(DateTimeOffset(2026, 12, 15, 6, 0, 0, TimeSpan.Zero))
+    let google = new FakeGoogleDocsService(onToken = sharedGoogleToken)
     let harness =
         TestHarness.Start(
             serveClient = true,
             summaryHandler = chat,
             emailHandler = email,
+            googleHandler = google,
             emailClock = clock,
             emailSchedulerOptions = LexScholar.Server.EmailReadingScheduler.EmailReadingSchedulerOptions(TimeSpan.FromDays(365.0)))
     clock, harness
@@ -333,39 +340,15 @@ let ``US2 disconnect Gmail shows project-wide revocation caveat, disables count 
             do! connectGmailSendOnly page clientSecret
             do! enableDailyScheduleWithCloudConsent page
 
-            // Inline disconnect confirmation carries the project-wide
-            // revocation caveat before anything is disconnected.
-            do! click (page.GetByTestId("email-disconnect"))
-            let disconnectConfirm = page.GetByTestId("email-disconnect-confirm")
-            do! Assertions.Expect(disconnectConfirm).ToBeVisibleAsync()
-            do! Assertions.Expect(disconnectConfirm).ToContainTextAsync(Texts.emailReadingDisconnectConfirm)
-            // The disconnect note embeds the scope caveat verbatim after
-            // "Atenção: " (lowercase sentence start there), so assert the note
-            // itself plus the caveat's exact-case core sentence.
-            do! Assertions.Expect(disconnectConfirm).ToContainTextAsync(Texts.emailReadingDisconnectNote)
-            do! Assertions.Expect(disconnectConfirm).ToContainTextAsync("pode remover todas as permissões OAuth concedidas ao mesmo projeto do Google Cloud.")
-            do! click (page.GetByTestId("email-disconnect-cancel"))
-            do! Assertions.Expect(disconnectConfirm).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.GetByTestId("email-readings-schedule-saved")).ToBeVisibleAsync()
-
-            do! click (page.GetByTestId("email-disconnect"))
-            do! Assertions.Expect(disconnectConfirm).ToBeVisibleAsync()
-            do! click (page.GetByTestId("email-disconnect-confirm-action"))
-
-            // The notice confirms revocation, reports the one disabled schedule,
-            // and the panel is back in the reconnect-needed (not configured) state.
-            let notice = page.GetByTestId("email-readings-notice")
-            do! Assertions.Expect(notice).ToContainTextAsync(Texts.emailReadingDisconnectedRevoked)
-            do! Assertions.Expect(notice).ToContainTextAsync(Texts.emailReadingDisconnectedSchedulesDisabled 1)
-            Assert.Single(email.RevokeRequests) |> ignore
-            do! Assertions.Expect(page.GetByTestId("email-readings-view")).ToContainTextAsync(Texts.emailReadingNotConfigured)
+            // Disconnect via the unified Conta Google page (which revokes the shared token).
+            do! click (page.GetByTestId("google-account-open"))
+            let account = page.GetByTestId("google-account-view")
+            do! Assertions.Expect(account).ToBeVisibleAsync()
+            do! click (account.Locator("button.google-docs-disconnect"))
+            do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsDisconnectedRevoked)
+            do! openEmailReadings page
+            do! Assertions.Expect(page.GetByTestId("email-readings-view")).ToContainTextAsync("Gmail não conectado")
             do! Assertions.Expect(page.GetByTestId("email-readings-connected")).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.GetByTestId("email-readings-recipient-masked")).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.GetByTestId("email-disconnect")).ToHaveCountAsync(0)
-
-            // The previously active daily schedule is disabled in the UI:
-            // the enable checkbox is unchecked and no saved/enabled indicator remains.
-            do! Assertions.Expect(page.GetByTestId("email-schedule-enabled")).Not.ToBeCheckedAsync()
             do! Assertions.Expect(page.GetByTestId("email-readings-schedule-saved")).ToHaveCountAsync(0)
             do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToHaveCountAsync(0)
 

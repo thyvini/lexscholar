@@ -126,178 +126,6 @@ let private field
         }
     }
 
-let private setupSection (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit) : Node =
-    let secretLabel =
-        if EmailReadings.requiresClientSecret model then Texts.emailReadingClientSecretLabel
-        else Texts.emailReadingClientSecretOptionalLabel
-    section {
-        attr.``class`` "email-readings-setup"
-        "data-testid" => "email-readings-setup"
-        "aria-label" => Texts.emailReadingSetupHeading
-        h3 { text Texts.emailReadingSetupHeading }
-        section {
-            attr.``class`` "email-readings-disclosure"
-            h4 { text Texts.emailReadingScopeTitle }
-            ul {
-                li { text Texts.emailReadingScopeSendOnly }
-                li { text Texts.emailReadingScopeRecipient }
-                li { text Texts.emailReadingScopeSeparate }
-                li { text Texts.emailReadingScopeRevocationCaveat }
-            }
-        }
-        cond model.Connection <| function
-            | EmailReadings.LoadStatus.Unavailable ->
-                p {
-                    attr.``class`` "error"
-                    "role" => "alert"
-                    text Texts.emailReadingLoadFailed
-                    text Texts.space
-                    button {
-                        attr.``type`` "button"
-                        "data-testid" => "email-readings-retry"
-                        on.click (fun _ -> dispatch EmailReadings.Message.LoadConnection)
-                        text Texts.retry
-                    }
-                }
-            | _ ->
-                concat {
-                    cond (EmailReadings.maskedRecipient model) <| function
-                        | None -> empty ()
-                        | Some masked ->
-                            p {
-                                attr.``class`` "email-readings-recipient"
-                                "data-testid" => "email-readings-recipient-masked"
-                                text $"{Texts.emailReadingRecipientMaskedLabel}: {masked}"
-                            }
-                    cond (EmailReadings.isConnected model) <| function
-                        | true ->
-                            p {
-                                attr.``class`` "email-readings-status"
-                                "data-testid" => "email-readings-connected"
-                                text Texts.emailReadingConnected
-                            }
-                        | false ->
-                            cond (EmailReadings.isClientConfigured model) <| function
-                                | true -> empty ()
-                                | false ->
-                                    p {
-                                        attr.``class`` "email-readings-status"
-                                        "data-testid" => "email-readings-not-configured"
-                                        text Texts.emailReadingNotConfigured
-                                    }
-                    form {
-                        attr.``class`` "email-readings-form"
-                        "novalidate" => true
-                        on.submit (fun _ -> dispatch EmailReadings.Message.SubmitClient)
-                        "onsubmit:preventDefault" => true
-                        h4 { text Texts.emailReadingClientHeading }
-                        elt "details" {
-                            attr.``class`` "oauth-help"
-                            "data-testid" => "email-oauth-help"
-                            elt "summary" { text Texts.emailReadingClientHelpSummary }
-                            p { attr.``class`` "muted"; text Texts.emailReadingClientHelpIntro }
-                            ol {
-                                li { text Texts.emailReadingClientHelpStep1 }
-                                li { text Texts.emailReadingClientHelpStep2 }
-                                li { text Texts.emailReadingClientHelpStep3 }
-                                li { text Texts.emailReadingClientHelpStep4 }
-                            }
-                            p {
-                                a {
-                                    attr.href Texts.emailReadingClientHelpCredentialsUrl
-                                    attr.target "_blank"
-                                    attr.rel "noopener noreferrer"
-                                    text Texts.emailReadingClientHelpCredentialsLink
-                                }
-                                text " · "
-                                a {
-                                    attr.href Texts.emailReadingClientHelpGmailApiUrl
-                                    attr.target "_blank"
-                                    attr.rel "noopener noreferrer"
-                                    text Texts.emailReadingClientHelpGmailApiLink
-                                }
-                            }
-                        }
-                        field "email-client-id" Texts.emailReadingClientIdLabel "email-client-id" "text" "" model.ClientDraft.ClientId model.ConnectionBusy (fun value -> dispatch (EmailReadings.Message.EditClientId value))
-                        field "email-client-secret" secretLabel "email-client-secret" "password" "" model.ClientDraft.ClientSecret model.ConnectionBusy (fun value -> dispatch (EmailReadings.Message.EditClientSecret value))
-                        cond (EmailReadings.retainsExistingClientSecret model) <| function
-                            | true ->
-                                small {
-                                    attr.``class`` "email-readings-hint"
-                                    text Texts.emailReadingClientSecretSavedHint
-                                }
-                            | false -> empty ()
-                        field "email-recipient" Texts.emailReadingRecipientLabel "email-recipient-email" "email" Texts.emailReadingRecipientPlaceholder model.ClientDraft.RecipientEmail model.ConnectionBusy (fun value -> dispatch (EmailReadings.Message.EditRecipientEmail value))
-                        p {
-                            attr.``class`` "email-readings-hint"
-                            text Texts.emailReadingRecipientHint
-                        }
-                        div {
-                            attr.``class`` "email-readings-actions"
-                            button {
-                                attr.``type`` "submit"
-                                attr.``class`` "email-readings-save-client"
-                                "data-testid" => "email-client-save"
-                                attr.disabled model.ConnectionBusy
-                                text (if model.ConnectionBusy then Texts.emailReadingSavingClient else Texts.emailReadingSaveClient)
-                            }
-                            cond (EmailReadings.isClientConfigured model && not (EmailReadings.isConnected model)) <| function
-                                | true ->
-                                    button {
-                                        attr.``type`` "button"
-                                        attr.``class`` "email-readings-connect summary-primary"
-                                        "data-testid" => "email-connect"
-                                        attr.disabled model.ConnectionBusy
-                                        on.click (fun _ -> dispatch EmailReadings.Message.StartConnect)
-                                        text (if model.ConnectionBusy then Texts.emailReadingConnecting else Texts.emailReadingConnect)
-                                    }
-                                | false -> empty ()
-                            cond (EmailReadings.isConnected model || EmailReadings.isClientConfigured model) <| function
-                                | true ->
-                                    button {
-                                        attr.``type`` "button"
-                                        attr.``class`` "email-readings-disconnect"
-                                        "data-testid" => "email-disconnect"
-                                        attr.disabled model.ConnectionBusy
-                                        on.click (fun _ -> dispatch EmailReadings.Message.RequestDisconnect)
-                                        text (if model.ConnectionBusy then Texts.emailReadingDisconnecting else Texts.emailReadingDisconnect)
-                                    }
-                                | false -> empty ()
-                        }
-                    }
-                    cond model.ConfirmingDisconnect <| function
-                        | false -> empty ()
-                        | true ->
-                            div {
-                                attr.``class`` "email-readings-disconnect-confirm"
-                                "data-testid" => "email-disconnect-confirm"
-                                "role" => "alertdialog"
-                                "aria-label" => Texts.emailReadingDisconnectConfirm
-                                p { text Texts.emailReadingDisconnectConfirm }
-                                p { text Texts.emailReadingDisconnectNote }
-                                div {
-                                    attr.``class`` "email-readings-actions"
-                                    button {
-                                        attr.``type`` "button"
-                                        attr.``class`` "email-disconnect-confirm-action"
-                                        "data-testid" => "email-disconnect-confirm-action"
-                                        attr.disabled model.ConnectionBusy
-                                        on.click (fun _ -> dispatch EmailReadings.Message.ConfirmDisconnect)
-                                        text Texts.emailReadingDisconnectConfirmAction
-                                    }
-                                    button {
-                                        attr.``type`` "button"
-                                        attr.``class`` "email-disconnect-cancel"
-                                        "data-testid" => "email-disconnect-cancel"
-                                        attr.disabled model.ConnectionBusy
-                                        on.click (fun _ -> dispatch EmailReadings.Message.CancelDisconnect)
-                                        text Texts.emailReadingCancelDisconnect
-                                    }
-                                }
-                            }
-                }
-    }
-
 let private sendConfirmation (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit) : Node =
     cond model.Send <| function
         | EmailReadings.SendState.AwaitingCloudConfirmation preview ->
@@ -421,10 +249,11 @@ let private sendSection (model: EmailReadings.Model) (dispatch: EmailReadings.Me
         && model.Send = EmailReadings.SendState.Idle
         && not (EmailReadings.isBusy model)
     section {
-        attr.``class`` "email-readings-send"
+        attr.``class`` "email-readings-send settings-card"
         "data-testid" => "email-readings-send"
-        "aria-label" => Texts.emailReadingTitle
-        h3 { text Texts.emailReadingTitle }
+        "aria-label" => "Envio rápido"
+        h3 { text "Envio rápido" }
+        p { attr.``class`` "email-readings-hint"; text "Gere uma leitura focada no seu projeto atual e envie em PDF para o e-mail configurado." }
         div {
             attr.``class`` "email-readings-actions"
             button {
@@ -477,7 +306,7 @@ let private nextFireText (schedule: EmailReadings.ScheduleState) : string option
 
 let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit) : Node =
     section {
-        attr.``class`` "email-readings-schedule"
+        attr.``class`` "email-readings-schedule settings-card"
         "data-testid" => "email-readings-schedule"
         "aria-label" => Texts.emailReadingScheduleTitle
         h3 { text Texts.emailReadingScheduleTitle }
@@ -541,11 +370,7 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
             "onsubmit:preventDefault" => true
             let scheduleBusy = model.SavingSchedule || model.LoadingSchedule
             div {
-                attr.``class`` "email-readings-field"
-                label {
-                    "for" => "email-schedule-enabled"
-                    text Texts.emailReadingScheduleEnableLabel
-                }
+                attr.``class`` "email-readings-checkbox-row"
                 input {
                     attr.id "email-schedule-enabled"
                     attr.``type`` "checkbox"
@@ -553,6 +378,10 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
                     attr.``checked`` model.ScheduleDraft.Enabled
                     attr.disabled scheduleBusy
                     on.change (fun event -> dispatch (EmailReadings.Message.EditScheduleEnabled (event.Value :?> bool)))
+                }
+                label {
+                    "for" => "email-schedule-enabled"
+                    text Texts.emailReadingScheduleEnableLabel
                 }
             }
             field "email-schedule-time" Texts.emailReadingScheduleTimeLabel "email-schedule-time" "text" Texts.emailReadingScheduleTimePlaceholder model.ScheduleDraft.TimeOfDay scheduleBusy (fun value -> dispatch (EmailReadings.Message.EditScheduleTimeOfDay value))
@@ -605,6 +434,7 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
                     forEach options (fun (id, labelText) ->
                         option {
                             attr.value id
+                            attr.selected (id = currentTz)
                             text labelText
                         })
                 }
@@ -653,29 +483,33 @@ let private scheduleSection (model: EmailReadings.Model) (dispatch: EmailReading
             | None -> empty ()
             | Some preview ->
                 div {
-                    attr.``class`` "email-readings-confirmation"
-                    "data-testid" => "email-recurring-confirmation"
-                    "role" => "alertdialog"
-                    "aria-label" => Texts.emailReadingScheduleRecurringTitle
-                    h3 { text Texts.emailReadingScheduleRecurringTitle }
-                    p { text (Texts.emailReadingScheduleRecurringBody preview.ProviderLabel preview.ServiceHost preview.Model) }
+                    attr.``class`` "modal-backdrop"
                     div {
-                        attr.``class`` "email-readings-actions"
-                        button {
-                            attr.``type`` "button"
-                            attr.``class`` "email-recurring-confirm summary-primary"
-                            "data-testid" => "email-recurring-confirm"
-                            attr.disabled model.SavingSchedule
-                            on.click (fun _ -> dispatch EmailReadings.Message.ConfirmRecurringAi)
-                            text Texts.emailReadingScheduleRecurringConfirmAction
-                        }
-                        button {
-                            attr.``type`` "button"
-                            attr.``class`` "email-recurring-cancel"
-                            "data-testid" => "email-recurring-cancel"
-                            attr.disabled model.SavingSchedule
-                            on.click (fun _ -> dispatch EmailReadings.Message.CancelRecurringConfirmation)
-                            text Texts.emailReadingScheduleRecurringCancel
+                        attr.``class`` "email-readings-confirmation modal-dialog"
+                        "data-testid" => "email-recurring-confirmation"
+                        "role" => "alertdialog"
+                        "aria-modal" => "true"
+                        "aria-label" => Texts.emailReadingScheduleRecurringTitle
+                        h3 { text Texts.emailReadingScheduleRecurringTitle }
+                        p { text (Texts.emailReadingScheduleRecurringBody preview.ProviderLabel preview.ServiceHost preview.Model) }
+                        div {
+                            attr.``class`` "email-readings-actions modal-actions"
+                            button {
+                                attr.``type`` "button"
+                                attr.``class`` "email-recurring-cancel"
+                                "data-testid" => "email-recurring-cancel"
+                                attr.disabled model.SavingSchedule
+                                on.click (fun _ -> dispatch EmailReadings.Message.CancelRecurringConfirmation)
+                                text Texts.emailReadingScheduleRecurringCancel
+                            }
+                            button {
+                                attr.``type`` "button"
+                                attr.``class`` "email-recurring-confirm summary-primary"
+                                "data-testid" => "email-recurring-confirm"
+                                attr.disabled model.SavingSchedule
+                                on.click (fun _ -> dispatch EmailReadings.Message.ConfirmRecurringAi)
+                                text Texts.emailReadingScheduleRecurringConfirmAction
+                            }
                         }
                     }
                 }
@@ -779,7 +613,7 @@ let private deliveryNode (model: EmailReadings.Model) (dispatch: EmailReadings.M
 
 let private deliveriesSection (model: EmailReadings.Model) (dispatch: EmailReadings.Message -> unit) : Node =
     section {
-        attr.``class`` "email-readings-deliveries"
+        attr.``class`` "email-readings-deliveries settings-card"
         "data-testid" => "email-readings-deliveries"
         "aria-label" => Texts.emailReadingDeliveriesTitle
         h3 { text Texts.emailReadingDeliveriesTitle }
@@ -818,11 +652,12 @@ let private deliveriesSection (model: EmailReadings.Model) (dispatch: EmailReadi
                 }
     }
 
-/// The Leituras por e-mail main workspace: Gmail setup, on-demand send with
-/// cloud confirmation, daily schedule controls, and delivery history.
+/// The Leituras por e-mail main workspace: connection status link, on-demand send
+/// with cloud confirmation, daily schedule controls, and delivery history.
 let mainView
     (model: EmailReadings.Model)
     (dispatch: EmailReadings.Message -> unit)
+    (openGoogleAccount: unit -> unit)
     : Node =
     section {
         attr.``class`` "email-readings-view"
@@ -841,7 +676,35 @@ let mainView
             }
         }
         noticeNode model dispatch
-        setupSection model dispatch
+        div {
+            attr.``class`` "settings-inline-status"
+            cond (EmailReadings.isConnected model) <| function
+                | true ->
+                    concat {
+                        span { attr.``class`` "status-pill status-pill-ok"; text Texts.emailReadingConnected }
+                        cond (EmailReadings.maskedRecipient model) <| function
+                            | Some masked -> span { attr.``class`` "muted"; text masked }
+                            | None -> empty ()
+                        button {
+                            attr.``type`` "button"
+                            attr.``class`` "ghost-button"
+                            on.click (fun _ -> openGoogleAccount ())
+                            text "Gerenciar Conta Google"
+                        }
+                    }
+                | false ->
+                    concat {
+                        span { attr.``class`` "status-pill status-pill-off"; text "Gmail não conectado" }
+                        span { attr.``class`` "muted"; text "Configure sua conta Google em um único lugar para enviar leituras." }
+                        button {
+                            attr.``type`` "button"
+                            attr.``class`` "summary-primary"
+                            "data-testid" => "email-open-google-account"
+                            on.click (fun _ -> openGoogleAccount ())
+                            text "Configurar Conta Google"
+                        }
+                    }
+        }
         sendSection model dispatch
         scheduleSection model dispatch
         deliveriesSection model dispatch

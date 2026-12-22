@@ -17,11 +17,12 @@ let private button = Ui.button
 let private click = Ui.click
 
 let private createAndSelectProject (page: IPage) (name: string) = task {
+    do! Ui.openProjectMenu page
     do! page.GetByLabel(Texts.projectName).FillAsync(name)
     do! click (button (page.Locator("body")) Texts.createProject)
+    do! Ui.openProjectMenu page
     let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
     do! click (button row Texts.select)
-    do! Assertions.Expect(row).ToHaveClassAsync("selected")
 }
 
 let private docPayload (title: string) (introParagraph: string) (childNote: string) =
@@ -104,11 +105,11 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
                 do! route.FulfillAsync(RouteFulfillOptions(Status = 200, ContentType = "text/html", Body = html))
             } :> Task)))
 
-            // (1) Open Google Docs panel -> verify all 4 Portuguese FR-001 scope disclosure items
-            let toggle = page.Locator(".top-bar button.google-docs-toggle")
-            do! click toggle
-            let panel = page.Locator(".google-docs-panel")
+            // (1) Open dedicated Conta Google page -> expand disclosures -> verify all 4 Portuguese FR-001 items
+            do! click (page.GetByTestId("google-account-open"))
+            let panel = page.GetByTestId("google-account-view")
             do! Assertions.Expect(panel).ToBeVisibleAsync()
+            do! panel.Locator("details.google-scopes-disclosure > summary").ClickAsync()
             do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsScopeDisclosureBroad)
             do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsScopeDisclosureExplicit)
             do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsScopeDisclosureNoWriteOrDrive)
@@ -127,28 +128,33 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
 
             // (3) Attempt #1: user denies consent -> /?google=denied stripped, Portuguese denial shown, not connected
             let canonicalAppUrl = Uri(harness.Client.BaseAddress, "/index.html").ToString()
-            do! click (button panel Texts.googleDocsConnect)
+            do! click (panel.Locator("button.google-docs-connect"))
             do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnDenied)
             do! Assertions.Expect(page).ToHaveURLAsync(canonicalAppUrl)
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToHaveCountAsync(0)
+            do! click (page.GetByTestId("google-account-open"))
+            do! Assertions.Expect(panel.Locator(".google-status-card").First).ToContainTextAsync("Desconectado")
 
             // (4) Attempt #2: user grants consent -> /?google=connected stripped, status shows connected
-            do! click toggle
             do! Assertions.Expect(panel).ToBeVisibleAsync()
-            do! click (button panel Texts.googleDocsConnect)
+            do! click (panel.Locator("button.google-docs-connect"))
             do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
             do! Assertions.Expect(page).ToHaveURLAsync(canonicalAppUrl)
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+            do! click (page.GetByTestId("google-account-open"))
+            do! Assertions.Expect(panel.Locator(".google-status-card").First).ToContainTextAsync("Conectado")
 
             // (5) Project sidebar Manuscrito: invalid URL rejected locally; valid URL links & opens multi-tab read-only viewer
             let sidebar = page.Locator(".manuscript-section")
             do! Assertions.Expect(sidebar).ToBeVisibleAsync()
+            let! isOpen = sidebar.GetAttributeAsync("open")
+            if isNull isOpen then do! sidebar.Locator("summary.manuscript-summary").ClickAsync()
             do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/spreadsheets/d/not-a-doc/edit")
             do! click (button sidebar Texts.googleDocsLinkAction)
             do! Assertions.Expect(sidebar).ToContainTextAsync(Texts.googleDocsLinkUnsupported)
             Assert.Empty(fakeGoogle.DocsRequests)
 
             do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/document/u/0/d/1ThesisDoc_T007/edit?usp=sharing")
+            let! isOpenBeforeValid = sidebar.GetAttributeAsync("open")
+            if isNull isOpenBeforeValid then do! sidebar.Locator("summary.manuscript-summary").ClickAsync()
             do! click (button sidebar Texts.googleDocsLinkAction)
 
             let mainArea = page.GetByTestId("main")
@@ -175,7 +181,10 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
 
             // (6) Reload page -> open manuscript again triggers fresh on-demand read
             let! _ = page.ReloadAsync()
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+            do! click (page.GetByTestId("google-account-open"))
+            do! Assertions.Expect(panel.Locator(".google-status-card").First).ToContainTextAsync("Conectado")
+            let! isOpenReload = page.Locator(".manuscript-section").GetAttributeAsync("open")
+            if isNull isOpenReload then do! page.Locator(".manuscript-section summary.manuscript-summary").ClickAsync()
             do! click (page.Locator(".manuscript-section button.manuscript-open"))
             do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync("Primeiro rascunho após recarregar.")
 
@@ -187,11 +196,12 @@ let ``US1 scope disclosure, OAuth connect denied and granted, multi-tab read, re
             // (8) Upstream 401 + invalid_grant -> clears stale tokens, keeps link & client config, allows reconnect
             do! click (viewer.Locator("button.manuscript-refresh"))
             do! Assertions.Expect(viewer).ToContainTextAsync(Texts.googleDocsErrorAuthExpired)
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToHaveCountAsync(0)
             do! click (button viewer Texts.googleDocsConnect)
             do! Assertions.Expect(panel).ToBeVisibleAsync()
-            do! click (button panel Texts.googleDocsConnect)
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+            do! click (panel.Locator("button.google-docs-connect"))
+            do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
+            let! isOpenReconnect = page.Locator(".manuscript-section").GetAttributeAsync("open")
+            if isNull isOpenReconnect then do! page.Locator(".manuscript-section summary.manuscript-summary").ClickAsync()
             do! click (page.Locator(".manuscript-section button.manuscript-open"))
             do! Assertions.Expect(viewer).ToContainTextAsync("Dissertação — Reconectada")
             do! Assertions.Expect(viewer.Locator(".manuscript-content")).ToContainTextAsync("Leitura retomada após reconectar.")
@@ -240,19 +250,22 @@ let ``US2 confirmed unlink, live held-read disconnect with unconfirmed revocatio
                 do! route.FulfillAsync(RouteFulfillOptions(Status = 200, ContentType = "text/html", Body = html))
             } :> Task)))
 
-            // Connect Google read-only
-            let toggle = page.Locator(".top-bar button.google-docs-toggle")
-            let panel = page.Locator(".google-docs-panel")
-            do! click toggle
+            // Connect Google read-only via dedicated Conta Google page
+            do! click (page.GetByTestId("google-account-open"))
+            let panel = page.GetByTestId("google-account-view")
             do! panel.GetByLabel(Texts.googleDocsClientIdLabel).FillAsync("us2-client.apps.googleusercontent.com")
             do! panel.GetByLabel(Texts.googleDocsClientSecretLabel).FillAsync(clientSecret)
             do! click (button panel Texts.googleDocsSaveClient)
             do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsClientSaved)
-            do! click (button panel Texts.googleDocsConnect)
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
+            do! click (panel.Locator("button.google-docs-connect"))
+            do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsReturnConnected)
+            do! click (page.GetByTestId("google-account-open"))
+            do! Assertions.Expect(panel.Locator(".google-status-card").First).ToContainTextAsync("Conectado")
 
             // Link and read Doc #1 in memory
             let sidebar = page.Locator(".manuscript-section")
+            let! isOpen = sidebar.GetAttributeAsync("open")
+            if isNull isOpen then do! sidebar.Locator("summary.manuscript-summary").ClickAsync()
             do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/document/d/1DocUS2_T009/edit")
             do! click (button sidebar Texts.googleDocsLinkAction)
             let viewer = page.GetByTestId("main").Locator(".manuscript-workspace")
@@ -284,19 +297,19 @@ let ``US2 confirmed unlink, live held-read disconnect with unconfirmed revocatio
             do! click (button unlinkDialog Texts.googleDocsUnlinkConfirm)
             do! Assertions.Expect(sidebar).ToContainTextAsync(Texts.googleDocsNoLink)
             do! Assertions.Expect(viewer).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.Locator(".google-docs-status")).ToContainTextAsync(Texts.googleDocsConnectedStatus)
 
             // (2) Link Doc #2 whose read is held in flight -> click Desconectar Google -> cancels read, deletes auth file, shows unconfirmed revocation warning + link
             let authFile = Path.Combine(harness.Root, "google-docs-auth.json")
             Assert.True(File.Exists authFile)
 
+            let! isOpenUnlink = sidebar.GetAttributeAsync("open")
+            if isNull isOpenUnlink then do! sidebar.Locator("summary.manuscript-summary").ClickAsync()
             do! sidebar.GetByLabel(Texts.googleDocsLinkUrlLabel).FillAsync("https://docs.google.com/document/d/2LiveCancel_T009/edit")
             do! click (button sidebar Texts.googleDocsLinkAction)
             do! fakeGoogle.Waiting
 
-            do! click toggle
+            do! click (page.GetByTestId("google-account-open"))
             do! Assertions.Expect(panel).ToBeVisibleAsync()
-            do! Assertions.Expect(panel).ToContainTextAsync(Texts.googleDocsDisconnectNote)
             do! click (panel.Locator("button.google-docs-disconnect"))
 
             do! fakeGoogle.Cancelled

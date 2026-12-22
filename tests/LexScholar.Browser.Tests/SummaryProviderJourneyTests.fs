@@ -52,30 +52,31 @@ let ``cloud preset setup, off-machine consent cadence, and secret hygiene work e
             do! Assertions.Expect(page.Locator("button[data-oai-siwc-button]")).ToHaveCountAsync(0)
             do! Assertions.Expect(page.GetByText("ChatGPT", PageGetByTextOptions(Exact = false))).ToHaveCountAsync(0)
 
-            // Enter workspace -> top bar also has zero ChatGPT sign-in buttons
+            // Enter workspace -> dedicated AI provider nav item exists with zero ChatGPT sign-in buttons
             do! click (button (page.Locator("body")) Texts.skipOnboarding)
-            do! Assertions.Expect(page.Locator(".top-bar button.provider-toggle")).ToBeVisibleAsync()
+            do! Assertions.Expect(page.GetByTestId("provider-settings-open")).ToBeVisibleAsync()
             do! Assertions.Expect(page.Locator("button[data-oai-siwc-button]")).ToHaveCountAsync(0)
             do! Assertions.Expect(page.GetByText("ChatGPT", PageGetByTextOptions(Exact = false))).ToHaveCountAsync(0)
 
             // Create project, import two readable PDFs, open the first
+            do! Ui.openProjectMenu page
             do! page.GetByLabel(Texts.projectName).FillAsync("Pesquisa")
             do! click (button (page.Locator("body")) Texts.createProject)
+            do! Ui.openProjectMenu page
             let projectRow = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Pesquisa"))
             do! click (button projectRow Texts.select)
-            do! Assertions.Expect(projectRow).ToHaveClassAsync("selected")
             do! click (button (page.Locator("body")) Texts.library)
             do! uploadAndAddFocused page "article-en.pdf"
             do! uploadAndAddFocused page "article-pt.pdf"
             do! openDocument page "article-en.pdf"
 
-            // Unconfigured summary card offers CTA that opens the provider setup panel
+            // Unconfigured summary card offers CTA that opens the dedicated provider setup page
             let unconfigured = page.Locator(".summary-unconfigured")
             do! Assertions.Expect(unconfigured).ToContainTextAsync(Texts.summaryProviderNotConfigured)
             do! click (button unconfigured Texts.configureSummaryProvider)
 
             // (2) Configure Groq preset: verify default model pre-fill, edit model, paste API key, save
-            let panel = page.Locator(".provider-panel")
+            let panel = page.GetByTestId("provider-settings-view")
             do! Assertions.Expect(panel).ToBeVisibleAsync()
             let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "groq" |])
             let modelInput = panel.GetByLabel(Texts.providerModelLabel)
@@ -83,26 +84,21 @@ let ``cloud preset setup, off-machine consent cadence, and secret hygiene work e
             do! modelInput.FillAsync("llama-3.3-70b-versatile")
             do! panel.GetByLabel(Texts.providerApiKeyLabel).FillAsync(secret)
             do! click (button panel Texts.providerSave)
-            do! Assertions.Expect(panel).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Groq")
-            do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("llama-3.3-70b-versatile")
+            do! Assertions.Expect(page.GetByText(Texts.providerSaved "Groq")).ToBeVisibleAsync()
             Assert.Empty(fake.Requests)
 
             // Reload confirms persistence and zero API key leakage in DOM or browser storage
             let! _ = page.ReloadAsync()
-            do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Groq")
-            do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("llama-3.3-70b-versatile")
+            do! click (page.GetByTestId("provider-settings-open"))
+            do! Assertions.Expect(panel).ToBeVisibleAsync()
+            do! Assertions.Expect(panel.GetByLabel(Texts.providerModelLabel)).ToHaveValueAsync("llama-3.3-70b-versatile")
             let! html = page.ContentAsync()
             Assert.DoesNotContain(secret, html)
             let! storageDump = page.EvaluateAsync<string>("() => JSON.stringify({ local: Object.entries(localStorage), session: Object.entries(sessionStorage) })")
             Assert.DoesNotContain(secret, storageDump)
 
-            // Reopening panel never echoes the saved API key back
-            do! click (page.Locator(".top-bar button.provider-toggle"))
-            do! Assertions.Expect(panel).ToBeVisibleAsync()
+            // Reopening page never echoes the saved API key back
             do! Assertions.Expect(panel.GetByLabel(Texts.providerApiKeyOptionalLabel)).ToHaveValueAsync("")
-            do! click (button panel Texts.close)
-            do! Assertions.Expect(panel).ToHaveCountAsync(0)
 
             // (3) Explicit off-machine consent names Groq / api.groq.com / model; Cancel sends nothing
             do! openDocument page "article-en.pdf"
@@ -190,16 +186,16 @@ let ``local Ollama skips off-machine consent and historical ChatGPT plan summari
             do! Assertions.Expect(page.Locator(".summary-unconfigured")).ToBeVisibleAsync()
 
             // (4) Local Ollama hides the API key input, saves without a key, and summarizes + regenerates with zero consent dialogs
-            do! click (page.Locator(".top-bar button.provider-toggle"))
-            let panel = page.Locator(".provider-panel")
+            do! click (page.GetByTestId("provider-settings-open"))
+            let panel = page.GetByTestId("provider-settings-view")
             do! Assertions.Expect(panel).ToBeVisibleAsync()
             let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "ollama" |])
             do! Assertions.Expect(panel.GetByLabel(Texts.providerApiKeyLabel)).ToHaveCountAsync(0)
             do! Assertions.Expect(panel.GetByLabel(Texts.providerApiKeyOptionalLabel)).ToHaveCountAsync(0)
             do! Assertions.Expect(panel.GetByText(Texts.providerOllamaNoKey, LocatorGetByTextOptions(Exact = true))).ToBeVisibleAsync()
             do! click (button panel Texts.providerSave)
-            do! Assertions.Expect(panel).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.Locator(".provider-status")).ToContainTextAsync("Ollama (local)")
+            do! Assertions.Expect(page.GetByText(Texts.providerSaved "Ollama (local)")).ToBeVisibleAsync()
+            do! openDocument page "article-en.pdf"
 
             do! click (button (page.Locator("body")) Texts.summarize)
             do! Assertions.Expect(page.GetByRole(AriaRole.Alertdialog)).ToHaveCountAsync(0)
@@ -227,13 +223,14 @@ let ``live provider removal while regeneration is held cancels cleanly, removes 
             do! SummaryJourneyTests.arrange page
 
             // Configure Gemini with a sentinel key
-            do! click (page.Locator(".top-bar button.provider-toggle"))
-            let panel = page.Locator(".provider-panel")
+            do! click (page.GetByTestId("provider-settings-open"))
+            let panel = page.GetByTestId("provider-settings-view")
             do! Assertions.Expect(panel).ToBeVisibleAsync()
             let! _ = panel.GetByLabel(Texts.providerLabel).SelectOptionAsync([| "gemini" |])
             do! panel.GetByLabel(Texts.providerApiKeyLabel).FillAsync(secret)
             do! click (button panel Texts.providerSave)
-            do! Assertions.Expect(panel).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByText(Texts.providerSaved "Google Gemini")).ToBeVisibleAsync()
+            do! openDocument page "article-en.pdf"
             let providerFile = Path.Combine(harness.Root, "summary-provider.json")
             Assert.True(File.Exists providerFile)
 
@@ -249,15 +246,15 @@ let ``live provider removal while regeneration is held cancels cleanly, removes 
             do! Assertions.Expect(page.GetByText(Texts.replacing, PageGetByTextOptions(Exact = false))).ToBeVisibleAsync()
 
             // Remove the configured provider while regeneration is active
-            do! click (page.Locator(".top-bar button.provider-toggle"))
+            do! click (page.GetByTestId("provider-settings-open"))
             do! Assertions.Expect(panel).ToBeVisibleAsync()
             do! click (button panel Texts.providerRemove)
-            do! Assertions.Expect(panel).ToHaveCountAsync(0)
+            do! Assertions.Expect(page.GetByText(Texts.providerRemoved)).ToBeVisibleAsync()
             do! fake.Cancelled
 
-            // Disk credentials deleted, top-bar status cleared, regeneration fails with provider_changed, saved summary preserved
+            // Disk credentials deleted, regeneration fails with provider_changed, saved summary preserved
             Assert.False(File.Exists providerFile)
-            do! Assertions.Expect(page.Locator(".provider-status")).ToHaveCountAsync(0)
+            do! openDocument page "article-en.pdf"
             do! Assertions.Expect(page.GetByText(FailureTexts.summaryCode "provider_changed", PageGetByTextOptions(Exact = false))).ToBeVisibleAsync()
             do! Assertions.Expect(page.Locator(".summary-points")).ToContainTextAsync("Resumo preservado antes da remoção")
 

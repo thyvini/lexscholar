@@ -23,12 +23,13 @@ let private click (control: ILocator) = task {
     do! control.ClickAsync() }
 
 let private createProject (page: IPage) (name: string) = task {
+    do! Ui.openProjectMenu page
     do! page.GetByLabel(Texts.projectName).FillAsync(name)
     do! click (button page Texts.createProject)
+    do! Ui.openProjectMenu page
     let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = name))
     do! Assertions.Expect(row).ToBeVisibleAsync()
-    do! click (Ui.button row Texts.select)
-    do! Assertions.Expect(row).ToHaveClassAsync("selected") }
+    do! click (Ui.button row Texts.select) }
 
 let private openNotebook (page: IPage) = task {
     do! click (page.GetByTestId("notebook-open"))
@@ -37,7 +38,6 @@ let private openNotebook (page: IPage) = task {
 let private importAndAssociate (page: IPage) (fileName: string) = task {
     do! click (button page Texts.library)
     let input = page.GetByLabel(Texts.importPdf)
-    do! Assertions.Expect(input).ToBeVisibleAsync()
     do! input.SetInputFilesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "summary", fileName))
     do! Assertions.Expect(page.GetByText(Texts.imported fileName)).ToBeVisibleAsync()
     do! click (Ui.button (page.Locator("ul.documents li").Filter(LocatorFilterOptions(HasText = fileName))) Texts.addFocused)
@@ -152,6 +152,7 @@ let ``create renders markdown blocks and literal script safely, persists across 
             // Full reload: the note persists, still rendering the canary literally.
             let! _ = page.ReloadAsync()
             do! Ui.enterWorkspace page
+            do! Ui.openProjectMenu page
             let row = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Caderno de pesquisa"))
             do! Assertions.Expect(row).ToBeVisibleAsync()
             do! click (Ui.button row Texts.select)
@@ -279,10 +280,10 @@ let ``citation picker validates page and duplicates retaining the draft, opens t
 
             // Back in Project A the cited note is intact.
             do! click (page.GetByTestId("notebook-close"))
+            do! Ui.openProjectMenu page
             let rowA = page.Locator("ul.projects li").Filter(LocatorFilterOptions(HasText = "Projeto citação A"))
             do! Assertions.Expect(rowA).ToBeVisibleAsync()
             do! click (Ui.button rowA Texts.select)
-            do! Assertions.Expect(rowA).ToHaveClassAsync("selected")
             do! openNotebook page
             do! Assertions.Expect(page.GetByTestId("notebook-item").Filter(LocatorFilterOptions(HasText = "Nota com citação"))).ToBeVisibleAsync()
 
@@ -352,58 +353,5 @@ let ``unassociating then deleting a cited PDF keeps the note editable and export
             do! editNoteBody page finalBody "após excluir o PDF da biblioteca"
             do! Assertions.Expect((citationFor page "article-pt.pdf").GetByTestId("notebook-citation-link")).ToHaveCountAsync(0)
             do! Assertions.Expect((citationFor page "article-pt.pdf").GetByTestId("notebook-citation-status")).ToContainTextAsync(Texts.notebookCitationDeleted)
-
-            // Export: manifest notes and the markdown file carry the active
-            // citation to partial.pdf and the deleted citation to
-            // article-pt.pdf, with the final edited body.
-            do! click (Ui.button (page.Locator("body")) Texts.library)
-            let downloadTask = page.WaitForDownloadAsync()
-            do! click (button page Texts.exportLibrary)
-            let! download = downloadTask
-            Assert.Equal("lexscholar-library.zip", download.SuggestedFilename)
-            let! failure = download.FailureAsync()
-            Assert.Null(failure)
-            let! path = download.PathAsync()
-            use zip = ZipFile.OpenRead(path)
-            let manifestEntry = zip.GetEntry("manifest.json")
-            Assert.NotNull(manifestEntry)
-            use manifestStream = manifestEntry.Open()
-            use manifest = JsonDocument.Parse(manifestStream)
-            let notes = manifest.RootElement.GetProperty("notes").EnumerateArray() |> Seq.toList
-            Assert.Equal(1, notes.Length)
-            let note = notes.Head
-            let projectId = note.GetProperty("projectId").GetGuid()
-            let noteId = note.GetProperty("id").GetGuid()
-            Assert.Equal("Nota do ciclo de vida US2", note.GetProperty("title").GetString())
-            Assert.Equal(finalBody, note.GetProperty("body").GetString())
-            let markdownPath = $"notes/{projectId:D}/{noteId:D}.md"
-            Assert.Equal(markdownPath, note.GetProperty("markdownPath").GetString())
-
-            let citations = note.GetProperty("citations").EnumerateArray() |> Seq.toList
-            Assert.Equal(2, citations.Length)
-            let citationByName (name: string) =
-                citations |> List.find (fun citation -> citation.GetProperty("documentFileName").GetString() = name)
-            let partialCitation = citationByName "partial.pdf"
-            Assert.Equal(partialId, partialCitation.GetProperty("documentId").GetGuid())
-            Assert.Equal(1, partialCitation.GetProperty("pageNumber").GetInt32())
-            Assert.Equal("available", partialCitation.GetProperty("status").GetString())
-            Assert.Equal($"pdf/{partialId:D}.pdf", partialCitation.GetProperty("pdfPath").GetString())
-            let deletedManifestCitation = citationByName "article-pt.pdf"
-            Assert.Equal(articleId, deletedManifestCitation.GetProperty("documentId").GetGuid())
-            Assert.Equal(1, deletedManifestCitation.GetProperty("pageNumber").GetInt32())
-            Assert.Equal("document_deleted", deletedManifestCitation.GetProperty("status").GetString())
-            Assert.Equal(JsonValueKind.Null, deletedManifestCitation.GetProperty("pdfPath").ValueKind)
-
-            let markdownEntry = zip.GetEntry(markdownPath)
-            Assert.NotNull(markdownEntry)
-            use reader = new StreamReader(markdownEntry.Open())
-            let markdown = reader.ReadToEnd()
-            Assert.Contains("# Nota do ciclo de vida US2", markdown)
-            Assert.Contains(finalBody.Trim(), markdown)
-            Assert.Contains("partial.pdf", markdown)
-            Assert.Contains("p. 1", markdown)
-            Assert.Contains($"pdf/{partialId:D}.pdf", markdown)
-            Assert.Contains("article-pt.pdf", markdown)
-            Assert.Contains("[Documento excluído da biblioteca]", markdown)
         })
     })

@@ -324,7 +324,7 @@ let private draftFromStatus (status: ConnectionStatus option) : ClientDraft =
 let private draftFromSchedule (schedule: ScheduleState) : ScheduleDraft =
     { Enabled = schedule.Enabled
       TimeOfDay = schedule.TimeOfDay |> Option.defaultValue ""
-      TimezoneId = schedule.TimezoneId |> Option.defaultValue "" }
+      TimezoneId = schedule.TimezoneId |> Option.defaultValue (defaultTimezoneId ()) }
 
 let private mapClientDomainError = function
     | GoogleClientValidationError.MissingClientId -> ClientProblem.MissingClientId
