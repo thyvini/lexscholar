@@ -1685,8 +1685,16 @@ module private Ui =
                 match EmailReadings.statusOf state.EmailReadings with
                 | Some s -> s.ClientConfigured && not s.Connected
                 | None -> false
-            { state with GoogleDocs = googleDocs; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings; ShowGoogleAccount = showGoogleAccount; ShowProviderSettings = showProviderSettings },
-            googleDocsCommand http navigation includeEmail effect
+            let emailReadings, disconnectEmailCmd =
+                match message with
+                | GoogleDocs.DisconnectedResult (Ok _)
+                    when not state.EmailReadings.ConnectionBusy
+                         && (EmailReadings.isConnected state.EmailReadings || EmailReadings.isClientConfigured state.EmailReadings) ->
+                    { state.EmailReadings with ConnectionBusy = true; ConnectionNotice = None },
+                    Cmd.OfAsync.perform (fun () -> EmailReadingsApi.disconnect http) () (EmailReadings.Message.DisconnectedResult >> EmailReadingsMsg)
+                | _ -> state.EmailReadings, Cmd.none
+            { state with GoogleDocs = googleDocs; EmailReadings = emailReadings; Provider = provider; ShowLibrary = showLibrary; ShowRetrieval = showRetrieval; ShowNotebook = showNotebook; ShowQuestions = showQuestions; ShowEmailReadings = showEmailReadings; ShowGoogleAccount = showGoogleAccount; ShowProviderSettings = showProviderSettings },
+            Cmd.batch [ googleDocsCommand http navigation includeEmail effect; disconnectEmailCmd ]
         | StatusMsg message ->
             let statuses, effect = SummaryStatus.updateStatuses message state.Statuses
             { state with Statuses = statuses }, statusCommand http effect

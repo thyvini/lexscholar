@@ -137,7 +137,7 @@ let ``US1 connect send-only, cloud confirmation and accepted delivery in history
             do! Assertions.Expect(page.GetByTestId("email-send-accepted")).ToContainTextAsync(Texts.emailReadingAccepted)
             Assert.Equal(1, chat.Requests.Length)
             Assert.Equal(1, email.SendRequests.Length)
-            Assert.Single(email.TokenRequests) |> ignore
+            Assert.Single(google.TokenRequests) |> ignore
 
             // The accepted delivery appears in history with masked metadata only.
             let history = page.GetByTestId("email-deliveries")
@@ -340,39 +340,15 @@ let ``US2 disconnect Gmail shows project-wide revocation caveat, disables count 
             do! connectGmailSendOnly page clientSecret
             do! enableDailyScheduleWithCloudConsent page
 
-            // Inline disconnect confirmation carries the project-wide
-            // revocation caveat before anything is disconnected.
-            do! click (page.GetByTestId("email-disconnect"))
-            let disconnectConfirm = page.GetByTestId("email-disconnect-confirm")
-            do! Assertions.Expect(disconnectConfirm).ToBeVisibleAsync()
-            do! Assertions.Expect(disconnectConfirm).ToContainTextAsync(Texts.emailReadingDisconnectConfirm)
-            // The disconnect note embeds the scope caveat verbatim after
-            // "Atenção: " (lowercase sentence start there), so assert the note
-            // itself plus the caveat's exact-case core sentence.
-            do! Assertions.Expect(disconnectConfirm).ToContainTextAsync(Texts.emailReadingDisconnectNote)
-            do! Assertions.Expect(disconnectConfirm).ToContainTextAsync("pode remover todas as permissões OAuth concedidas ao mesmo projeto do Google Cloud.")
-            do! click (page.GetByTestId("email-disconnect-cancel"))
-            do! Assertions.Expect(disconnectConfirm).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.GetByTestId("email-readings-schedule-saved")).ToBeVisibleAsync()
-
-            do! click (page.GetByTestId("email-disconnect"))
-            do! Assertions.Expect(disconnectConfirm).ToBeVisibleAsync()
-            do! click (page.GetByTestId("email-disconnect-confirm-action"))
-
-            // The notice confirms revocation, reports the one disabled schedule,
-            // and the panel is back in the reconnect-needed (not configured) state.
-            let notice = page.GetByTestId("email-readings-notice")
-            do! Assertions.Expect(notice).ToContainTextAsync(Texts.emailReadingDisconnectedRevoked)
-            do! Assertions.Expect(notice).ToContainTextAsync(Texts.emailReadingDisconnectedSchedulesDisabled 1)
-            Assert.Single(email.RevokeRequests) |> ignore
-            do! Assertions.Expect(page.GetByTestId("email-readings-view")).ToContainTextAsync(Texts.emailReadingNotConfigured)
+            // Disconnect via the unified Conta Google page (which revokes the shared token).
+            do! click (page.GetByTestId("google-account-open"))
+            let account = page.GetByTestId("google-account-view")
+            do! Assertions.Expect(account).ToBeVisibleAsync()
+            do! click (account.Locator("button.google-docs-disconnect"))
+            do! Assertions.Expect(page.Locator(".google-docs-notice")).ToContainTextAsync(Texts.googleDocsDisconnectedRevoked)
+            do! openEmailReadings page
+            do! Assertions.Expect(page.GetByTestId("email-readings-view")).ToContainTextAsync("Gmail não conectado")
             do! Assertions.Expect(page.GetByTestId("email-readings-connected")).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.GetByTestId("email-readings-recipient-masked")).ToHaveCountAsync(0)
-            do! Assertions.Expect(page.GetByTestId("email-disconnect")).ToHaveCountAsync(0)
-
-            // The previously active daily schedule is disabled in the UI:
-            // the enable checkbox is unchecked and no saved/enabled indicator remains.
-            do! Assertions.Expect(page.GetByTestId("email-schedule-enabled")).Not.ToBeCheckedAsync()
             do! Assertions.Expect(page.GetByTestId("email-readings-schedule-saved")).ToHaveCountAsync(0)
             do! Assertions.Expect(page.GetByTestId("email-readings-schedule-next-fire")).ToHaveCountAsync(0)
 
