@@ -152,8 +152,6 @@ let private openDefaultBrowser (url: string) (logger: ILogger) =
             startInfo.ArgumentList.Add(url)
             startInfo.UseShellExecute <- false
             startInfo.CreateNoWindow <- true
-            startInfo.RedirectStandardOutput <- true
-            startInfo.RedirectStandardError <- true
             use _ = System.Diagnostics.Process.Start(startInfo)
             ()
     with ex ->

@@ -62,6 +62,7 @@ type PublishedWorkspace(archive: string, root: string) =
         info.ArgumentList.Add("LexScholar.Server.dll")
         info.ArgumentList.Add("--LexScholar:Port=0")
         info.Environment["LexScholar__DataDirectory"] <- workspace
+        info.Environment["LEXSCHOLAR_NO_OPEN_BROWSER"] <- "1"
         use other = Process.Start(info)
         let output = other.StandardOutput.ReadToEndAsync()
         let errors = other.StandardError.ReadToEndAsync()
@@ -81,6 +82,7 @@ type PublishedWorkspace(archive: string, root: string) =
         info.ArgumentList.Add("LexScholar.Server.dll")
         info.ArgumentList.Add("--LexScholar:Port=0")
         info.Environment["LexScholar__DataDirectory"] <- workspace
+        info.Environment["LEXSCHOLAR_NO_OPEN_BROWSER"] <- "1"
         child <- Process.Start(info)
         let errors = child.StandardError.ReadToEndAsync()
         let mutable address = None
