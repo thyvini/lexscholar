@@ -1,6 +1,8 @@
 module LexScholar.Server.Program
 
 open Microsoft.AspNetCore.Builder
+open Microsoft.AspNetCore.Hosting.Server
+open Microsoft.AspNetCore.Hosting.Server.Features
 open Microsoft.AspNetCore.Hosting.StaticWebAssets
 open Microsoft.AspNetCore.Http
 open Microsoft.Extensions.DependencyInjection
@@ -86,7 +88,11 @@ let private createHost (builder: WebApplicationBuilder) (serveClient: bool) port
                         // published applications use their physical wwwroot.
                         StaticWebAssetsLoader.UseStaticWebAssets(app.Environment, app.Configuration)
                     if serveClient then
-                        app.MapStaticAssets() |> ignore
+                        let manifestPath = System.IO.Path.Combine(app.Environment.ContentRootPath, "LexScholar.Server.staticwebassets.endpoints.json")
+                        if System.IO.File.Exists(manifestPath) then
+                            app.MapStaticAssets(manifestPath) |> ignore
+                        else
+                            app.MapStaticAssets() |> ignore
                         app.MapGet("/", System.Func<HttpContext, IResult>(fun context ->
                             let target =
                                 if context.Request.QueryString.HasValue then
@@ -115,11 +121,80 @@ let create (builder: WebApplicationBuilder) (serveClient: bool) =
     | Error error -> Error error
     | Ok port -> createHost builder serveClient port
 
+let private hasExplicitContentRoot (args: string[]) =
+    let envRoot = System.Environment.GetEnvironmentVariable("ASPNETCORE_CONTENTROOT")
+    if not (System.String.IsNullOrWhiteSpace(envRoot)) then true
+    else
+        args
+        |> Array.exists (fun arg ->
+            arg.Equals("--contentRoot", System.StringComparison.OrdinalIgnoreCase)
+            || arg.StartsWith("--contentRoot=", System.StringComparison.OrdinalIgnoreCase))
+
+let private shouldOpenBrowser (app: WebApplication) (serveClient: bool) =
+    if not serveClient || app.Environment.EnvironmentName = "Testing" then false
+    else
+        match System.Environment.GetEnvironmentVariable("LEXSCHOLAR_NO_OPEN_BROWSER") with
+        | null -> true
+        | value ->
+            let trimmed = value.Trim()
+            not (trimmed = "1" || trimmed.Equals("true", System.StringComparison.OrdinalIgnoreCase))
+
+let private openDefaultBrowser (url: string) (logger: ILogger) =
+    try
+        let opener =
+            if System.OperatingSystem.IsMacOS() then Some "open"
+            elif System.OperatingSystem.IsLinux() then Some "xdg-open"
+            else None
+        match opener with
+        | None -> ()
+        | Some executable ->
+            let startInfo = System.Diagnostics.ProcessStartInfo(executable)
+            startInfo.ArgumentList.Add(url)
+            startInfo.UseShellExecute <- false
+            startInfo.CreateNoWindow <- true
+            startInfo.RedirectStandardOutput <- true
+            startInfo.RedirectStandardError <- true
+            use _ = System.Diagnostics.Process.Start(startInfo)
+            ()
+    with ex ->
+        logger.LogWarning("Could not open browser automatically at {Url}: {Message}", url, ex.Message)
+
+let private defaultContentRoot () =
+    let candidates =
+        [ match System.Environment.ProcessPath with
+          | null | "" -> ()
+          | processPath ->
+              match System.IO.Path.GetDirectoryName(processPath) with
+              | null | "" -> ()
+              | dir -> yield dir
+          yield System.AppContext.BaseDirectory ]
+    candidates
+    |> List.tryFind (fun dir -> System.IO.Directory.Exists(System.IO.Path.Combine(dir, "wwwroot")))
+
 [<EntryPoint>]
 let main args =
-    match create (WebApplication.CreateBuilder(args)) true with
+    let options =
+        match hasExplicitContentRoot args, defaultContentRoot () with
+        | false, Some contentRoot ->
+            WebApplicationOptions(Args = args, ContentRootPath = contentRoot)
+        | _ ->
+            WebApplicationOptions(Args = args)
+    match create (WebApplication.CreateBuilder(options)) true with
     | Ok app ->
         use app = app
+        if shouldOpenBrowser app true then
+            app.Lifetime.ApplicationStarted.Register(fun () ->
+                let addresses =
+                    let server = app.Services.GetRequiredService<IServer>()
+                    match server.Features.Get<IServerAddressesFeature>() with
+                    | null -> Seq.empty
+                    | feature -> feature.Addresses
+                let url =
+                    addresses
+                    |> Seq.tryHead
+                    |> Option.defaultValue "http://127.0.0.1:5000"
+                app.Logger.LogInformation("LexScholar running at {Url}", url)
+                openDefaultBrowser url app.Logger) |> ignore
         app.Run()
         0
     | Error error ->
