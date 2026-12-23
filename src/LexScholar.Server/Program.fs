@@ -112,7 +112,7 @@ let private createHost (builder: WebApplicationBuilder) (serveClient: bool) port
 let create (builder: WebApplicationBuilder) (serveClient: bool) =
     let portValue = builder.Configuration.["LexScholar:Port"]
     let portResult =
-        if isNull portValue then Ok 5000
+        if isNull portValue then Ok 5001
         else
             match System.Int32.TryParse(portValue) with
             | true, port when port >= 0 && port <= 65535 -> Ok port
@@ -190,7 +190,7 @@ let main args =
                 let url =
                     addresses
                     |> Seq.tryHead
-                    |> Option.defaultValue "http://127.0.0.1:5000"
+                    |> Option.defaultValue "http://127.0.0.1:5001"
                 app.Logger.LogInformation("LexScholar running at {Url}", url)
                 openDefaultBrowser url app.Logger) |> ignore
         app.Run()
